@@ -1930,12 +1930,12 @@ def consume_planned_stop_marker_for_self() -> bool:
                                             keep=True, on_consume=update_pause_record.mark_stop_accepted)
 
 
-def planned_stop_marker_targets_self() -> bool:
-    """Non-destructive watcher probe: True when a live planned-stop marker names us. Never unlinks a
-    matching marker (the shutdown handler does the authoritative consume); malformed/expired ones
-    are still cleaned up; markers naming another PID are left alone."""
+def planned_stop_request_for_self() -> Optional[dict[str, Any]]:
+    """Non-destructive watcher probe: the live planned-stop marker naming us, else None. Never
+    unlinks a matching marker (the shutdown handler does the authoritative consume); malformed/expired
+    ones are still cleaned up; markers naming another PID are left alone."""
     parsed = _read_live_pid_marker(_get_planned_stop_marker_path(), _PLANNED_STOP_MARKER_TTL_S)
-    return parsed is not None and _pid_marker_names_self(parsed[1], parsed[2])
+    return parsed[0] if parsed is not None and _pid_marker_names_self(parsed[1], parsed[2]) else None
 
 
 def get_running_pid(

@@ -371,6 +371,12 @@ async def _start_gateway_start_control_socket(runner):
                 try:
                     from gateway.restart_when_idle import force_restart, request_service_restart
                     accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
+                    if accepted_box[0] and not force:
+                        # The updater wrote its planned-stop marker first (crash custody); remember whose,
+                        # so the marker watcher leaves THAT marker to the idle wait (and only that one).
+                        from gateway.status import planned_stop_request_for_self
+                        request = planned_stop_request_for_self()
+                        runner._update_pause_stopper = request.get("stopper_pid") if request else None
                     accepted_box.append(runner._describe_active_work())
                 finally:
                     _done.set()
@@ -873,13 +879,13 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         _log_standalone_profiles_at_boot,
         _multiplex_profile_homes,
         _refresh_host_gateway_record,
-        _run_planned_stop_watcher,
         _start_gateway_make_restart_signal_handler,
         asyncio,
         load_gateway_config_for_runner,
         os,
         threading,
     )
+    from gateway.run_planned_stop import run_planned_stop_watcher
     _refuse_profile_run_elsewhere()
     # Set here (not at import) so incidental gateway.run imports from CLI code don't poison it.
     os.environ["HERMES_EXEC_ASK"] = "1"
@@ -998,7 +1004,7 @@ async def _start_gateway_runtime(config: Optional[GatewayConfig] = None, replace
         # clean drain.
         _planned_stop_watcher_stop = threading.Event()
         _planned_stop_watcher_thread = threading.Thread(
-            target=_run_planned_stop_watcher,
+            target=run_planned_stop_watcher,
             args=(_planned_stop_watcher_stop, runner, loop, shutdown_signal_handler), daemon=True,
             name="planned-stop-watcher")
         _planned_stop_watcher_thread.start()

@@ -79,7 +79,7 @@ def test_a_stamped_accepted_request_outlives_its_ttl_while_the_pause_is_owed(tmp
     if second_look == "second_signal":
         assert status.consume_planned_stop_marker_for_self() is False, "an expired request matches nobody"
     else:
-        assert status.planned_stop_marker_targets_self() is False
+        assert status.planned_stop_request_for_self() is None
     assert marker.exists(), f"the {second_look} deleted the stamped accepted request"
     assert _owed(saved["pause_id"]) == {"p": os.getpid()}, "an accepted stop lost its restart debt"
 

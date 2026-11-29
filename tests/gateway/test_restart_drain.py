@@ -222,6 +222,7 @@ async def test_restart_that_fails_before_the_stop_is_logged_and_the_next_request
     Once stop() has begun, the stop's own guard logs the failure and its watchdog ends the process."""
     runner, _adapter = make_restart_runner()
     runner._scale_to_zero_status = MagicMock()
+    runner._update_pause_stopper = 4242  # an accepted update pause's marker is deferred to this wait
 
     async def stop(**_kwargs):
         if fails == "inside_stop":
@@ -238,6 +239,7 @@ async def test_restart_that_fails_before_the_stop_is_logged_and_the_next_request
         assert runner.request_restart(detached=False, via_service=True) is True
         await asyncio.gather(runner._restart_task, return_exceptions=True)
     failed_before_stop = [r for r in caplog.records if "before the gateway began stopping" in r.getMessage()]
+    assert runner._update_pause_stopper is None, "a pause that reached no exit must stop deferring its marker"
 
     if fails == "inside_stop":
         assert failed_before_stop == [] and runner._draining is True

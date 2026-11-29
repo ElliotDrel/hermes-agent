@@ -1,4 +1,4 @@
-"""Tests for the planned-stop marker watcher thread (gateway/run.py).
+"""Tests for the planned-stop marker watcher thread (gateway/run_planned_stop.py).
 
 The watcher is the Windows-fallback path for the v0.13.0 session-resume
 feature — on Windows ``asyncio.add_signal_handler`` raises
@@ -19,7 +19,7 @@ import time
 from unittest.mock import MagicMock
 
 
-from gateway.run import _run_planned_stop_watcher
+from gateway.run_planned_stop import run_planned_stop_watcher
 from gateway import status as status_mod
 
 
@@ -50,12 +50,14 @@ class _FakeRunner:
 
 
 def _make_loop_capturing_calls():
-    """Build a fake asyncio loop whose call_soon_threadsafe records its args."""
+    """Build a fake asyncio loop whose call_soon_threadsafe records its args, then runs the callback
+    as the real loop would."""
     loop = MagicMock(spec=asyncio.AbstractEventLoop)
     loop._captured = []
 
     def fake_call_soon_threadsafe(fn, *args):
         loop._captured.append((fn, args))
+        fn(*args)
 
     loop.call_soon_threadsafe = fake_call_soon_threadsafe
     return loop
@@ -77,7 +79,7 @@ def test_watcher_fires_shutdown_when_marker_appears(tmp_path, monkeypatch):
     _write_self_marker(marker)
 
     watcher = threading.Thread(
-        target=_run_planned_stop_watcher,
+        target=run_planned_stop_watcher,
         args=(stop_event, runner, loop, shutdown_handler),
         kwargs={"poll_interval": 0.05},
         daemon=True,
@@ -89,10 +91,8 @@ def test_watcher_fires_shutdown_when_marker_appears(tmp_path, monkeypatch):
     assert len(loop._captured) == 1, (
         f"Expected exactly one shutdown invocation, got {loop._captured}"
     )
-    fn, args = loop._captured[0]
-    assert fn is shutdown_handler
     # The handler must be called with signal=None (planned stop sentinel).
-    assert args == (None,)
+    shutdown_handler.assert_called_once_with(None)
 
 
 def test_watcher_tolerates_marker_path_resolution_errors(tmp_path, monkeypatch, caplog):
@@ -115,7 +115,7 @@ def test_watcher_tolerates_marker_path_resolution_errors(tmp_path, monkeypatch, 
     stop_event = threading.Event()
 
     watcher = threading.Thread(
-        target=_run_planned_stop_watcher,
+        target=run_planned_stop_watcher,
         args=(stop_event, runner, loop, MagicMock()),
         kwargs={"poll_interval": 0.05},
         daemon=True,
@@ -165,7 +165,7 @@ def test_watcher_does_not_fire_for_foreign_pid_marker(tmp_path, monkeypatch):
     stop_event = threading.Event()
 
     watcher = threading.Thread(
-        target=_run_planned_stop_watcher,
+        target=run_planned_stop_watcher,
         args=(stop_event, runner, loop, shutdown_handler),
         kwargs={"poll_interval": 0.05},
         daemon=True,
@@ -185,8 +185,8 @@ def test_watcher_does_not_fire_for_foreign_pid_marker(tmp_path, monkeypatch):
     assert marker.exists()
 
 
-def test_planned_stop_marker_targets_self_probe_is_non_destructive(tmp_path, monkeypatch):
-    """The probe returns True for a self-marker WITHOUT unlinking it.
+def test_planned_stop_request_probe_is_non_destructive(tmp_path, monkeypatch):
+    """The probe returns a self-marker WITHOUT unlinking it.
 
     The shutdown handler performs the authoritative consume on its own
     thread, so the watcher's probe must leave a matching marker intact.
@@ -195,10 +195,10 @@ def test_planned_stop_marker_targets_self_probe_is_non_destructive(tmp_path, mon
     _write_self_marker(marker)
     monkeypatch.setattr(status_mod, "_get_planned_stop_marker_path", lambda: marker)
 
-    assert status_mod.planned_stop_marker_targets_self() is True
+    assert status_mod.planned_stop_request_for_self() is not None
     assert marker.exists(), "Probe must not consume a matching marker"
     # Idempotent: still True on a second call.
-    assert status_mod.planned_stop_marker_targets_self() is True
+    assert status_mod.planned_stop_request_for_self() is not None
 
 
 def test_cli_sigterm_after_watcher_consumed_the_marker_stays_planned(tmp_path, monkeypatch):

@@ -154,6 +154,7 @@ def request_restart(runner, *, detached: bool, via_service: bool) -> bool:
         try:
             await _restart_when_idle()
         except Exception:
+            runner._update_pause_stopper = None  # an update pause that reached no exit owns no marker
             # Nothing else awaits this task, so its failure is logged here, except one raised inside its
             # own stop() after the stop's guard was entered: the guard logged that one and owns the exit.
             if getattr(runner, "_stop_task", None) is not None:
