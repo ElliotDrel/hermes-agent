@@ -84,7 +84,7 @@ class _Snowflake:
 
 
 VALID_THREAD_AUTO_ARCHIVE_MINUTES = {60, 1440, 4320, 10080}
-DEFAULT_THREAD_ARCHIVE_MINUTES = 10080  # HERMES-FORK-013: seven days
+DEFAULT_THREAD_ARCHIVE_MINUTES = 1440  # Discord's own default; HERMES-FORK-013 sets seven days in config.yaml
 _UPDATE_THREAD_NAME = "Hermes update"  # HERMES-FORK-016: one thread per /update run
 _DISCORD_COMMAND_SYNC_POLICIES = {"safe", "bulk", "off"}
 _DISCORD_COMMAND_SYNC_STATE_SUBDIR = "gateway"
@@ -4575,7 +4575,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         )
         async def slash_thread(
             interaction: discord.Interaction, name: str, message: str = "",
-            auto_archive_duration: int = DEFAULT_THREAD_ARCHIVE_MINUTES,
+            auto_archive_duration: Optional[int] = None,
         ):
             # defer() happens inside the handler *after* the auth gate.
             await self._handle_thread_create_slash(interaction, name, message, auto_archive_duration)
@@ -4863,7 +4863,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
 
     async def _handle_thread_create_slash(
         self, interaction: discord.Interaction, name: str, message: str = "",
-        auto_archive_duration: int = DEFAULT_THREAD_ARCHIVE_MINUTES,
+        auto_archive_duration: Optional[int] = None,
     ) -> None:
         """Create a Discord thread from a slash command and start a session in it."""
         if not await self._check_slash_authorization(interaction, "/thread"):
@@ -5398,12 +5398,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
 
     async def _create_thread(
         self, interaction: discord.Interaction, *, name: str, message: str = "",
-        auto_archive_duration: int = DEFAULT_THREAD_ARCHIVE_MINUTES,
+        auto_archive_duration: Optional[int] = None,
     ) -> dict[str, Any]:
-        """Create a thread in the current channel; falls back to seed message + create_thread on rejection (e.g. permissions)."""
+        """Create a thread in the current channel; falls back to seed message + create_thread on rejection (e.g. permissions).
+
+        An omitted duration follows ``discord.thread_auto_archive_duration``."""
         name = (name or "").strip()
         if not name:
             return {"error": t("platform.discord.command.thread.error_name_required")}
+        if auto_archive_duration is None:
+            auto_archive_duration = self._auto_thread_archive_duration()
         if auto_archive_duration not in VALID_THREAD_AUTO_ARCHIVE_MINUTES:
             allowed = ", ".join(str(v) for v in sorted(VALID_THREAD_AUTO_ARCHIVE_MINUTES))
             return {"error": t("platform.discord.command.thread.error_invalid_archive", allowed=allowed)}
@@ -5474,9 +5478,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         return thread_name
 
     def _auto_thread_archive_duration(self) -> int:
-        """``discord.auto_thread_archive_duration`` (minutes); invalid values fall back to seven days."""
+        """``discord.thread_auto_archive_duration`` (minutes); unset or invalid values fall back to Discord's one day."""
         try:
-            duration = int(self.config.extra.get("auto_thread_archive_duration", DEFAULT_THREAD_ARCHIVE_MINUTES))
+            duration = int(self.config.extra.get("thread_auto_archive_duration", DEFAULT_THREAD_ARCHIVE_MINUTES))
         except (TypeError, ValueError):
             return DEFAULT_THREAD_ARCHIVE_MINUTES
         return duration if duration in VALID_THREAD_AUTO_ARCHIVE_MINUTES else DEFAULT_THREAD_ARCHIVE_MINUTES
@@ -5547,9 +5551,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         return None
 
     def _manual_thread_rename_enabled(self) -> bool:
-        """``discord.rename_manual_threads``: opt in to titling threads a user created (HERMES-FORK-012)."""
+        """``discord.auto_title_manual_threads``: opt in to titling threads a user created (HERMES-FORK-012)."""
         extra = getattr(self.config, "extra", None)
-        return is_truthy_value(extra.get("rename_manual_threads")) if isinstance(extra, dict) else False
+        return is_truthy_value(extra.get("auto_title_manual_threads")) if isinstance(extra, dict) else False
 
     def _semantic_thread_initial_name(self, channel: Any) -> Optional[str]:
         """Capture the exact manual-thread name that semantic titling may replace.
@@ -7331,8 +7335,8 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
     seeded_extra = {}
-    if "auto_thread_archive_duration" in discord_cfg:
-        seeded_extra["auto_thread_archive_duration"] = discord_cfg["auto_thread_archive_duration"]
+    if "thread_auto_archive_duration" in discord_cfg:
+        seeded_extra["thread_auto_archive_duration"] = discord_cfg["thread_auto_archive_duration"]
     for key, env_key in _YAML_BOOL_ENV_KEYS:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]  # original type: the shared-key loop seeds bools as bools
@@ -7374,8 +7378,8 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]
             _env_default(env_key, str(discord_cfg[key]).lower())
-    if "rename_manual_threads" in discord_cfg:
-        seeded_extra["rename_manual_threads"] = discord_cfg["rename_manual_threads"]
+    if "auto_title_manual_threads" in discord_cfg:
+        seeded_extra["auto_title_manual_threads"] = discord_cfg["auto_title_manual_threads"]
     backfill_cfg = discord_cfg.get("missed_message_backfill")
     if isinstance(backfill_cfg, dict):
         seeded_extra["missed_message_backfill"] = dict(backfill_cfg)

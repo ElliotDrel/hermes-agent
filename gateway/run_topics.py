@@ -470,7 +470,7 @@ class GatewayTopicThreadsMixin:
             return bool(resolver())
         # Compatibility for relay/test adapters that expose only PlatformConfig.
         extra = getattr(getattr(adapter, "config", None), "extra", None) or {}
-        return is_truthy_value(extra.get("rename_manual_threads"))
+        return is_truthy_value(extra.get("auto_title_manual_threads"))
 
     def _recover_discord_auto_thread_source(self, source: SessionSource, session_key: str) -> SessionSource:
         """*source* with the auto-thread markers of the session's opening event, when that event
