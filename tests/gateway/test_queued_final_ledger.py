@@ -194,6 +194,7 @@ async def test_an_adapter_without_the_base_contract_keeps_the_plain_send():
 
 def _chain_runner_and_ctx(followup_return):
     """A runner whose recursive ``_run_agent`` returns ``followup_return``, plus a topic turn."""
+    from gateway.platforms.event import MessageEvent
     from gateway.run import GatewayRunner
 
     runner = _runner()
@@ -212,9 +213,7 @@ def _chain_runner_and_ctx(followup_return):
         _interrupt_depth=0, history=[], _status_thread_metadata={"thread_id": "7"},
         context_prompt=None, result_holder=[None],
         progress_compositor_mode="off", progress_compositor=None, scheduled_heartbeat=False)
-    pending_event = SimpleNamespace(
-        source=topic, message_id="6002", channel_prompt=None, message_type=None,
-        internal=False, metadata={}, reply_expected=None)
+    pending_event = MessageEvent(text="hi again", source=topic, message_id="6002")
     return GatewayRunner, runner, turn_ctx, pending_event
 
 
@@ -223,6 +222,7 @@ async def test_a_chained_queued_turn_carries_its_own_inbound_id():
     """A queued follow-up that itself queues another follow-up (recursive _run_agent) must pass the
     inbound id on, or the chained turn's own queued final would key on None in a forum topic and
     collide with a sibling. The recursive call carries pending_event's raw message id."""
+    from gateway.platforms.event import MessageEvent
     from gateway.run import GatewayRunner
 
     runner = _runner()
@@ -241,9 +241,7 @@ async def test_a_chained_queued_turn_carries_its_own_inbound_id():
         _interrupt_depth=0, history=[], _status_thread_metadata={"thread_id": "7"},
         context_prompt=None, result_holder=[None],
         progress_compositor_mode="off", progress_compositor=None, scheduled_heartbeat=False)
-    pending_event = SimpleNamespace(
-        source=topic, message_id="6002", channel_prompt=None, message_type=None,
-        internal=False, metadata={}, reply_expected=None)
+    pending_event = MessageEvent(text="hi again", source=topic, message_id="6002")
 
     await GatewayRunner._run_agent_queued_followup(
         runner, turn_ctx, adapter=None, pending="hi again", pending_event=pending_event,
