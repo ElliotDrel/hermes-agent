@@ -265,10 +265,30 @@ _SUBAGENT_NOTIFY_NOTE = (
 
 _YIELDED_NOTE = (
     "The user sent a message while this command was running, so it was moved to the "
-    "background WITHOUT being killed and is still running. You will be notified when it "
-    "exits (notify_on_complete). Read the user's message and respond to it now; use "
-    "process_manage(action='poll'|'wait'|'log', session_id=...) to check on this command."
+    "background WITHOUT being killed and is still running.{notice} Read the user's message and "
+    "respond to it now; use process_manage(action='poll'|'wait'|'log', session_id=...) to check on "
+    "this command."
 )
+_YIELDED_NOTICE = " You will be notified when it exits (notify_on_complete)."
+
+
+def _yield_notification_receipt(session) -> dict:
+    """What the adopted session will really deliver: the flag the registry stamped on it (it is
+    cleared where async delivery is unsupported) and, for a delegated child, the live policy."""
+    from agent.delegation_context import is_delegated_child_context
+    from tools.process_registry_notifications import should_surface_notification
+
+    receipt = {"notify_on_complete": bool(session.notify_on_complete)}
+    if receipt["notify_on_complete"] and is_delegated_child_context() and not should_surface_notification(
+            {"owner_task_id": session.owner_task_id, "task_id": session.task_id}):
+        receipt["notification_suppressed"] = True
+    return receipt
+
+
+def yielded_note(receipt: dict) -> str:
+    """The yield note, promising a notification only where one will be delivered."""
+    promised = receipt["notify_on_complete"] and not receipt.get("notification_suppressed")
+    return _YIELDED_NOTE.format(notice=_YIELDED_NOTICE if promised else "")
 
 
 def yield_to_background_handler(
@@ -293,6 +313,7 @@ def yield_to_background_handler(
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
+            "notification_receipt": _yield_notification_receipt(session),
         }
     return _handler
 
