@@ -5877,7 +5877,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     async def _handle_message(
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
-        """Handle one Discord message and report whether it reached dispatch."""
+        """Handle one Discord message; ``True`` once the gateway accepted it (or it joined a text batch)."""
         # Server channels (not DMs) require @mention unless free-response or an already-joined thread.
         #
         # Config (discord.* in config.yaml or DISCORD_* env vars):
@@ -6095,9 +6095,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0):
             self._enqueue_text_event(event)
-        else:
-            await self.handle_message(event)
-        return True
+            return True
+        await self.handle_message(event)
+        # Recovery counts only dispatches the gateway took; base records its verdict on the event.
+        return event._gateway_accepted is True
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:
         """A bot handoff's continuation chunks arrive at Discord's send rate (~1/s), so a

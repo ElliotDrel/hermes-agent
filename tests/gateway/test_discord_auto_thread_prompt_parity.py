@@ -53,7 +53,10 @@ async def test_auto_thread_first_turn_pins_the_threads_topic(monkeypatch: pytest
     adapter._text_batch_delay_seconds = 0
     adapter._discord_history_backfill = lambda: False
     adapter._auto_create_thread = AsyncMock(return_value=thread)
-    adapter.handle_message = AsyncMock()
+    async def accept(event):  # stands in for admission: the gateway took the message
+        event._gateway_accepted = True
+
+    adapter.handle_message = AsyncMock(side_effect=accept)
     runner = object.__new__(gateway_run.GatewayRunner)
     config = GatewayConfig(platforms={Platform.DISCORD: PlatformConfig(enabled=True, token="x")})
 
