@@ -83,7 +83,7 @@ async def _gateway(monkeypatch, *, text_batch_seconds, busy_burst_seconds):
     runner.adapters = {Platform.DISCORD: adapter}
     authority = await initialize_session_authority(runner, profile_id='default', instance_id='owner')
     runner._wire_adapter_handlers(adapter, busy_text_mode='queue')
-    hold, executed, events, failing = {}, [], [], set()
+    hold, executed, events, unanswered = {}, [], [], {}  # unanswered: text -> the turn's result flag
 
     async def turn(event, source, quick_key, run_generation):
         executed.append(event.text)
@@ -92,14 +92,14 @@ async def _gateway(monkeypatch, *, text_batch_seconds, busy_burst_seconds):
             hold['running'].set()
             await hold['finish'].wait()
         captured = execution_result.get()
-        failed = event.text in failing
+        flag = unanswered.get(event.text)
         if captured is not None:
-            captured['result'] = ({'final_response': '', 'messages': [], 'failed': True, 'error': 'boom'}
-                                  if failed else {'final_response': 'ok', 'messages': []})
-        return None if failed else 'ok'
+            captured['result'] = ({'final_response': '', 'messages': [], flag: True, 'error': 'stopped'}
+                                  if flag else {'final_response': 'ok', 'messages': []})
+        return None if flag else 'ok'
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
     return SimpleNamespace(discord=discord, runner=runner, adapter=adapter, authority=authority, channel=channel,
-                           executed=executed, events=events, sends=sends, hold=hold, failing=failing)
+                           executed=executed, events=events, sends=sends, hold=hold, unanswered=unanswered)
 
 
 async def _ingest(rig, message):
@@ -236,18 +236,19 @@ async def _restart(rig):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('outcome', ['answered', 'failed'])
+@pytest.mark.parametrize('outcome', ['answered', 'failed', 'interrupted'])
 async def test_a_restored_merged_turn_ledgers_its_members_by_its_outcome(monkeypatch, outcome):
     """Epoch one commits a merged burst and dies before running it; epoch two restores and runs it once.
 
     No adapter task brackets an authority-recovered row: before the fix no processing hook fired for
-    it, so a later scan re-ran the member the head's reply does not reference. A failed restored turn
-    must not read as answered. Not a process restart: both epochs share this process.
+    it, so a later scan re-ran the member the head's reply does not reference. A failed or interrupted
+    restored turn must not read as answered. Not a process restart: both epochs share this process.
     """
     rig = await _gateway(monkeypatch, text_batch_seconds=0.0, busy_burst_seconds=0.0)
+    settled = {'answered': ('responded', 1), 'failed': ('failed', 0), 'interrupted': ('cancelled', 0)}[outcome]
     try:
-        if outcome == 'failed':
-            rig.failing.add('one\ntwo')
+        if outcome != 'answered':
+            rig.unanswered['one\ntwo'] = outcome
         await _admitted_before_crash(rig, _merged_event(rig, ['41', '42'], ['one', 'two']))
         await _restart(rig)
         await async_wait_until(lambda: rig.executed, what='the restored envelope ran')
@@ -255,7 +256,6 @@ async def test_a_restored_merged_turn_ledgers_its_members_by_its_outcome(monkeyp
         assert rig.executed == ['one\ntwo']
         restored = rig.events[0]
         assert restored.raw_message is None and restored.message_ids() == ['41', '42']
-        settled = ('failed', 0) if outcome == 'failed' else ('responded', 1)
         await async_wait_until(lambda: _row(rig, '42') == settled, what=f'the members were ledgered {settled}')
         assert [_row(rig, mid) for mid in ('41', '42')] == [settled] * 2
         if outcome == 'answered':
