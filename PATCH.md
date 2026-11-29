@@ -945,6 +945,16 @@ terminal dispatch now verifies both explicit-background and foreground-promotion
 receipts. Fixed the existing promotion-note consumer, then reran three terminal/
 handoff suites: 12 passed, 0 failed, exit 0, 22.6s. No live transport evidence claimed.
 
+Foreground yield (2026-11-29): the same false promise remained in the yield-to-background
+result, which hardcoded `notify_on_complete: true` and "You will be notified" although the
+adopted session has its flag cleared where async delivery is unsupported and a delegated child
+follows the child-process policy (3 of 4 supported/policy combinations were wrong). The result now
+reports the session's real flag, adds `notification_suppressed` for a suppressed child, and
+promises a notification only when one will be delivered
+(`tests/tools/test_terminal_yield_receipt.py`, red before). Touchpoints:
+`tools/terminal_tool_background.py` (`_yield_notification_receipt`, `yielded_note`),
+`tools/terminal_tool.py`. The yield note no longer names notification unless it will be delivered.
+
 ## HERMES-FORK-029: Preserve root-union tool fields
 
 Before removing unsupported root `anyOf`/`oneOf`, project inline branch fields
@@ -986,6 +996,17 @@ Deterministic checks cannot prove every model behavior safe.
 Root-union branches that are local `$ref`s are resolved against the root schema
 (`resolve_local_schema_ref`) before projection, so model exposure and the matching
 reversal see the referenced fields; one small regression test covers it (review fix).
+
+Safeguard check against #141723 (2026-11-29): two of its safeguards reproduced as fork gaps and
+are carried, each with a red-before test in the same file. (1) A `#/anyOf/<n>` reference
+elsewhere in the schema was left dangling after the root union was removed;
+`_preserve_removed_root_refs` inlines references into root arms first (cyclic or opaque
+targets drop only the model hint). (2) MCP normalization pruned a root `required` name that only
+a union arm declares before the arm fields were projected, so the MCP path exposed `required: []`
+where the raw path exposed `["a"]`; `_repair_object_shape` now prunes against the projected
+properties. Not carried (no reproduced failure): `_branch_contradicts` rename evidence and
+ref-aware `_schema_may_accept_string`. The remaining known edge is a path ref through a root
+property's own union.
 
 Verification: two end-to-end invariant tests (plus that one `$ref`-branch regression)
 in `tests/tools/test_root_union_schema_visibility.py`, without parametrization or a
