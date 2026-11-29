@@ -10,6 +10,9 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent.delegation_context import is_delegated_child_context
+from tools.process_registry_notifications import should_surface_notification
+
 logger = logging.getLogger("tools.terminal_tool")
 
 # A silent background process (no notify_on_complete / watch_patterns) is right
@@ -275,9 +278,6 @@ _YIELDED_NOTICE = " You will be notified when it exits (notify_on_complete)."
 def _yield_notification_receipt(session) -> dict:
     """What the adopted session will really deliver: the flag the registry stamped on it (it is
     cleared where async delivery is unsupported) and, for a delegated child, the live policy."""
-    from agent.delegation_context import is_delegated_child_context
-    from tools.process_registry_notifications import should_surface_notification
-
     receipt = {"notify_on_complete": bool(session.notify_on_complete)}
     if receipt["notify_on_complete"] and is_delegated_child_context() and not should_surface_notification(
             {"owner_task_id": session.owner_task_id, "task_id": session.task_id}):
