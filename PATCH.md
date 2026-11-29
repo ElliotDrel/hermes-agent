@@ -13,8 +13,11 @@ bytes in the existing 1568 px vision resize policy, and retains changed pixels i
 the profile's content-addressed native-inputs store. CLI/gateway, API retention,
 replay and ACP/IDE inline/file images share that helper. Before re-encoding, the
 shared resize path applies EXIF orientation to the pixels and removes its tag.
-Images with alpha, including palette transparency, keep PNG encoding even when
-JPEG is requested. Original files are kept.
+Images with real transparency (a non-opaque pixel, including palette transparency
+that an actual pixel uses) keep PNG encoding even when JPEG is requested; an opaque
+RGBA screenshot, or a palette image whose transparency entry no pixel uses, takes the
+JPEG path (correction 2026-11-29: the earlier "has an alpha band" test kept PNG for
+every RGBA screenshot, undoing #92699). Original files are kept.
 
 Resize/retention failures log and preserve the original image URL/reference;
 an unreadable or untranscodable attachment alone is skipped. A corrupt image does
@@ -385,7 +388,9 @@ after the turn completed cannot undo it. The reconnect scan also skips ids owned
 durable envelope (queued, started or unknown, absorbed ids included; one profile-scoped read per
 scan, `receipt_drops.pending_envelope_message_ids`): the FIFO runs them, so a second admission would
 run the merged input and then its member again. This closes an inherited upstream gap (the same
-duplicate existed for any queued message). Residual: the scan snapshot is read once, so an
+duplicate existed for any queued message; superseded 2026-11-29: not reproduced, a single
+durably queued message replays under its own request id and runs once, so the reproduced gap
+is merged members only). Residual: the scan snapshot is read once, so an
 envelope admitted after it started is covered only by the dedup/claim guards already in place.
 Rollback: revert the 018 commit. Fork-specific; no upstream report.
 
@@ -404,6 +409,14 @@ environmental): 1270 passed, 28 failed. All 28 fail identically on ae2a81ccc0
 (feishu 24, serial-reader 2, attachment-receipts 1, session_authority 1). The tui server file
 times out at the runner's 300s here; its 16 triggering-note/history tests pass (24 base-failing
 tests there are pre-existing). No live Discord, push, staging or restart.
+
+Superseded verification: "All 28 fail identically on ae2a81ccc0" and the later "final
+affected reruns pass" did not hold for `tests/gateway/test_queued_final_ledger.py`. From
+`3e374d5853`, two of its tests (`test_a_chained_queued_turn_carries_its_own_inbound_id`,
+`test_a_deeper_chain_keeps_the_innermost_inbound_id`) failed on `live` because their
+`SimpleNamespace` pending event lacked the production `MessageEvent.message_ids()`; they
+passed on the base and before that commit. Repaired 2026-11-29 by building a real
+`MessageEvent` in the fixtures (9 passed); production code is unchanged.
 
 ## HERMES-FORK-021: Scoped Discord session messages
 
@@ -485,7 +498,7 @@ Concise Title Case automatic titles use the
 original opener (up to `5000` characters), excluding bound skill bodies. Bare /rename
 regenerates from up to `10000` characters of clean history; explicit /rename sets the
 thread and session title, including during an active turn, with actionable errors.
-Opt-in discord.rename_manual_threads also titles user-created threads; fresh
+Opt-in discord.auto_title_manual_threads also titles user-created threads; fresh
 Discord-name comparison guards a human rename made during title generation;
 the edit guard uses the connected client's gateway-fed thread name.
 Main input/history, provider routing and cached system/tool inputs remain native.
@@ -548,7 +561,7 @@ limit), `hermes_cli/commands.py` (`/rename`, `gateway_only`, `busy_policy="dispa
 `_set_session_title_in_transaction`; `_resolve_title_conflict(dry_run=)`),
 `plugins/platforms/discord/thread_rename.py` (new) and adapter (`rename_thread`
 routed through `rename_once` inside upstream's `SemanticThreadRenames.attempt`,
-`claim/release_thread_rename`, `get_thread_name`, `rename_manual_threads`),
+`claim/release_thread_rename`, `get_thread_name`, `auto_title_manual_threads`),
 `gateway/run_topics.py` + `run_turn_progress.py` (manual-thread lane),
 `hermes_cli/commands_platforms.py` (`rename` demoted to `/hermes rename` on Slack to
 protect Telegram parity), locales (`platform.discord.command.rename.*`, English text).
@@ -557,9 +570,11 @@ Adaptations: v0.23.2 already carries the original-opener title input
 `agent/turn_context.py`/`run_turn.py` display_metadata hunk is NOT carried (it changed
 no main-model bytes; skipping it avoids persisting extra history metadata). Consequence:
 `/rename` regeneration omits an auto-skill-bound opening section rather than guessing
-(existing scaffold heuristic). `rename_manual_threads` is config-only; the old
+(existing scaffold heuristic). `auto_title_manual_threads` is config-only; the old
 `DISCORD_RENAME_MANUAL_THREADS` env fallback is dropped (non-secret config belongs in
-config.yaml). Residual risk: as above, plus the adjacent-test fixtures that faked
+config.yaml). Renamed 2026-11-29 from `discord.rename_manual_threads` to the name the upstream
+candidate uses (#131114); an operator config that still has the old key silently loses the
+opt-in (migration checklist under HERMES-FORK-013). Residual risk: as above, plus the adjacent-test fixtures that faked
 `thread.edit` now fake `rename_once`. Rollback: revert the 012 commit.
 v0.23.2 verification: 277 passed, 0 failed across the 10 rename/title files
 (rename transaction, thread rename, rename command, title generator, regenerated
@@ -602,22 +617,37 @@ Syntax and diff checks pass; no live Discord test, activation or restart.
 
 ## HERMES-FORK-013: Seven-day manual threads
 
-Manual /thread and Discord-tool creation default to `10080` minutes. Auto and
-handoff threads use `discord.auto_thread_archive_duration` (config.yaml, bridged into
-adapter `extra` by `_apply_yaml_config`), validated against Discord's 60/1440/4320/10080
-and falling back to `10080` when unset/invalid. Preserve shared public-thread creation
-and requester membership.
+Seven-day thread retention is private operator config, not a code default. The adapter
+reads `discord.thread_auto_archive_duration` (config.yaml, bridged into adapter `extra` by
+`_apply_yaml_config`), validated against Discord's 60/1440/4320/10080, and falls back to
+`1440` (Discord's own default, `DEFAULT_THREAD_ARCHIVE_MINUTES`) when unset or invalid.
+Auto, handoff and `/update` threads, and a `/thread` that omits `auto_archive_duration`,
+follow it; an explicit `/thread` argument wins. Preserve shared public-thread creation and
+requester membership.
 Touchpoints: `plugins/platforms/discord/adapter.py` (`DEFAULT_THREAD_ARCHIVE_MINUTES`,
-`_auto_thread_archive_duration`, slash/`_create_thread` defaults, auto and handoff
-creation), `tools/discord_tool.py` (create_thread default and schema description).
-Documented in `website/docs/user-guide/messaging/discord.md` (`discord.auto_thread_archive_duration`).
-Protected-boundary approval: Elliot, T3 session, 2026-11-17, change-specific manual
-override (tool schema description/default 1440 -> 10080, config reader, defaults).
-Residual risk: the discord tool description text changes the cached prefix once at
-activation, and the model may now pick 10080 by default. Rollback: revert this commit.
+`_auto_thread_archive_duration`, `_create_thread` resolving an omitted duration, slash
+default `None`, auto and handoff creation). Documented in
+`website/docs/user-guide/messaging/discord.md` (`discord.thread_auto_archive_duration`).
+Superseded 2026-11-29 (Elliot approved the fork-maintenance corrections): the key was
+`discord.auto_thread_archive_duration`, the code default `10080`, `/thread` had a fixed
+`10080` default and `tools/discord_tool.py` defaulted `create_thread` and its schema text to
+`10080`. The key now matches the name both upstream candidates use (#81172, #159071); the
+tool and its schema text are back to the upstream `1440`, which also removes the one-time
+cached-prefix change that schema text caused. The model-facing tool does not read the
+setting, so tool-created threads archive after one day unless the call passes
+`auto_archive_duration`.
+Operator migration (documented only; this branch changed no live config): in the live
+`config.yaml`, replace `discord.auto_thread_archive_duration: 10080` with
+`discord.thread_auto_archive_duration: 10080`, and replace
+`discord.rename_manual_threads: true` with `discord.auto_title_manual_threads: true` if set.
+Do both when activating this branch. The old keys are ignored, so until then retention falls
+back to one day and manual-thread titling turns off.
+Residual risk: an unmigrated config silently reverts to one-day retention. Rollback: revert
+this correction and restore the old keys.
 v0.23.2 verification: 90 passed, 0 failed across the five Discord slash/tool/yaml/
 auto-thread suites (serial per-file runner); the 1440 literals were at adapter
-4468/4753/5283/5384/5396/5504/5517 and discord_tool 379/520/610.
+4468/4753/5283/5384/5396/5504/5517 and discord_tool 379/520/610. Re-verified 2026-11-29 on
+the corrected keys: 196 passed across slash commands, config, rename lane and discord tool.
 
 ## HERMES-FORK-003: Convergent Discord command synchronization
 
@@ -625,6 +655,39 @@ Native safe synchronization treats unspecified installation types as Discord-own
 application defaults. An API-populated default must not trigger delete/recreate.
 Explicit installation types, contexts and other managed fields remain compared.
 Native fingerprint persistence, pacing, `429` cooldown and timeout policy stay intact.
+Absorbed upstream after v0.23.2 (merged #157564, `8d70b88abd`; `_without_unmanaged_install_fields`
+is a superset). Carry it only on this v0.23.2 base and drop it at the next rebase.
+
+## HERMES-FORK-4099: Discord dispatch admission verdict
+
+`_handle_message_dispatch` returns the gateway's recorded admission verdict
+(`event._gateway_accepted`) instead of `True` for every message that reached dispatch, so
+missed-message recovery stops counting messages refused while busy (draining, capacity, an
+unresolved identity) against its per-scan dispatch budget. Live text-batch enqueues still
+return `True` (no verdict exists yet and recovery never batches). Commit `4099cd7b72`, tagged
+HERMES-FORK-018; this entry was added 2026-11-29. Touchpoints:
+`plugins/platforms/discord/adapter.py`, `tests/gateway/test_discord_missed_message_backfill.py`.
+Limits (audit 2026-11-29, not fixed here): an idle session refused while draining still reports
+accepted (the verdict is set when the task spawns, before the authority refuses); a refused
+recovered dispatch keeps its `queued` claim and burns a lifetime attempt, now for up to the scan
+limit instead of ten. Upstream `main` still returns `True`. Rollback: revert `4099cd7b72`.
+
+## HERMES-FORK-0006: Staged review saves and explicit cron targets
+
+Commit `0006f3013a`; this entry was added 2026-11-29. Two independent fixes:
+
+- Background review (`agent/background_review.py`): with `memory.write_approval` or
+  `skills.write_approval` on, a background-review write is staged and its "Staged for approval ...
+  pending" note is posted for every staged write (verbose mode adds what it would save). Only
+  consolidation proposals surfaced before, so gated saves waited unseen.
+- Cron (`cron/scheduler_delivery.py`): a job created in a thread but written as an explicit
+  `deliver=discord:<chat>` no longer warns "delivery target lost it" on every run. Origin and
+  home targets that lose the thread still warn. Limit (audit): an explicit `room:<id>` target
+  still warns.
+
+Both reproduce on upstream `main`; red-before tests are in
+`tests/agent/test_background_review_memory_scope.py` and `tests/cron/test_cron_lost_thread_warning.py`.
+Rollback: revert `0006f3013a`.
 
 ## HERMES-FORK-027: Compaction recovery and canonical usage continuity
 
