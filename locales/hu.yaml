@@ -494,6 +494,8 @@ gateway:
     empty_after_clean: "⚠️ Tisztítás után a cím üres. Használj nyomtatható karaktereket."
     set_to: "✏️ Munkamenet címe beállítva: **{title}**"
     not_found: "A munkamenet nem található az adatbázisban."
+    thread_renamed: "🧵 A Discord-szál átnevezve, hogy egyezzen."
+    thread_rename_failed: "⚠️ A cím mentve, de a Discord-szál átnevezése nem sikerült (ellenőrizd, hogy a bot kezelheti-e a szálakat)."
     current_with_title: "📌 Munkamenet: `{session_id}`\nCím: **{title}**"
     current_no_title: "📌 Munkamenet: `{session_id}`\nNincs cím beállítva. Használat: `/title Saját munkamenet neve`"
   topic:

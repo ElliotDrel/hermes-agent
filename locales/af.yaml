@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ Titel is leeg na opruiming. Gebruik asseblief drukbare karakters."
     set_to: "✏️ Sessie-titel gestel: **{title}**"
     not_found: "Sessie nie in databasis gevind nie."
+    thread_renamed: "🧵 Discord-draad is herdoop om te pas."
+    thread_rename_failed: "⚠️ Titel gestoor, maar ek kon nie die Discord-draad hernoem nie (kontroleer dat die bot drade kan bestuur)."
     current_with_title: "📌 Sessie: `{session_id}`\nTitel: **{title}**"
     current_no_title: "📌 Sessie: `{session_id}`\nGeen titel gestel nie. Gebruik: `/title My Sessie Naam`"
   topic:

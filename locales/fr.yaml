@@ -531,6 +531,8 @@ gateway:
     empty_after_clean: "⚠️ Le titre est vide après nettoyage. Utilisez des caractères imprimables."
     set_to: "✏️ Titre de session défini : **{title}**"
     not_found: "Session introuvable dans la base de données."
+    thread_renamed: "🧵 Fil Discord renommé en conséquence."
+    thread_rename_failed: "⚠️ Titre enregistré, mais le fil Discord n'a pas pu être renommé (vérifiez que le bot peut gérer les fils)."
     current_with_title: "📌 Session : `{session_id}`\nTitre : **{title}**"
     current_no_title: "📌 Session : `{session_id}`\nAucun titre défini. Usage : `/title Mon nom de session`"
   topic:

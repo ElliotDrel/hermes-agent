@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ Titel ist nach der Bereinigung leer. Bitte druckbare Zeichen verwenden."
     set_to: "✏️ Sitzungstitel gesetzt: **{title}**"
     not_found: "Sitzung nicht in der Datenbank gefunden."
+    thread_renamed: "🧵 Discord-Thread entsprechend umbenannt."
+    thread_rename_failed: "⚠️ Titel gespeichert, aber der Discord-Thread konnte nicht umbenannt werden (prüfe, ob der Bot Threads verwalten darf)."
     current_with_title: "📌 Sitzung: `{session_id}`\nTitel: **{title}**"
     current_no_title: "📌 Sitzung: `{session_id}`\nKein Titel gesetzt. Verwendung: `/title Mein Sitzungsname`"
   topic:

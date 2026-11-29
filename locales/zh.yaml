@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ 清理后标题为空。请使用可打印字符。"
     set_to: "✏️ 已设置会话标题：**{title}**"
     not_found: "未在数据库中找到该会话。"
+    thread_renamed: "🧵 已将 Discord 子区重命名为该标题。"
+    thread_rename_failed: "⚠️ 标题已保存，但无法重命名 Discord 子区（请确认机器人拥有管理子区的权限）。"
     current_with_title: "📌 会话：`{session_id}`\n标题：**{title}**"
     current_no_title: "📌 会话：`{session_id}`\n尚未设置标题。用法：`/title 我的会话名称`"
   topic:

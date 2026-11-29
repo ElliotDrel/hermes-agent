@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ O título está vazio após a limpeza. Usa caracteres imprimíveis."
     set_to: "✏️ Título da sessão definido: **{title}**"
     not_found: "Sessão não encontrada na base de dados."
+    thread_renamed: "🧵 Tópico do Discord renomeado para corresponder."
+    thread_rename_failed: "⚠️ Título guardado, mas não foi possível renomear o tópico do Discord (verifica se o bot pode gerir tópicos)."
     current_with_title: "📌 Sessão: `{session_id}`\nTítulo: **{title}**"
     current_no_title: "📌 Sessão: `{session_id}`\nSem título. Uso: `/title O meu nome de sessão`"
   topic:

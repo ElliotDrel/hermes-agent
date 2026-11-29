@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ العنوان فارغ بعد التنظيف. من فضلك استخدم أحرفًا قابلة للطباعة."
     set_to: "✏️ ضُبط عنوان الجلسة: **{title}**"
     not_found: "لم يُعثر على الجلسة في قاعدة البيانات."
+    thread_renamed: "🧵 تمت إعادة تسمية سلسلة Discord لتطابق العنوان."
+    thread_rename_failed: "⚠️ تم حفظ العنوان، لكن تعذّرت إعادة تسمية سلسلة Discord (تحقق من أن البوت يستطيع إدارة السلاسل)."
     current_with_title: "📌 الجلسة: `{session_id}`\nالعنوان: **{title}**"
     current_no_title: "📌 الجلسة: `{session_id}`\nلم يُضبط عنوان. الاستخدام: `/title My Session Name`"
   topic:

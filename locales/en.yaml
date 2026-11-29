@@ -495,6 +495,8 @@ gateway:
     empty_after_clean: "⚠️ Title is empty after cleanup. Please use printable characters."
     set_to: "✏️ Session title set: **{title}**"
     not_found: "Session not found in database."
+    thread_renamed: "🧵 Discord thread renamed to match."
+    thread_rename_failed: "⚠️ Title saved, but I couldn't rename the Discord thread (check that the bot can manage threads)."
     current_with_title: "📌 Session: `{session_id}`\nTitle: **{title}**"
     current_no_title: "📌 Session: `{session_id}`\nNo title set. Usage: `/title My Session Name`"
   topic:

@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ Tá an teideal folamh tar éis glanta. Bain úsáid as carachtair inphriontáilte le do thoil."
     set_to: "✏️ Teideal seisiúin socraithe: **{title}**"
     not_found: "Seisiún gan a aimsiú sa bhunachar sonraí."
+    thread_renamed: "🧵 Athainmníodh snáithe Discord chun a bheith ag teacht leis."
+    thread_rename_failed: "⚠️ Sábháladh an teideal, ach níorbh fhéidir an snáithe Discord a athainmniú (seiceáil go bhfuil cead ag an mbot snáitheanna a bhainistiú)."
     current_with_title: "📌 Seisiún: `{session_id}`\nTeideal: **{title}**"
     current_no_title: "📌 Seisiún: `{session_id}`\nGan teideal socraithe. Úsáid: `/title M'Ainm Seisiúin`"
   topic:

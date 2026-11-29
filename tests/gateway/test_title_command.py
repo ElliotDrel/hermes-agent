@@ -9,6 +9,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+import plugins.platforms.discord.adapter as discord_platform
+from agent.i18n import t
 from gateway.config import GatewayConfig, Platform, PlatformConfig
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
@@ -24,6 +26,38 @@ def _make_event(text="/title", platform=Platform.TELEGRAM,
         user_name="testuser",
     )
     return MessageEvent(text=text, source=source)
+
+def _discord_thread_event(text="/title"):
+    """The event a `/title` typed inside Discord thread 800 produces."""
+    source = SessionSource(
+        platform=Platform.DISCORD, user_id="42", chat_id="800", chat_type="thread",
+        thread_id="800", user_name="alice",
+    )
+    return MessageEvent(text=text, source=source)
+
+
+class _FakeThread:
+    """The cached discord.py thread: the transport edge, recording what Hermes sends to it."""
+
+    def __init__(self, name, error=None):
+        self.id, self.name, self.error, self.edits = 800, name, error, []
+
+    async def edit(self, *, name, reason=None):
+        if self.error:
+            raise self.error
+        self.edits.append(name)
+        self.name = name
+
+
+def _discord_runner(db, thread, monkeypatch):
+    monkeypatch.setattr(discord_platform, "DISCORD_AVAILABLE", True)
+    adapter = discord_platform.DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._client = SimpleNamespace(get_channel=lambda _id: thread)
+    runner = _make_runner(session_db=db)
+    runner.adapters = {Platform.DISCORD: adapter}
+    runner.config = GatewayConfig()
+    return runner
+
 
 def _runner_class():
     from gateway.run import GatewayRunner
@@ -120,6 +154,41 @@ class TestHandleTitleCommand:
 
         runner._schedule_telegram_topic_title_rename.assert_not_called()
         db.close()
+
+class TestDiscordThreadTitle:
+    """`/title <name>` in a Discord thread names the thread too, and says whether it did."""
+
+    @pytest.mark.asyncio
+    async def test_title_renames_the_thread_and_confirms(self, tmp_path, monkeypatch):
+        from persistence_assembly import open_persistence, profile_scope
+        db = open_persistence(profile_scope(home=tmp_path))
+        seed_session(db, "test_session_123", "discord")
+        thread = _FakeThread("what broke?")
+        runner = _discord_runner(db, thread, monkeypatch)
+
+        result = await runner._handle_title_command(_discord_thread_event("/title  Database   outage "))
+
+        assert db.sessions.get_title("test_session_123") == "Database outage"
+        assert thread.edits == ["Database outage"]
+        assert t("gateway.title.thread_renamed") in result
+        db.close()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_thread_rename_keeps_the_title_and_is_reported(self, tmp_path, monkeypatch):
+        from persistence_assembly import open_persistence, profile_scope
+        db = open_persistence(profile_scope(home=tmp_path))
+        seed_session(db, "test_session_123", "discord")
+        thread = _FakeThread("what broke?", error=PermissionError("Missing Permissions"))
+        runner = _discord_runner(db, thread, monkeypatch)
+
+        result = await runner._handle_title_command(_discord_thread_event("/title Database outage"))
+
+        assert db.sessions.get_title("test_session_123") == "Database outage"
+        assert thread.name == "what broke?"
+        assert t("gateway.title.thread_rename_failed") in result
+        assert t("gateway.title.thread_renamed") not in result
+        db.close()
+
 
 # ---------------------------------------------------------------------------
 # /title in help and known_commands

@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ クリーンアップ後にタイトルが空になりました。印字可能な文字を使用してください。"
     set_to: "✏️ セッションタイトルを設定しました: **{title}**"
     not_found: "データベースにセッションが見つかりません。"
+    thread_renamed: "🧵 Discord スレッドの名前も変更しました。"
+    thread_rename_failed: "⚠️ タイトルは保存しましたが、Discord スレッドの名前を変更できませんでした（ボットにスレッド管理権限があるか確認してください）。"
     current_with_title: "📌 セッション: `{session_id}`\nタイトル: **{title}**"
     current_no_title: "📌 セッション: `{session_id}`\nタイトル未設定。使い方: `/title セッション名`"
   topic:
