@@ -552,7 +552,7 @@ def pause_gateway_for_update(home: Path, *, timeout: float = _DEFAULT_CLIENT_TIM
     stops live work now; a gateway that predates it answers without ``"force": true``.
     Step 2 of the socket migration (#92091).
     """
-    return query_gateway_control(home, "pause-for-update", params={"force": True} if force else None,
+    return query_gateway_control(home, "pause-for-update", params={"force": force, "stopper_pid": os.getpid()},
                                  timeout=timeout)
 
 

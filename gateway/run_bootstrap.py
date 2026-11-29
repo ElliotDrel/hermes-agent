@@ -372,11 +372,9 @@ async def _start_gateway_start_control_socket(runner):
                     from gateway.restart_when_idle import force_restart, request_service_restart
                     accepted_box.append(force_restart(runner) if force else request_service_restart(runner))
                     if accepted_box[0] and not force:
-                        # The updater wrote its planned-stop marker first (crash custody); remember whose,
-                        # so the marker watcher leaves THAT marker to the idle wait (and only that one).
-                        from gateway.status import planned_stop_request_for_self
-                        request = planned_stop_request_for_self()
-                        runner._update_pause_stopper = request.get("stopper_pid") if request else None
+                        # Bind the pause to its caller, not a newer user's stop marker.
+                        stopper = params.get("stopper_pid")
+                        runner._update_pause_stopper = stopper if type(stopper) is int and stopper > 0 else None
                     accepted_box.append(runner._describe_active_work())
                 finally:
                     _done.set()

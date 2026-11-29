@@ -62,7 +62,7 @@ def _user_stop_from_another_process(pid: int) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "scenario", ["accepted", "accepted_before_sighting", "never_acked", "user_stop_after_accept", "forced"])
+    "scenario", ["accepted", "accepted_before_sighting", "never_acked", "user_stop_after_accept", "user_stop_before_accept", "forced"])
 async def test_an_accepted_update_pause_owns_its_marker_and_nobody_elses(scenario, monkeypatch):
     """Windows update pause vs. the planned-stop watcher, tick by tick:
 
@@ -86,11 +86,16 @@ async def test_an_accepted_update_pause_owns_its_marker_and_nobody_elses(scenari
     server = await _start_gateway_start_control_socket(runner)
     assert server is not None
 
-    async def ask_to_pause(force: bool) -> dict:
-        line = json.dumps({"protocol": 1, "id": 1, "verb": "pause-for-update", "params": {"force": force}})
-        answer = json.loads(await asyncio.to_thread(server.handle_request_line, line.encode()))
+    def exchange(home, verb, *, params=None, timeout=5):
+        line = json.dumps({"protocol": 1, "id": 1, "verb": verb, "params": params})
+        answer = json.loads(server.handle_request_line(line.encode()))
         assert answer["ok"] is True, answer
         return answer["result"]
+
+    monkeypatch.setattr(control_socket, "query_gateway_control", exchange)
+
+    async def ask_to_pause(force: bool) -> dict:
+        return await asyncio.to_thread(control_socket.pause_gateway_for_update, marker.parent, force=force)
 
     fired = threading.Event()
     ticks = _SteppedTicks()
@@ -109,12 +114,21 @@ async def test_an_accepted_update_pause_owns_its_marker_and_nobody_elses(scenari
             await async_wait_until(fired.is_set, what="the watcher to act on a marker nobody accepted")
             return
 
+        if scenario == "user_stop_before_accept":
+            await asyncio.to_thread(_user_stop_from_another_process, os.getpid())
+
         if scenario != "accepted_before_sighting":
             assert (await ask_to_pause(force=scenario == "forced"))["pausing"] is True
         if scenario == "forced":
             await asyncio.wait_for(runner._restart_task, timeout=10)  # does not wait for the live turn
             runner.stop.assert_awaited_once_with(restart=True, detached_restart=False, service_restart=True)
             assert runner._update_pause_stopper is None
+            return
+
+        if scenario == "user_stop_before_accept":
+            await asyncio.to_thread(ticks.step, watcher)
+            await asyncio.to_thread(ticks.step, watcher)
+            await async_wait_until(fired.is_set, what="the watcher to honour a stop written before the ACK")
             return
 
         for _ in range(3):
