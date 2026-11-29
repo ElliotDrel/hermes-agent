@@ -218,3 +218,40 @@ def test_root_union_of_local_refs_projects_fields_and_round_trips_args(monkeypat
     assert arg_coercion.coerce_tool_args("ref_union_probe", {"bad_key": "x"}) == {"bad key": "x"}
     assert arg_coercion.coerce_tool_args("ref_union_probe", {"confirm": "true"}) == {"confirm": True}
     assert raw == snapshot
+
+
+def test_refs_into_a_removed_root_arm_are_inlined_not_left_dangling():
+    """The root ``anyOf`` is removed for strict providers, so a ``#/anyOf/0`` reference elsewhere
+    in the schema (zod-to-json-schema emits these) would point at nothing."""
+    from tools.schema_sanitizer import sanitize_tool_schemas
+
+    raw = {"type": "object", "properties": {"item": {"$ref": "#/anyOf/0"}},
+           "anyOf": [{"type": "object", "properties": {"a": {"type": "string"}}},
+                     {"type": "object", "properties": {"b": {"type": "integer"}}}]}
+    snapshot = copy.deepcopy(raw)
+    schema = {"name": "removed_arm_probe", "description": "Probe.", "parameters": raw}
+
+    exposed = sanitize_tool_schemas([{"type": "function", "function": schema}])[0]["function"]["parameters"]
+
+    assert "anyOf" not in exposed
+    assert exposed["properties"]["item"]["properties"] == {"a": {"type": "string"}}
+    assert "#/anyOf/0" not in json.dumps(exposed)
+    assert raw == snapshot
+
+
+def test_mcp_normalization_keeps_a_root_required_field_that_only_a_union_arm_declares():
+    """``required`` is pruned to declared properties before the provider sanitizer projects the
+    arms' fields, so the MCP path must project first or the model loses the requirement."""
+    from tools.mcp_tool_schema import _normalize_mcp_input_schema
+    from tools.schema_sanitizer import sanitize_tool_schemas
+
+    raw = {"type": "object", "required": ["a"],
+           "anyOf": [{"type": "object", "properties": {"a": {"type": "string"}}},
+                     {"type": "object", "properties": {"b": {"type": "integer"}}}]}
+    normalized = _normalize_mcp_input_schema(raw)
+    schema = {"name": "mcp_required_probe", "description": "Probe.", "parameters": normalized}
+
+    exposed = sanitize_tool_schemas([{"type": "function", "function": schema}])[0]["function"]["parameters"]
+
+    assert exposed["required"] == ["a"]
+    assert set(exposed["properties"]) == {"a", "b"}

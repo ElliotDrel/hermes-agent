@@ -261,7 +261,8 @@ def _sanitize_single_tool(tool: dict) -> dict:
         fn["parameters"] = _empty_object()
         return out
     name = fn.get("name", "<tool>")
-    top = _normalize_schema_node(_preserve_root_union_properties(params), path=name)
+    top = _normalize_schema_node(
+        _preserve_removed_root_refs(_preserve_root_union_properties(params), params), path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
     if not isinstance(top.get("properties"), dict):
@@ -286,6 +287,32 @@ def _strip_ref_siblings(node: Any) -> Any:
 
 
 _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
+
+
+def _preserve_removed_root_refs(node: Any, root: dict, seen: frozenset = frozenset()) -> Any:
+    """Inline only references into root union arms, which the provider schema is about to lose."""
+    if isinstance(node, list):
+        return [_preserve_removed_root_refs(child, root, seen) for child in node]
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if isinstance(ref, str) and unquote(ref).split("/")[0:2] in (["#", "anyOf"], ["#", "oneOf"]):
+        resolved = resolve_local_schema_ref(node, root)
+        if ref in seen or resolved is node:
+            # A cyclic or opaque target cannot survive removal: omit the model hint; dispatch and
+            # server validation still use the original schema.
+            node = {k: v for k, v in node.items() if k != "$ref"}
+        else:
+            return _preserve_removed_root_refs(resolved, root, seen | {ref})
+    return {key: _preserve_ref_child(key, value, root, seen) for key, value in node.items()}
+
+
+def _preserve_ref_child(key: str, value: Any, root: dict, seen: frozenset) -> Any:
+    if key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
+        return {name: _preserve_removed_root_refs(child, root, seen) for name, child in value.items()}
+    if key in _SCHEMA_CHILD_KEYS:
+        return _preserve_removed_root_refs(value, root, seen)
+    return value
 
 
 def _preserve_root_union_properties(params: dict) -> dict:
