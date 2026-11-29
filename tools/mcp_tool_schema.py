@@ -114,6 +114,9 @@ def _repair_object_shape(node, *, _object_root=False):
             # OpenAI-compatible backends (#56123); ``[]`` is valid everywhere (Gemini included).
             required = repaired.get("required")
             props = repaired.get("properties") or {}
+            if _object_root:  # root-union arm fields are exposed later: don't prune the names they own
+                from tools.schema_sanitizer import _preserve_root_union_properties
+                props = _preserve_root_union_properties(repaired).get("properties", props)
             repaired["required"] = ([r for r in required if isinstance(r, str) and r in props]
                                     if isinstance(required, list) else [])
     return repaired
