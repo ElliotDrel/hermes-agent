@@ -16,6 +16,12 @@ admission's own adapter task already brackets it):
   or as FAILURE when settlement dropped the reply (``drop_producer_turn``). A busy follow-up's reply
   is sent by its observer after settlement, so the observer reports it, by that send's result
   (``close_observed_turn``): a failed send never shows success.
+
+A messaging row an earlier owner committed and startup recovery restored is bracketed the same way
+(``mark_recovered_admission``): its adapter task died with that owner, and the hooks are how an
+adapter acknowledges and ledgers a message (Discord's missed-message recovery reads them). A live
+redelivery that adopts the row as its waiter brings its own adapter task, so the mark goes then
+(``release_adopted_turn``).
 """
 import asyncio
 from contextlib import asynccontextmanager
@@ -39,6 +45,36 @@ def mark_producer_admission(authority, event, row):
         if getattr(event, '_busy_observed', False):
             _observed(authority).add(row['admission_id'])
             event._observed_turn = (authority, row['admission_id'])
+
+
+def _recovered(authority):
+    """Admissions marked by recovery, not by a producer: a live waiter may still take them over."""
+    recovered = getattr(authority, 'recovered_producer_turns', None)
+    if recovered is None:
+        recovered = authority.recovered_producer_turns = set()
+    return recovered
+
+
+def mark_recovered_admission(authority, row):
+    """``recover_native_sessions``: *row* is a queued native messaging row. Only one an earlier
+    owner epoch committed is marked; this owner's own rows have their adapter task (or a producer's
+    mark) already, and a recovery pass can run while this owner is live (a late Relay connection)."""
+    admission_id = row['admission_id']
+    if (row['owner_epoch'] == authority.epoch or admission_id in _turns(authority)
+            or admission_id in authority.native_waiters):
+        return
+    _turns(authority)[admission_id] = None
+    _recovered(authority).add(admission_id)
+
+
+def release_adopted_turn(authority, admission_id):
+    """``admit_message`` registered a native waiter: a live redelivery of a recovered row, whose own
+    adapter task brackets the turn and reports its outcome, so the executor's mark (or its open
+    bracket) goes without a report. Kept for a busy follow-up's observer, which has no adapter task
+    (``dispatch_shared_busy``), and a no-op for any admission recovery did not mark."""
+    if admission_id in _recovered(authority) and admission_id not in _observed(authority):
+        _recovered(authority).discard(admission_id)
+        _turns(authority).pop(admission_id, None)
 
 
 def _observed(authority):
@@ -89,6 +125,7 @@ async def _open(authority, row, event):
     hooks = _followup_processing_hooks_apply(adapter, event)
     if not (typing or hooks):
         turns.pop(row['admission_id'], None)
+        _recovered(authority).discard(row['admission_id'])
         return None
     bracket = turns[row['admission_id']] = _Bracket(adapter, event, hooks)
     if typing:
@@ -136,6 +173,7 @@ async def producer_turn(authority, row, event, captured):
 
 async def close_producer_turn(authority, admission_id, outcome):
     """Report a settled producer turn's outcome (once; a no-op for any other admission)."""
+    _recovered(authority).discard(admission_id)
     bracket = _turns(authority).pop(admission_id, None)
     if bracket is not None:
         await bracket.close(outcome)
@@ -167,6 +205,7 @@ async def close_observed_turn(event, delivered):
 def drop_producer_turn(authority, admission_id):
     """The admission settled without its reply (unknown, discarded) or was cancelled before it ran:
     a started turn reports FAILURE, off the caller's path."""
+    _recovered(authority).discard(admission_id)
     bracket = _turns(authority).pop(admission_id, None)
     if bracket is None or bracket.closed:
         return

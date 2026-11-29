@@ -22,7 +22,8 @@ from gateway.session_contract import (
 from gateway.session_events import SessionEvents
 from gateway.session_pending_controls import PendingControls
 from gateway.session_persistence import authority_persistence
-from gateway.session_producer_lifecycle import drop_producer_turn, mark_producer_admission
+from gateway.session_producer_lifecycle import (
+    drop_producer_turn, mark_producer_admission, mark_recovered_admission)
 from hermes_cli.observability.shared_metrics_busy import busy_row_settled
 from persistence.authority.admissions import GateRefusal
 from persistence.authority.vocabulary import STEERING
@@ -723,6 +724,9 @@ class SessionAuthority:
                 self.sessions.setdefault(sid, LiveSession(source, route))
                 if any(row['status'] == 'unknown' for row in rows):
                     raise AuthorityRefusal('unknown_execution')
+                for row in native:
+                    if row['status'] == 'queued':
+                        mark_recovered_admission(self, row)
                 self._schedule(SessionRef(self.profile_id, sid))
                 results[sid] = 'ready'
             except AuthorityRefusal as exc:

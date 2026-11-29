@@ -83,7 +83,7 @@ async def _gateway(monkeypatch, *, text_batch_seconds, busy_burst_seconds):
     runner.adapters = {Platform.DISCORD: adapter}
     authority = await initialize_session_authority(runner, profile_id='default', instance_id='owner')
     runner._wire_adapter_handlers(adapter, busy_text_mode='queue')
-    hold, executed, events = {}, [], []
+    hold, executed, events, failing = {}, [], [], set()
 
     async def turn(event, source, quick_key, run_generation):
         executed.append(event.text)
@@ -92,12 +92,14 @@ async def _gateway(monkeypatch, *, text_batch_seconds, busy_burst_seconds):
             hold['running'].set()
             await hold['finish'].wait()
         captured = execution_result.get()
+        failed = event.text in failing
         if captured is not None:
-            captured['result'] = {'final_response': 'ok', 'messages': []}
-        return 'ok'
+            captured['result'] = ({'final_response': '', 'messages': [], 'failed': True, 'error': 'boom'}
+                                  if failed else {'final_response': 'ok', 'messages': []})
+        return None if failed else 'ok'
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
     return SimpleNamespace(discord=discord, runner=runner, adapter=adapter, authority=authority, channel=channel,
-                           executed=executed, events=events, sends=sends, hold=hold)
+                           executed=executed, events=events, sends=sends, hold=hold, failing=failing)
 
 
 async def _ingest(rig, message):
@@ -117,6 +119,25 @@ def _row(rig, message_id):
     return rig.adapter._with_discord_recovery_db(
         lambda conn: conn.execute('SELECT status, replied FROM discord_messages WHERE message_id=?',
                                   (str(message_id),)).fetchone())
+
+
+async def _scan_reruns(rig, monkeypatch, members):
+    """The reconnect scan after the 300 s dedup TTL (or a restart) over *members*, answered by one bot
+    reply to the head (only the head carries the reference): the texts it ran again."""
+    reply = _message(rig.discord, rig.channel, 900, 'ok', author_id=BOT_ID,
+                     reference=SimpleNamespace(message_id=members[0].id))
+    rig.channel.history_messages = [*members, reply]
+    rig.adapter._dedup.clear()
+
+    async def candidates(_channels):
+        for message in members:
+            yield message
+    monkeypatch.setattr(rig.adapter, '_iter_missed_message_backfill_candidates', candidates)
+    monkeypatch.setattr(rig.adapter, '_missed_message_backfill_channels', lambda: {str(CHANNEL_ID)})
+    before = len(rig.executed)
+    await rig.adapter._run_missed_message_backfill()
+    await _idle(rig)
+    return rig.executed[before:]
 
 
 async def _text_batched(rig, members):
@@ -160,21 +181,7 @@ async def test_scan_does_not_rerun_a_message_a_merged_turn_answered(monkeypatch,
         await drive(rig, members)
         await _idle(rig)
         assert merged_text in rig.executed
-        # The turn answered every member; only the head carries the reply reference.
-        reply = _message(rig.discord, rig.channel, 900, 'ok', author_id=BOT_ID,
-                         reference=SimpleNamespace(message_id=members[0].id))
-        rig.channel.history_messages = [*members, reply]
-        rig.adapter._dedup.clear()  # the reconnect after the 300 s dedup TTL (or a restart)
-
-        async def candidates(_channels):
-            for message in members:
-                yield message
-        monkeypatch.setattr(rig.adapter, '_iter_missed_message_backfill_candidates', candidates)
-        monkeypatch.setattr(rig.adapter, '_missed_message_backfill_channels', lambda: {str(CHANNEL_ID)})
-        before = list(rig.executed)
-        await rig.adapter._run_missed_message_backfill()
-        await _idle(rig)
-        assert rig.executed == before, f'the scan re-ran {rig.executed[len(before):]}'
+        assert (reran := await _scan_reruns(rig, monkeypatch, members)) == [], f'the scan re-ran {reran}'
         assert [_row(rig, message.id) for message in members] == [('responded', 1)] * len(members)
     finally:
         await asyncio.to_thread(rig.runner.session_store.close_all_db_handles)
@@ -208,43 +215,95 @@ async def test_merged_envelope_keeps_every_member_and_leaves_single_messages_alo
         await asyncio.to_thread(rig.runner.session_store.close_all_db_handles)
 
 
-@pytest.mark.asyncio
-async def test_a_restored_merged_envelope_keeps_its_members_and_the_ledger_never_steps_back(monkeypatch):
-    """Epoch one commits a merged burst and dies before running it; epoch two restores and runs it once.
-
-    Not a process restart: both epochs share this process and the stand-in agent turn. Authority-recovered
-    rows run with no adapter task around them, so no processing hook fires for them on any platform; the
-    hooks are driven by hand here to show what the restored event writes when they do.
-    """
-    from gateway.platforms.event import ProcessingOutcome
-    from gateway.run_runtime import recover_profile_native_sessions
-    from gateway.session_authority import initialize_session_authority
+async def _admitted_before_crash(rig, event):
+    """Epoch one commits *event* and dies before its drain runs it."""
     from gateway.session_ingress_context import native_callback
     from hermes_constants import get_hermes_home
+    rig.authority._schedule = lambda ref: None
+    with native_callback(rig.runner, event, get_hermes_home()):
+        await rig.authority.admit_native(event)
+
+
+async def _restart(rig):
+    """Epoch two: a new owner recovers epoch one's queued rows, as startup does, and runs them."""
+    from gateway.run_runtime import recover_profile_native_sessions
+    from gateway.session_authority import initialize_session_authority
+    second = await initialize_session_authority(rig.runner, profile_id='default', instance_id='after-restart')
+    assert second.epoch != rig.authority.epoch
+    await recover_profile_native_sessions(rig.runner, second)
+    rig.runner._wire_adapter_handlers(rig.adapter, busy_text_mode='queue')
+    return second
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('outcome', ['answered', 'failed'])
+async def test_a_restored_merged_turn_ledgers_its_members_by_its_outcome(monkeypatch, outcome):
+    """Epoch one commits a merged burst and dies before running it; epoch two restores and runs it once.
+
+    No adapter task brackets an authority-recovered row: before the fix no processing hook fired for
+    it, so a later scan re-ran the member the head's reply does not reference. A failed restored turn
+    must not read as answered. Not a process restart: both epochs share this process.
+    """
     rig = await _gateway(monkeypatch, text_batch_seconds=0.0, busy_burst_seconds=0.0)
     try:
-        rig.authority._schedule = lambda ref: None  # the crash: its drain never runs
-        merged = _merged_event(rig, ['41', '42'], ['one', 'two'])
-        with native_callback(rig.runner, merged, get_hermes_home()):
-            await rig.authority.admit_native(merged)
-        second = await initialize_session_authority(rig.runner, profile_id='default', instance_id='after-restart')
-        await recover_profile_native_sessions(rig.runner, second)
-        rig.runner._wire_adapter_handlers(rig.adapter, busy_text_mode='queue')
+        if outcome == 'failed':
+            rig.failing.add('one\ntwo')
+        await _admitted_before_crash(rig, _merged_event(rig, ['41', '42'], ['one', 'two']))
+        await _restart(rig)
         await async_wait_until(lambda: rig.executed, what='the restored envelope ran')
         await _idle(rig)
         assert rig.executed == ['one\ntwo']
         restored = rig.events[0]
         assert restored.raw_message is None and restored.message_ids() == ['41', '42']
+        settled = ('failed', 0) if outcome == 'failed' else ('responded', 1)
+        await async_wait_until(lambda: _row(rig, '42') == settled, what=f'the members were ledgered {settled}')
+        assert [_row(rig, mid) for mid in ('41', '42')] == [settled] * 2
+        if outcome == 'answered':
+            members = [_message(rig.discord, rig.channel, mid, text) for mid, text in ((41, 'one'), (42, 'two'))]
+            assert (reran := await _scan_reruns(rig, monkeypatch, members)) == [], f'the scan re-ran {reran}'
+            assert [_row(rig, mid) for mid in ('41', '42')] == [('responded', 1)] * 2
+    finally:
+        await asyncio.to_thread(rig.runner.session_store.close_all_db_handles)
 
-        adapter = rig.adapter
-        adapter._record_discord_processing_start(restored, emoji_ack=False)
-        assert [_row(rig, mid) for mid in ('41', '42')] == [('processing', 0)] * 2
-        adapter._record_discord_processing_complete(restored, ProcessingOutcome.FAILURE)
-        adapter._record_discord_processing_start(restored, emoji_ack=False)  # a claim written late
-        assert [_row(rig, mid)[0] for mid in ('41', '42')] == ['failed'] * 2
-        adapter._record_discord_processing_complete(restored, ProcessingOutcome.SUCCESS)
-        adapter._record_discord_processing_start(restored, emoji_ack=False)
-        adapter._record_discord_processing_complete(restored, ProcessingOutcome.CANCELLED)
-        assert [_row(rig, mid) for mid in ('41', '42')] == [('responded', 1)] * 2
+
+@pytest.mark.asyncio
+async def test_a_redelivery_that_adopts_a_restored_turn_is_acknowledged_once(monkeypatch):
+    """The provider redelivers a single restored message before the new owner's drain claims it: its
+    own adapter task waits on the row and brackets the turn, so the executor's recovery bracket stands
+    down (one start, one completion) and the message still runs and is answered once."""
+    from gateway.session_authority import SessionAuthority
+    rig =await _gateway(monkeypatch, text_batch_seconds=0.0, busy_burst_seconds=0.0)
+    hooks = []
+    for name in ('on_processing_start', 'on_processing_complete'):
+        async def spy(event, *args, _name=name, _original=getattr(rig.adapter, name)):
+            hooks.append((_name, event.message_id))
+            return await _original(event, *args)
+        monkeypatch.setattr(rig.adapter, name, spy)
+    try:
+        # Epoch one commits the event Discord's ingress builds, so the redelivery is the same admission.
+        built = []
+
+        async def capture(event):
+            built.append(event)
+        monkeypatch.setattr(rig.adapter, 'handle_message', capture)
+        await _ingest(rig, _message(rig.discord, rig.channel, 51, 'solo'))
+        monkeypatch.delattr(rig.adapter, 'handle_message')
+        await _admitted_before_crash(rig, built[0])
+        # Epoch two's drain is held until the redelivery is waiting on the restored row.
+        held, schedule = [], SessionAuthority._schedule
+        monkeypatch.setattr(SessionAuthority, '_schedule', lambda self, ref: held.append((self, ref)))
+        second = await _restart(rig)
+        rig.adapter._dedup.clear()  # the restart dropped the in-memory dedup
+        redelivery =asyncio.create_task(_ingest(rig, _message(rig.discord, rig.channel, 51, 'solo')))
+        await async_wait_until(lambda: second.native_waiters, what='the redelivery waits on the restored row')
+        monkeypatch.setattr(SessionAuthority, '_schedule', schedule)
+        for authority, ref in held:
+            authority._schedule(ref)
+        await asyncio.wait_for(redelivery, 10)
+        await _idle(rig)
+        assert rig.executed == ['solo']
+        assert [text for _chat, text, _reply in rig.sends] == ['ok']
+        assert hooks == [('on_processing_start', '51'), ('on_processing_complete', '51')]
+        assert _row(rig, '51') == ('responded', 1)
     finally:
         await asyncio.to_thread(rig.runner.session_store.close_all_db_handles)

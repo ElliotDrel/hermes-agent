@@ -8,7 +8,7 @@ from dataclasses import replace
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
 from gateway.session_producer_lifecycle import (
-    close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
+    close_observed_turn, close_producer_turn, close_settled_turn, producer_turn, release_adopted_turn)
 from hermes_cli.observability.shared_metrics_busy import (
     busy_turn_started, note_busy_admitted, note_busy_parked, settle_busy_arrival)
 from gateway.session_persistence import authority_persistence
@@ -84,6 +84,7 @@ async def admit_message(authority, event):
         return None
     # Only the delivery waiter is process-local; execution reads the committed snapshot.
     authority.native_waiters.add(receipt.admission_id)
+    release_adopted_turn(authority, receipt.admission_id)  # this caller's adapter task brackets the turn
     waiter = authority.waiters.setdefault(receipt.admission_id, asyncio.get_running_loop().create_future())
     adopters = _marker_adopters(authority)
     if getattr(event, '_turn_marker_handoff', False):
