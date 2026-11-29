@@ -655,41 +655,48 @@ def test_build_slash_event_routes_guild_profile_like_messages(adapter, monkeypat
 
 
 @pytest.mark.asyncio
-async def test_manual_thread_default_is_seven_days(adapter):
-    """HERMES-FORK-013: /thread without an explicit duration retains seven days."""
-    interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()),
-        followup=SimpleNamespace(send=AsyncMock()), edit_original_response=AsyncMock())
-    adapter._create_thread = AsyncMock(return_value={"success": True, "thread_id": "555"})
-    adapter._dispatch_thread_session = AsyncMock()
-    await adapter._handle_thread_create_slash(interaction, name="Planning")
-    assert adapter._create_thread.await_args.kwargs["auto_archive_duration"] == 10080
+@pytest.mark.parametrize("configured,explicit,expected", [
+    (None, None, 1440),      # unset: Discord's own default
+    (10080, None, 10080),    # HERMES-FORK-013: operators opt in to seven days in config.yaml
+    (10080, 60, 60),         # an explicit /thread argument wins
+])
+async def test_manual_thread_follows_the_configured_archive_duration(adapter, configured, explicit, expected):
+    if configured is not None:
+        adapter.config.extra["thread_auto_archive_duration"] = configured
+    parent = SimpleNamespace(create_thread=AsyncMock(return_value=SimpleNamespace(id=555, send=AsyncMock())))
+    adapter._resolve_interaction_channel = AsyncMock(return_value=parent)
+    adapter._thread_parent_channel = MagicMock(return_value=parent)
+    result = await adapter._create_thread(
+        SimpleNamespace(user=None), name="Planning", auto_archive_duration=explicit)
+    assert result.get("success"), result
+    assert parent.create_thread.await_args.kwargs["auto_archive_duration"] == expected
 
 
 @pytest.mark.parametrize("value", [None, "invalid", 17, 0])
-def test_invalid_auto_archive_duration_falls_back_to_seven_days(adapter, value):
-    adapter.config.extra["auto_thread_archive_duration"] = value
-    assert adapter._auto_thread_archive_duration() == 10080
+def test_invalid_auto_archive_duration_falls_back_to_one_day(adapter, value):
+    adapter.config.extra["thread_auto_archive_duration"] = value
+    assert adapter._auto_thread_archive_duration() == 1440
 
 
 def test_auto_archive_duration_default_and_configured(adapter):
-    assert adapter._auto_thread_archive_duration() == 10080
-    adapter.config.extra["auto_thread_archive_duration"] = 4320
+    assert adapter._auto_thread_archive_duration() == 1440
+    adapter.config.extra["thread_auto_archive_duration"] = 4320
     assert adapter._auto_thread_archive_duration() == 4320
 
 
-def test_yaml_auto_thread_archive_duration_reaches_adapter(adapter):
-    """config.yaml discord.auto_thread_archive_duration -> extra -> thread creation."""
+def test_yaml_thread_auto_archive_duration_reaches_adapter(adapter):
+    """config.yaml discord.thread_auto_archive_duration -> extra -> thread creation."""
     from plugins.platforms.discord.adapter import _apply_yaml_config
-    seeded = _apply_yaml_config({}, {"auto_thread_archive_duration": 1440})
+    seeded = _apply_yaml_config({}, {"thread_auto_archive_duration": 10080})
     adapter.config.extra.update(seeded)
-    assert adapter._auto_thread_archive_duration() == 1440
+    assert adapter._auto_thread_archive_duration() == 10080
 
 
 @pytest.mark.asyncio
 async def test_handoff_thread_uses_configured_archive_duration(adapter):
     parent = SimpleNamespace(create_thread=AsyncMock(return_value=SimpleNamespace(id=7)))
     adapter._client.get_channel = lambda _id: parent
-    adapter.config.extra["auto_thread_archive_duration"] = 4320
+    adapter.config.extra["thread_auto_archive_duration"] = 4320
     assert await adapter.create_handoff_thread("100", "plan") == "7"
     assert parent.create_thread.await_args.kwargs["auto_archive_duration"] == 4320
 
@@ -725,7 +732,7 @@ async def test_update_slash_creates_public_member_thread_with_shared_archive(ada
     """The real thread helper runs (only Discord I/O is mocked): public thread, requester joined,
     and the same archive setting an ordinary auto-thread uses."""
     from plugins.platforms.discord.adapter import _apply_yaml_config
-    adapter.config.extra.update(_apply_yaml_config({}, {"auto_thread_archive_duration": 4320}))
+    adapter.config.extra.update(_apply_yaml_config({}, {"thread_auto_archive_duration": 4320}))
     interaction = _channel_update_interaction()
     created_thread = SimpleNamespace(id=555, name="Hermes update", add_user=AsyncMock())
     parent_channel = SimpleNamespace(create_thread=AsyncMock(return_value=created_thread))

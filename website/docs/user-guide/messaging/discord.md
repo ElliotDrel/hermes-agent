@@ -374,7 +374,7 @@ discord:
   free_response_channels: ""      # Comma-separated channel IDs (or YAML list)
   auto_thread: true               # Auto-create threads on @mention
   free_response_auto_thread: false # If true, free_response_channels also auto-thread (default: inline)
-  auto_thread_archive_duration: 10080 # Auto/handoff thread auto-archive minutes: 60, 1440, 4320 or 10080 (default: 10080)
+  thread_auto_archive_duration: 1440 # Thread auto-archive minutes: 60, 1440, 4320 or 10080 (default: 1440)
   reactions: true                 # Add emoji reactions during processing
   ignored_channels: []            # Channel IDs where bot never responds
   no_thread_channels: []          # Channel IDs where bot responds without threading
@@ -470,11 +470,11 @@ When enabled, every `@mention` in a regular text channel automatically creates a
 
 Messages sent in existing threads or DMs are unaffected by this setting. Channels listed in `discord.no_thread_channels`, and channels listed in `discord.free_response_channels` unless [`discord.free_response_auto_thread`](#discordfree_response_auto_thread) is `true`, also bypass auto-threading and get inline replies instead.
 
-#### `discord.auto_thread_archive_duration`
+#### `discord.thread_auto_archive_duration`
 
-**Type:** integer (minutes) — **Default:** `10080` (seven days)
+**Type:** integer (minutes) — **Default:** `1440` (one day)
 
-How long an auto-created or handoff thread stays idle before Discord archives it. Valid values are Discord's own `60`, `1440`, `4320` and `10080`; anything else falls back to `10080`. Manual `/thread` and Discord-tool thread creation also default to seven days.
+How long an auto-created, handoff or `/thread` thread stays idle before Discord archives it; an explicit `/thread auto_archive_duration` wins. Valid values are Discord's own `60`, `1440`, `4320` and `10080`; anything else falls back to `1440`. The Discord tool's `create_thread` keeps its own `1440` default.
 
 #### `discord.reactions`
 

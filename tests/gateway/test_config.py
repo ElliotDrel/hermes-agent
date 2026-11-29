@@ -345,7 +345,7 @@ class TestLoadGatewayConfig:
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
         (hermes_home / "config.yaml").write_text(
-            "discord:\n  rename_manual_threads: true\n",
+            "discord:\n  auto_title_manual_threads: true\n",
             encoding="utf-8",
         )
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
@@ -354,7 +354,7 @@ class TestLoadGatewayConfig:
 
         config = load_gateway_config()
 
-        assert config.platforms[Platform.DISCORD].extra["rename_manual_threads"] is True
+        assert config.platforms[Platform.DISCORD].extra["auto_title_manual_threads"] is True
 
 
 
