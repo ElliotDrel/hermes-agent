@@ -14,8 +14,10 @@ import asyncio
 from unittest.mock import patch, MagicMock, AsyncMock
 
 import pytest
+from datetime import datetime, timedelta
 
 from gateway.config import Platform
+from gateway.platforms.base import SendResult
 from gateway.platforms.event import MessageEvent
 from gateway.session import SessionSource
 
@@ -281,6 +283,101 @@ class TestWatchUpdateProgress:
             if "Restore local changes" in str(call)
         ]
         assert len(prompt_sends) == 1
+
+# ---------------------------------------------------------------------------
+# Undelivered completion notice stays on disk
+# ---------------------------------------------------------------------------
+
+class TestUndeliveredUpdateNotice:
+    """A completion notice the adapter refused or raised on is kept, not consumed.
+
+    Both completion paths (the startup/reconnect sender and the live watcher) used to
+    ignore the send outcome and unlink the markers, so one rate-limited send lost the
+    result for good. The retry is the existing startup deferral, bounded by the
+    adapter-wait age cap; the watcher must not turn it into a per-poll resend loop.
+    """
+
+    @staticmethod
+    def _seed(home, *, stamp="fresh"):
+        """Finished update, no streamed output; ``stale`` ages the marker past the wait cap."""
+        pending = {"platform": "telegram", "chat_id": "111", "user_id": "222",
+                   "session_key": "agent:main:telegram:dm:111"}
+        marker = home / ".update_pending.json"
+        if stamp == "stale-timestamp":
+            pending["timestamp"] = (datetime.now() - timedelta(hours=2)).isoformat()
+        marker.write_text(json.dumps(pending))
+        (home / ".update_exit_code").write_text("0")
+        if stamp == "stale-mtime":  # unstamped marker: as old as its file
+            aged = time.time() - 7200
+            os.utime(marker, (aged, aged))
+
+    @staticmethod
+    def _failing_adapter(failure):
+        adapter = AsyncMock()
+        if failure == "raised":
+            adapter.send.side_effect = RuntimeError("boom")
+        else:
+            adapter.send.return_value = SendResult(success=False, error="rate limited")
+        return adapter
+
+    @staticmethod
+    async def _complete(runner, path):
+        if path == "watcher":
+            await asyncio.wait_for(
+                runner._watch_update_progress(poll_interval=0.01, stream_interval=0.02, timeout=15.0),
+                timeout=5.0,
+            )
+            return None
+        return await runner._send_update_notification()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["notification", "watcher"])
+    @pytest.mark.parametrize("failure", ["refused", "raised"])
+    async def test_failed_send_keeps_the_notice_until_it_delivers(self, tmp_path, path, failure):
+        home = tmp_path / "hermes"
+        home.mkdir()
+        self._seed(home)
+        runner = _make_runner()
+        adapter = self._failing_adapter(failure)
+        runner.adapters = {Platform.TELEGRAM: adapter}
+
+        with patch("gateway.run._hermes_home", home):
+            result = await self._complete(runner, path)
+
+            # One attempt, no resend loop, and the notice is still owed.
+            assert result in (None, False)
+            assert adapter.send.call_count == 1
+            assert (home / ".update_exit_code").exists()
+            assert (home / ".update_pending.json").exists() or (home / ".update_pending.claimed.json").exists()
+
+            # The next startup pass delivers it once and cleans up.
+            adapter.send.side_effect = None
+            adapter.send.return_value = SendResult(success=True, message_id="m1")
+            assert await runner._send_update_notification() is True
+
+        assert adapter.send.call_count == 2
+        assert sorted(p.name for p in home.glob(".update_*")) == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["notification", "watcher"])
+    @pytest.mark.parametrize("stamp", ["stale-timestamp", "stale-mtime"])
+    async def test_failed_send_is_dropped_loudly_once_the_notice_is_stale(self, tmp_path, caplog, path, stamp):
+        home = tmp_path / "hermes"
+        home.mkdir()
+        self._seed(home, stamp=stamp)
+        runner = _make_runner()
+        adapter = self._failing_adapter("refused")
+        runner.adapters = {Platform.TELEGRAM: adapter}
+
+        with patch("gateway.run._hermes_home", home):
+            result = await self._complete(runner, path)
+            if path == "watcher":  # the watcher keeps it; the bound is applied on the retry
+                result = await runner._send_update_notification()
+
+        # True is the definitive answer the startup caller keys off to stop rescheduling.
+        assert result is True
+        assert sorted(p.name for p in home.glob(".update_*")) == []
+        assert any("dropped" in r.getMessage() for r in caplog.records)
 
 # ---------------------------------------------------------------------------
 # Message interception for update prompts

@@ -365,8 +365,11 @@ class TestSendUpdateNotification:
 
 
     @pytest.mark.asyncio
-    async def test_cleans_up_on_error(self, tmp_path):
-        """Files are cleaned up even if notification fails."""
+    async def test_cleans_up_an_unreadable_marker(self, tmp_path):
+        """An unreadable marker can never be delivered, so it is cleaned up, not retried.
+
+        (A send that raises or is refused is the opposite: see ``TestUndeliveredUpdateNotice``.)
+        """
         runner = _make_runner()
         hermes_home = tmp_path / "hermes"
         hermes_home.mkdir()
@@ -374,15 +377,11 @@ class TestSendUpdateNotification:
         pending_path = hermes_home / ".update_pending.json"
         output_path = hermes_home / ".update_output.txt"
         exit_code_path = hermes_home / ".update_exit_code"
-        pending_path.write_text(json.dumps({
-            "platform": "telegram", "chat_id": "111", "user_id": "222",
-        }))
+        pending_path.write_text("{not json")
         output_path.write_text("✓ Done")
         exit_code_path.write_text("0")
 
-        # Adapter send raises
         mock_adapter = AsyncMock()
-        mock_adapter.send.side_effect = RuntimeError("network error")
         runner.adapters = {Platform.TELEGRAM: mock_adapter}
 
         with patch("gateway.run._hermes_home", hermes_home):

@@ -19,7 +19,7 @@ from typing import Any, Optional
 
 from agent.i18n import t
 from gateway.config import Platform
-from gateway.run_shutdown import _log_suppressed
+from gateway.run_shutdown import _log_suppressed, _send_error, _send_failed
 
 # Log-record parity with the origin module.
 logger = logging.getLogger("gateway.run")
@@ -258,8 +258,16 @@ class GatewayUpdateNotificationsMixin:
         self._session_state(target.session_key).persistent.update_prompt_pending = True
         logger.info("Forwarded update prompt to %s (%d chars)", target.session_key, len(prompt_text))
 
-    def _clear_update_markers(self, paths: _UpdatePaths, session_key: Optional[str]) -> None:
-        paths.unlink_all()
+    def _clear_update_markers(
+        self, paths: _UpdatePaths, session_key: Optional[str], *, keep_notice: bool = False
+    ) -> None:
+        """Drop the update's marker files; ``keep_notice`` leaves the undelivered completion notice
+        (pending marker, output, exit code) for ``_send_update_notification`` to retry."""
+        if keep_notice:
+            paths.prompt.unlink(missing_ok=True)
+            paths.response.unlink(missing_ok=True)
+        else:
+            paths.unlink_all()
         state = self._peek_session_state(session_key)
         if state is not None:
             state.persistent.update_prompt_pending = False
@@ -302,13 +310,20 @@ class GatewayUpdateNotificationsMixin:
             if paths.exit_code.exists():
                 _read_new_output()
                 await _flush_buffer()
+                delivered = False
                 with _log_suppressed(logging.WARNING, "Update final notification failed: %s"):
                     exit_code = self._update_exit_code(paths)
-                    await target.send(
+                    result = await target.send(
                         t("gateway.update.finished") if exit_code == 0 else _update_failed_notice()
                     )
-                    logger.info("Update finished (exit=%s), notified %s", exit_code, session_key)
-                self._clear_update_markers(paths, session_key)
+                    delivered = not _send_failed(result)
+                    if delivered:
+                        logger.info("Update finished (exit=%s), notified %s", exit_code, session_key)
+                    else:
+                        logger.warning("Update final notification refused: %s", _send_error(result))
+                # Undelivered: stop here without re-sending every poll. The kept notice is retried by
+                # the startup pass, whose age cap bounds it.
+                self._clear_update_markers(paths, session_key, keep_notice=not delivered)
                 return
             _read_new_output()
             if buffer.strip() and (loop.time() - last_stream_time) >= stream_interval:
@@ -378,12 +393,17 @@ class GatewayUpdateNotificationsMixin:
             except ValueError:
                 platform = None
             adapter = self._authorization_adapter(platform, self._marker_bot_profile(pending)) if platform else None
-            if chat_id and not adapter:
+
+            def _expired_age() -> Optional[float]:
                 # A marker written before ``timestamp`` existed is as old as its file (a rename keeps mtime).
                 age = self._marker_age_seconds(pending)
                 if age is None:
                     age = time.time() - paths.claimed.stat().st_mtime
-                if age and age > _UPDATE_NOTIFY_MAX_ADAPTER_WAIT_SECONDS:
+                return age if age and age > _UPDATE_NOTIFY_MAX_ADAPTER_WAIT_SECONDS else None
+
+            if chat_id and not adapter:
+                age = _expired_age()
+                if age:
                     # The platform never came back. Deferring forever leaks the markers and re-logs
                     # on every poll for the life of the install: the startup path reschedules this
                     # watcher whenever the markers are still on disk, so an undeliverable marker
@@ -409,7 +429,21 @@ class GatewayUpdateNotificationsMixin:
                     msg = _update_failed_notice()
                     if output:
                         msg = t("gateway.update.last_lines", msg=msg, tail=_update_output_tail(output, 800))
-                await adapter.send(chat_id, msg, metadata=_non_conversational_metadata(metadata, platform=platform))
+                send_error = "send raised"  # replaced below unless the send raises (logged by the helper)
+                with _log_suppressed(logging.WARNING, "Post-update notification send raised: %s"):
+                    result = await adapter.send(
+                        chat_id, msg, metadata=_non_conversational_metadata(metadata, platform=platform))
+                    send_error = _send_error(result) if _send_failed(result) else None
+                if send_error is not None:
+                    # Same wait as an adapter still reconnecting: keep the notice, bounded by the age cap.
+                    age = _expired_age()
+                    if age:
+                        logger.warning(
+                            "Post-update notification for %s:%s dropped after %.1fh: send kept failing (%s)",
+                            platform_str, chat_id, age / 3600.0, send_error)
+                        self._clear_update_markers(paths, pending.get("session_key"))
+                        return True
+                    return _defer("Update notification deferred: send failed (%s)", send_error)
                 logger.info("Sent post-update notification to %s:%s (exit=%s)", platform_str, chat_id, exit_code)
         except Exception as e:
             logger.warning("Post-update notification failed: %s", e)
