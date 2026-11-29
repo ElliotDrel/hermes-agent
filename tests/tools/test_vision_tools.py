@@ -876,6 +876,7 @@ class TestResizeImageForVision:
         ("rgba_glyph", "image/png"),
         ("la_glyph", "image/png"),
         ("palette_glyph", "image/png"),
+        ("palette_opaque", "image/jpeg"),
         ("rgba_opaque", "image/jpeg"),
     ])
     def test_force_jpeg_keeps_real_transparency_only(self, tmp_path, kind, expected_mime):
@@ -891,11 +892,12 @@ class TestResizeImageForVision:
         glyph = (100, 50, 300, 150)
         if kind == "rgba_opaque":
             img = Image.effect_noise((400, 200), 80).convert("RGBA")
-        elif kind == "palette_glyph":
+        elif kind.startswith("palette_"):
             img = Image.new("P", (400, 200), 0)
             img.putpalette([255, 255, 255, 0, 0, 0] + [0] * 762)
-            img.paste(1, glyph)
-            img.info["transparency"] = 0
+            if kind == "palette_glyph":
+                img.paste(1, glyph)
+            img.info["transparency"] = 0 if kind == "palette_glyph" else 1
         else:
             mode = kind.split("_")[0].upper()
             clear = (0, 0, 0, 0) if mode == "RGBA" else (0, 0)

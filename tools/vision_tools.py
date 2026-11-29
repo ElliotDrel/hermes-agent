@@ -426,7 +426,7 @@ def _has_real_transparency(img) -> bool:
     desktop screenshots are routinely RGBA with alpha 255 everywhere (palette and color-key
     PNGs carry theirs in ``img.info``)."""
     if "transparency" in img.info:
-        return True
+        img = img.convert("RGBA")
     return "A" in img.getbands() and img.getchannel("A").getextrema()[0] < 255
 
 
