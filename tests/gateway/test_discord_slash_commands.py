@@ -368,6 +368,67 @@ async def test_handle_thread_create_slash_falls_back_to_seed_message(adapter):
     interaction.followup.send.assert_awaited()
 
 
+@pytest.mark.asyncio
+async def test_thread_slash_omitted_duration_forwards_none(adapter):
+    """Omitting auto_archive_duration forwards None so the configured default applies."""
+    adapter._handle_thread_create_slash = AsyncMock()
+    adapter._register_slash_commands()
+
+    command = adapter._client.tree.commands["thread"]
+    interaction = SimpleNamespace(response=SimpleNamespace(defer=AsyncMock()))
+
+    await command(interaction, name="Planning", message="")
+
+    adapter._handle_thread_create_slash.assert_awaited_once_with(interaction, "Planning", "", None)
+
+
+def _thread_slash_interaction(parent_channel):
+    return SimpleNamespace(
+        channel=SimpleNamespace(parent=parent_channel),
+        channel_id=123,
+        user=SimpleNamespace(display_name="Jezza", id=42),
+        guild=SimpleNamespace(name="TestGuild"),
+        followup=SimpleNamespace(send=AsyncMock()),
+        response=SimpleNamespace(defer=AsyncMock()),
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "explicit", "expected"),
+    [(10080, None, 10080), (10080, 4320, 4320), (None, None, 1440)],
+    ids=["omitted-follows-config", "explicit-wins", "unconfigured-keeps-default"],
+)
+async def test_handle_thread_create_slash_duration_follows_config_unless_explicit(
+    adapter, configured, explicit, expected,
+):
+    if configured is not None:
+        adapter.config.extra["thread_auto_archive_duration"] = configured
+    created_thread = SimpleNamespace(id=555, name="Planning", send=AsyncMock())
+    parent_channel = SimpleNamespace(create_thread=AsyncMock(return_value=created_thread), send=AsyncMock())
+
+    await adapter._handle_thread_create_slash(
+        _thread_slash_interaction(parent_channel), "Planning", "Kickoff", explicit,
+    )
+
+    parent_channel.create_thread.assert_awaited_once_with(
+        name="Planning", auto_archive_duration=expected, reason="Requested by Jezza via /thread",
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_thread_rejects_invalid_explicit_duration_despite_valid_config(adapter):
+    adapter.config.extra["thread_auto_archive_duration"] = 10080
+    parent_channel = SimpleNamespace(create_thread=AsyncMock(), send=AsyncMock())
+
+    result = await adapter._create_thread(
+        _thread_slash_interaction(parent_channel), name="Planning", auto_archive_duration=9999,
+    )
+
+    assert not result.get("success")
+    parent_channel.create_thread.assert_not_awaited()
+
+
 # ------------------------------------------------------------------
 # _dispatch_thread_session — builds correct event and routes it
 # ------------------------------------------------------------------

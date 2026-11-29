@@ -4320,9 +4320,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         )
         async def slash_thread(
             interaction: discord.Interaction, name: str, message: str = "",
-            auto_archive_duration: int = 1440,
+            auto_archive_duration: Optional[int] = None,
         ):
-            # defer() happens inside the handler *after* the auth gate.
+            # defer() happens inside the handler *after* the auth gate. Omitted means the
+            # configured thread_auto_archive_duration.
             await self._handle_thread_create_slash(interaction, name, message, auto_archive_duration)
 
     def _register_slash_commands(self) -> None:
@@ -4605,7 +4606,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _handle_thread_create_slash(
         self, interaction: discord.Interaction, name: str, message: str = "",
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: Optional[int] = None,
     ) -> None:
         """Create a Discord thread from a slash command and start a session in it."""
         if not await self._check_slash_authorization(interaction, "/thread"):
@@ -4714,8 +4715,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     def _discord_thread_auto_archive_duration(self) -> int:
         """Auto-archive window (minutes) for threads Hermes creates itself. Default 1440 (24 h)."""
         configured = self.config.extra.get("thread_auto_archive_duration")
-        if configured is None:
-            configured = _scoped_gate_env("DISCORD_THREAD_AUTO_ARCHIVE_DURATION") or None
         if configured is None or configured == "":
             return 1440
         try:
@@ -5154,12 +5153,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _create_thread(
         self, interaction: discord.Interaction, *, name: str, message: str = "",
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: Optional[int] = None,
     ) -> dict[str, Any]:
         """Create a thread in the current channel; falls back to seed message + create_thread on rejection (e.g. permissions)."""
         name = (name or "").strip()
         if not name:
             return {"error": t("platform.discord.command.thread.error_name_required")}
+        if auto_archive_duration is None:
+            auto_archive_duration = self._discord_thread_auto_archive_duration()
         if auto_archive_duration not in VALID_THREAD_AUTO_ARCHIVE_MINUTES:
             allowed = ", ".join(str(v) for v in sorted(VALID_THREAD_AUTO_ARCHIVE_MINUTES))
             return {"error": t("platform.discord.command.thread.error_invalid_archive", allowed=allowed)}
@@ -6998,7 +6999,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     def _csv(value) -> str:
         return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
-    seeded_extra = {}
+    seeded_extra = {k: discord_cfg[k] for k in ("thread_auto_archive_duration",) if k in discord_cfg}  # config-only: no env twin
     for key, env_key in _YAML_BOOL_ENV_KEYS:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]  # original type: the shared-key loop seeds bools as bools
@@ -7035,7 +7036,6 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     for key, env_key in (
         ("auto_thread", "DISCORD_AUTO_THREAD"),
         ("free_response_auto_thread", "DISCORD_FREE_RESPONSE_AUTO_THREAD"),
-        ("thread_auto_archive_duration", "DISCORD_THREAD_AUTO_ARCHIVE_DURATION"),
         ("reactions", "DISCORD_REACTIONS"),
     ):
         if key in discord_cfg:

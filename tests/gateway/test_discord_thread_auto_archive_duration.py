@@ -12,8 +12,7 @@ from plugins.platforms.discord.adapter import DiscordAdapter
 
 
 @pytest.fixture
-def adapter(monkeypatch):
-    monkeypatch.delenv("DISCORD_THREAD_AUTO_ARCHIVE_DURATION", raising=False)
+def adapter():
     return DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
 
 
@@ -21,9 +20,19 @@ def test_thread_auto_archive_duration_defaults_to_one_day(adapter):
     assert adapter._discord_thread_auto_archive_duration() == 1440
 
 
-def test_thread_auto_archive_duration_env_override(adapter, monkeypatch):
-    monkeypatch.setenv("DISCORD_THREAD_AUTO_ARCHIVE_DURATION", "10080")
+def test_thread_auto_archive_duration_reads_config_extra(adapter):
+    adapter.config.extra["thread_auto_archive_duration"] = 10080
     assert adapter._discord_thread_auto_archive_duration() == 10080
+
+
+def test_thread_auto_archive_duration_root_discord_block_is_config_only(tmp_path, monkeypatch):
+    """The root ``discord:`` key reaches the adapter through ``extra`` and mints no env var."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.delenv("DISCORD_THREAD_AUTO_ARCHIVE_DURATION", raising=False)
+    (tmp_path / "config.yaml").write_text("discord:\n  thread_auto_archive_duration: 4320\n", encoding="utf-8")
+    adapter = DiscordAdapter(load_gateway_config().platforms[Platform.DISCORD])
+    assert adapter._discord_thread_auto_archive_duration() == 4320
+    assert "DISCORD_THREAD_AUTO_ARCHIVE_DURATION" not in os.environ
 
 
 def test_thread_auto_archive_duration_invalid_falls_back_with_warning(adapter, caplog):
@@ -47,9 +56,21 @@ def test_thread_auto_archive_duration_authored_extra_survives_unrelated_root_blo
     assert "DISCORD_THREAD_AUTO_ARCHIVE_DURATION" not in os.environ
 
 
+def test_thread_auto_archive_duration_authored_extra_beats_root_block(tmp_path, monkeypatch):
+    """The tool resolves the same winner: ``platforms.discord.extra`` over the root ``discord:`` key."""
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    (tmp_path / "config.yaml").write_text(
+        "discord:\n  thread_auto_archive_duration: 10080\n"
+        "platforms:\n  discord:\n    enabled: false\n    extra:\n      thread_auto_archive_duration: 4320\n",
+        encoding="utf-8",
+    )
+    adapter = DiscordAdapter(load_gateway_config().platforms[Platform.DISCORD])
+    assert adapter._discord_thread_auto_archive_duration() == 4320
+
+
 @pytest.mark.asyncio
-async def test_auto_thread_uses_configured_archive_duration(adapter, monkeypatch):
-    monkeypatch.setenv("DISCORD_THREAD_AUTO_ARCHIVE_DURATION", "10080")
+async def test_auto_thread_uses_configured_archive_duration(adapter):
+    adapter.config.extra["thread_auto_archive_duration"] = 10080
     thread = SimpleNamespace(id=800)
     message = SimpleNamespace(
         content="deploy the fix", author=SimpleNamespace(display_name="Alice"),

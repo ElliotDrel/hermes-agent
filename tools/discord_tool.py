@@ -478,18 +478,19 @@ def _load_allowed_actions_config() -> Optional[list[str]]:
 
 
 def _load_thread_auto_archive_duration_config() -> int:
-    """``discord.thread_auto_archive_duration`` (env ``DISCORD_THREAD_AUTO_ARCHIVE_DURATION``) in
-    minutes, for a thread created without an explicit duration; 1440 when unset or invalid."""
-    raw = None
-    try:
-        from hermes_cli.config import load_config
-        raw = (load_config().get("discord") or {}).get("thread_auto_archive_duration")
-    except Exception as exc:
-        logger.debug("discord: could not load config (%s); using the env/default thread duration.", exc,
-                     exc_info=True)
+    """``thread_auto_archive_duration`` (minutes) of the profile this call runs under, for a thread
+    created without an explicit duration; 1440 when unset or invalid. The adapter reads the same
+    key: an authored ``platforms.discord.extra`` (or ``gateway.platforms.discord.extra``) value wins
+    over the root ``discord:`` block."""
+    from gateway.config_loader import merge_platform_sections
+    from hermes_cli.config import load_config_readonly
+
+    key = "thread_auto_archive_duration"
+    config = load_config_readonly()
+    nested = (merge_platform_sections(config, config.get("gateway"), {}).get("discord") or {}).get("extra") or {}
+    root = config.get("discord") or {}
+    raw = nested[key] if key in nested else root.get(key)
     if raw is None or raw == "":
-        raw = get_secret("DISCORD_THREAD_AUTO_ARCHIVE_DURATION", "") or ""
-    if raw == "":
         return 1440
     try:
         value = int(raw)

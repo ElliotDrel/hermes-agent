@@ -296,15 +296,62 @@ class TestCreateThread:
             body={"name": "Discussion", "auto_archive_duration": 1440},
         )
 
+    @pytest.mark.parametrize(
+        ("config_yaml", "expected"),
+        [
+            ("discord:\n  thread_auto_archive_duration: 10080\n", 10080),
+            ("platforms:\n  discord:\n    extra:\n      thread_auto_archive_duration: 4320\n", 4320),
+            ("gateway:\n  platforms:\n    discord:\n      extra:\n        thread_auto_archive_duration: 60\n", 60),
+            # Authored platforms.discord.extra outranks the root block, as it does for the adapter.
+            ("discord:\n  thread_auto_archive_duration: 10080\n"
+             "platforms:\n  discord:\n    extra:\n      thread_auto_archive_duration: 4320\n", 4320),
+            ("discord:\n  require_mention: false\n", 1440),
+            ("discord:\n  thread_auto_archive_duration: 90\n", 1440),
+        ],
+        ids=["root", "nested-extra", "gateway-nested", "nested-beats-root", "unset", "invalid"],
+    )
     @patch("tools.discord_tool._discord_request")
-    def test_create_thread_duration_follows_config_unless_explicit(self, mock_req, monkeypatch):
+    def test_create_thread_omitted_duration_follows_config(self, mock_req, config_yaml, expected, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
         monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
-        monkeypatch.setenv("DISCORD_THREAD_AUTO_ARCHIVE_DURATION", "10080")
+        (tmp_path / "config.yaml").write_text(config_yaml, encoding="utf-8")
         mock_req.return_value = {"id": "802", "name": "Long"}
         discord_core(action="create_thread", channel_id="11", name="Long")
-        assert mock_req.call_args.kwargs["body"]["auto_archive_duration"] == 10080
+        assert mock_req.call_args.kwargs["body"]["auto_archive_duration"] == expected
+
+    @patch("tools.discord_tool._discord_request")
+    def test_create_thread_explicit_duration_beats_config(self, mock_req, tmp_path, monkeypatch):
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        (tmp_path / "config.yaml").write_text("discord:\n  thread_auto_archive_duration: 10080\n", encoding="utf-8")
+        mock_req.return_value = {"id": "802", "name": "Long"}
         discord_core(action="create_thread", channel_id="11", name="Long", auto_archive_duration=60)
         assert mock_req.call_args.kwargs["body"]["auto_archive_duration"] == 60
+
+    @patch("tools.discord_tool._discord_request")
+    def test_create_thread_duration_is_read_per_served_profile(self, mock_req, tmp_path, monkeypatch):
+        """Profile A, then B, then A again: each call reads the bound profile's own config."""
+        from hermes_constants import reset_hermes_home_override, set_hermes_home_override
+        homes = {}
+        for name, minutes in (("a", 10080), ("b", 60)):
+            homes[name] = tmp_path / name
+            homes[name].mkdir()
+            (homes[name] / "config.yaml").write_text(
+                f"platforms:\n  discord:\n    extra:\n      thread_auto_archive_duration: {minutes}\n",
+                encoding="utf-8")
+        monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        mock_req.return_value = {"id": "802", "name": "Long"}
+
+        seen = []
+        for name in ("a", "b", "a"):
+            token = set_hermes_home_override(homes[name])
+            try:
+                discord_core(action="create_thread", channel_id="11", name="Long")
+            finally:
+                reset_hermes_home_override(token)
+            seen.append(mock_req.call_args.kwargs["body"]["auto_archive_duration"])
+        assert seen == [10080, 60, 10080]
 
 
 # ---------------------------------------------------------------------------
