@@ -290,15 +290,17 @@ def retire_stale_uploads(
 
 
 def outbound_retired_image_ids(agent: Any) -> set[str]:
-    """The session's latched set of tool-call ids whose images the send path has retired.
+    """The session's latched set of outbound image carrier ids the send path has retired.
 
-    Keyed on ``agent.session_id`` so a new session (or a compaction rotation, which rewrites the
-    prefix anyway) starts clean and a reused provider call id cannot retire a fresh screenshot.
+    A new session or completed compaction starts clean: either rewrites the prefix. In-place
+    compaction keeps the session id but reindexes upload rows, so its compression count also
+    scopes the occurrence ids; an old latch must not retire a different retained image.
     """
-    session_id = getattr(agent, "session_id", None)
+    scope = (getattr(agent, "session_id", None),
+             getattr(getattr(agent, "context_compressor", None), "compression_count", 0))
     held = getattr(agent, "_outbound_retired_image_ids", None)
-    if held is None or held[0] != session_id:
-        held = (session_id, set())
+    if held is None or held[0] != scope:
+        held = (scope, set())
         agent._outbound_retired_image_ids = held
     return held[1]
 

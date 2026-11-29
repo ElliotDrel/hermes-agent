@@ -427,3 +427,23 @@ def test_user_photos_are_untouched_without_byte_pressure(send, turns, chars):
     rewritten at all (the cached prefix stays byte-identical)."""
     kept = send(_photo_history(turns, chars=chars), set())
     assert len(kept) == turns and all(kept)
+
+
+def test_in_place_compaction_starts_a_new_upload_retirement_frontier():
+    """Compaction reindexes retained rows without changing the session id; old occurrence
+    latches must not retire previously kept copies of the same photo at their new positions."""
+    from types import SimpleNamespace
+    from agent.image_eviction_policy import outbound_retired_image_ids
+
+    agent = SimpleNamespace(session_id="stable", context_compressor=SimpleNamespace(compression_count=0))
+    history = _photo_history(8, repeated=True)
+    held = outbound_retired_image_ids(agent)
+    before = _send_openai(history, held)
+    assert not before[0] and before[-1]
+    assert outbound_retired_image_ids(agent) is held  # ordinary requests retain the frontier
+
+    agent.context_compressor.compression_count += 1
+    # Compaction retains the latest upload; the following turn adds another copy.
+    retained_tail = history[-3:-1] + _photo_history(1, repeated=True)
+    after = _send_openai(retained_tail, outbound_retired_image_ids(agent))
+    assert len(after) == 2 and all(after)
