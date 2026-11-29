@@ -2820,6 +2820,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     def _record_discord_processing_start(self, event: MessageEvent, *, emoji_ack: bool) -> None:
         if not self._missed_message_backfill_enabled():
             return
+        if self._write_merged_claims(event, "processing", emoji_ack=emoji_ack):
+            return
         message = event.raw_message
         self._record_discord_message_seen(message, status="processing")
         message_id = str(getattr(message, "id", "") or getattr(event, "message_id", "") or "")
@@ -2837,6 +2839,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     def _record_discord_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         if not self._missed_message_backfill_enabled():
             return
+        status = {ProcessingOutcome.SUCCESS: "responded", ProcessingOutcome.CANCELLED: "cancelled"}.get(outcome, "failed")
+        if self._write_merged_claims(event, status):
+            return
         message_id = str(getattr(getattr(event, "raw_message", None), "id", "") or getattr(event, "message_id", "") or "")
         if not message_id:
             return
@@ -2853,7 +2858,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 )
             self._with_discord_recovery_db(_complete)
             return
-        status = "cancelled" if outcome == ProcessingOutcome.CANCELLED else "failed"
 
         def _op(conn):
             conn.execute(
@@ -2863,6 +2867,45 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 (status, now, message_id),
             )
         self._with_discord_recovery_db(_op)
+
+    # A merged turn (Discord's text batch, a busy burst) is one event with one head message id, yet it
+    # answers every message it absorbed. Their rows follow one status order:
+    # processing < failed/cancelled < responded, so a claim written late never undoes a completion.
+    _MERGED_CLAIM_SQL = """
+        INSERT INTO discord_messages
+            (message_id, channel_id, thread_id, parent_channel_id, status, emoji_ack, replied, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(message_id) DO UPDATE SET
+            channel_id=COALESCE(discord_messages.channel_id, excluded.channel_id),
+            thread_id=COALESCE(discord_messages.thread_id, excluded.thread_id),
+            parent_channel_id=COALESCE(discord_messages.parent_channel_id, excluded.parent_channel_id),
+            status=CASE
+                WHEN discord_messages.status='responded' THEN 'responded'
+                WHEN excluded.status='processing' AND discord_messages.status IN ('failed', 'cancelled')
+                    THEN discord_messages.status
+                ELSE excluded.status END,
+            emoji_ack=CASE WHEN excluded.status='processing' THEN excluded.emoji_ack ELSE discord_messages.emoji_ack END,
+            replied=CASE WHEN excluded.status='responded' THEN 1 ELSE discord_messages.replied END,
+            updated_at=excluded.updated_at
+    """
+
+    def _write_merged_claims(self, event: MessageEvent, status: str, *, emoji_ack: bool = False) -> bool:
+        """Upsert a ledger row for every message a merged *event* carries, the head's included (a busy
+        head has no row of its own yet), and report True. They share the head's channel; a restored
+        envelope has no live message, so it takes the source's. A single-message event writes nothing
+        here (False): its head-only writes stay as they were."""
+        ids = event.message_ids()
+        if len(ids) < 2:
+            return False
+        if event.raw_message is not None:
+            channel_id, thread_id, parent_id = self._message_channel_ids(event.raw_message)
+        else:
+            channel_id, thread_id, parent_id = str(event.source.chat_id or ""), event.source.thread_id, None
+        now = self._utc_now_iso()
+        rows = [(mid, channel_id, thread_id, parent_id, status, 1 if emoji_ack else 0,
+                 1 if status == "responded" else 0, now) for mid in ids]
+        self._with_discord_recovery_db(lambda conn: conn.executemany(self._MERGED_CLAIM_SQL, rows))
+        return True
 
     async def _record_response_async(
         self, reply_to, result: SendResult, content: str, final: bool, metadata: Optional[dict[str, Any]] = None,
