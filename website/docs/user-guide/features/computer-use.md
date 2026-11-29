@@ -405,11 +405,14 @@ Screenshots are expensive. Hermes applies four layers of optimisation:
   applies either way. Below the limit nothing is rewritten, so the
   prompt-cache prefix survives; at it, one slower turn per batch instead of
   one per screenshot. Images you attach yourself count against the limit
-  but are never removed; when they alone exceed it, screenshots are still
-  retired in whole batches, never one per new image. A retired screenshot
-  stays retired for the rest of the session, even when a later request
-  would have room for it again (a smaller new screenshot, or an attached
-  image that has dropped out of the request).
+  but are never removed to meet the image limit; when they alone exceed it,
+  screenshots are still retired in whole batches, never one per new image.
+  Only the 24 MB data budget retires old attached images: when attachments
+  alone exceed it (a long session of phone photos), the oldest ones become
+  `[image removed to save context]` placeholders, and your newest attachment
+  is always kept. A retired screenshot stays retired for the rest of the
+  session, even when a later request would have room for it again (a smaller
+  new screenshot, or an attached image that has dropped out of the request).
 - **Client-side compression pruning** — the context compressor detects
   multimodal tool results and strips image parts from old ones.
 - **Image-aware token estimation** — each image is counted as ~1500

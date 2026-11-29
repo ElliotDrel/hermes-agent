@@ -10,7 +10,9 @@ import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
+from agent.image_eviction_policy import (
+    RETIRED_UPLOAD_PLACEHOLDER, images_all_within_many_image_limit, outbound_image_retire_count, retire_stale_uploads,
+)
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 
 logger = logging.getLogger(__name__)
@@ -644,15 +646,26 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
     budget AND the byte budget, the latter because the auxiliary Anthropic client
     (``agent.auxiliary_client`` via ``anthropic_adapter.build_anthropic_kwargs``) reaches this pass
     without the compressor's send-path pass, so it must hold the invariant alone -- previously with
-    no request-size guard at all (post-#113953 review). Policy and rationale:
-    :mod:`agent.image_eviction_policy`.
+    no request-size guard at all (post-#113953 review). User uploads are reserved against the block
+    ceiling and retire only under byte pressure from the uploads themselves (never the newest).
+    Policy and rationale: :mod:`agent.image_eviction_policy`.
     """
-    reserved = [
-        (block, _image_source_data(block))
-        for msg in result
-        for block in (msg.get("content") if isinstance(msg.get("content"), list) else [])
-        if _block_type(block) == "image"
+    def _images(msg: dict[str, Any]) -> list[Any]:  # top-level image blocks; tool_result images are nested
+        content = msg.get("content")
+        return [b for b in content if _block_type(b) == "image"] if isinstance(content, list) else []
+
+    uploads = [
+        (i, [_image_source_data(b) or "" for b in _images(m)])
+        for i, m in reversed(list(enumerate(result)))
+        if m.get("role") == "user" and _images(m)
     ]
+    kept = [b for m in result if m.get("role") != "user" for b in _images(m)]
+    retire_stale_uploads(
+        result, uploads, [_image_source_data(b) or "" for b in kept],
+        lambda m: {**m, "content": [_text_block(RETIRED_UPLOAD_PLACEHOLDER) if _block_type(b) == "image" else b for b in m["content"]]},
+    )
+    reserved = [(b, _image_source_data(b)) for i, _ in uploads for b in _images(result[i])]
+    reserved += [(b, _image_source_data(b)) for b in kept]
     # Parallel tool calls land as sibling tool_result blocks inside ONE user message
     # (oldest first), so the inner walk must also run newest -> oldest or a batch that
     # ends mid-message retires the newest frames instead of the oldest (#103217).

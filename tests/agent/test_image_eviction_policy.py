@@ -341,3 +341,89 @@ def test_retirement_is_latched_when_an_upload_leaves_the_request(tmp_path, monke
     before = kept(oversized)
     assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH
     assert kept(None) == before
+
+
+# ---- user photos under byte pressure -------------------------------------------------------
+
+_B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+_PHOTO_CHARS = 4_650_000  # ~3.5 MB decoded: a phone photo as the gateway inlines it
+_PLACEHOLDER = "[image removed to save context]"
+
+
+def _photo_history(turns: int, *, chars: int = _PHOTO_CHARS, repeated: bool = False) -> list[dict]:
+    """One user photo per turn, a plain assistant reply after each, then the next question."""
+    rows: list[dict] = []
+    for i in range(turns):
+        payload = (_B64[0] if repeated else _B64[i % len(_B64)]) * chars
+        rows.append({"role": "user", "content": [
+            {"type": "text", "text": f"photo {i}"},
+            {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + payload}}]})
+        rows.append({"role": "assistant", "content": f"seen {i}"})
+    rows.append({"role": "user", "content": "summarize"})
+    return rows
+
+
+def _send_openai(rows: list[dict], retired: set[str]) -> list[str]:
+    """Photo payload kept per turn after the OpenAI-shaped send pass ('' once retired)."""
+    outbound = [dict(m) for m in rows]
+    evict_stale_outbound_tool_images(outbound, retired)
+    return _kept_photos([m["content"] for m in outbound if m["role"] == "user" and isinstance(m["content"], list)],
+                        lambda p: p.get("image_url", {}).get("url", "") if p.get("type") == "image_url" else None)
+
+
+def _send_anthropic(rows: list[dict], retired: set[str]) -> list[str]:
+    """Same, after the real Anthropic conversion (which runs the wire pass)."""
+    from agent.anthropic_adapter import build_anthropic_kwargs
+
+    wire = build_anthropic_kwargs(model="claude-sonnet-4-5", messages=rows, tools=None,
+                                  max_tokens=None, reasoning_config=None)["messages"]
+    return _kept_photos([m["content"] for m in wire if m["role"] == "user" and isinstance(m["content"], list)],
+                        lambda p: p.get("source", {}).get("data", "") if p.get("type") == "image" else None)
+
+
+def _kept_photos(contents: list[list], payload_of) -> list[str]:
+    """Per user turn that carried a photo, the payload still on the wire or '' when retired."""
+    kept = []
+    for parts in contents:
+        texts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("type") == "text"]
+        if not any(t.startswith("photo ") for t in texts):
+            continue
+        kept.append(next((payload_of(p) for p in parts if isinstance(p, dict) and payload_of(p) is not None), ""))
+        assert (kept[-1] != "") != any(_PLACEHOLDER in t for t in texts), "a photo is either sent or replaced"
+    return kept
+
+
+SEND_PATHS = pytest.mark.parametrize("send", [_send_openai, _send_anthropic], ids=["openai", "anthropic"])
+
+
+@SEND_PATHS
+@pytest.mark.parametrize("repeated", [False, True], ids=["distinct", "same-photo-repeated"])
+def test_old_user_photos_retire_under_byte_pressure_but_the_newest_stays(send, repeated):
+    """8 phone photos inline (37 MB) cannot ride the request when the policy's own 24 MB budget
+    says retire: old photos become placeholders on BOTH send paths, the newest photo is never
+    retired, and each repeat of the same photo is its own occurrence. Retirement only grows as
+    the conversation does, so a sent prefix is never rewritten back."""
+    retired: set[str] = set()
+    previous = 0
+    for turns in (8, 9, 10):
+        kept = send(_photo_history(turns, repeated=repeated), retired)
+        assert len(kept) == turns
+        assert sum(map(len, kept)) <= OUTBOUND_IMAGE_BUDGET_BYTES
+        assert kept[-1] != "", "the newest photo must stay available"
+        gone = [i for i, payload in enumerate(kept) if not payload]
+        assert gone == list(range(len(gone))), "only the oldest photos retire"
+        assert len(gone) >= previous and 0 < len(gone) < turns
+        previous = len(gone)
+
+
+@SEND_PATHS
+@pytest.mark.parametrize(
+    ("turns", "chars"),
+    [(4, _PHOTO_CHARS), (OUTBOUND_IMAGE_LIMIT + 5, 10_000)],
+    ids=["under-byte-budget", "over-block-ceiling-only"],
+)
+def test_user_photos_are_untouched_without_byte_pressure(send, turns, chars):
+    """Block-count pressure alone keeps uploads reserved, and a request under budget is not
+    rewritten at all (the cached prefix stays byte-identical)."""
+    kept = send(_photo_history(turns, chars=chars), set())
+    assert len(kept) == turns and all(kept)

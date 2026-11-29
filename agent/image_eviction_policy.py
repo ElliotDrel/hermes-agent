@@ -36,8 +36,10 @@ dimensions as unsafe, so a payload this module cannot measure keeps today's stri
 from __future__ import annotations
 
 import base64
+import hashlib
 import struct
-from typing import Any, Iterable, Optional, Sequence
+import sys
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 OUTBOUND_IMAGE_LIMIT = 20
 # Hard per-request image count on 200K-context Claude models; the ceiling once the many-image
@@ -49,6 +51,11 @@ OUTBOUND_IMAGE_BUDGET_BYTES = 24_000_000
 IMAGE_EVICTION_BATCH = 8
 # Satisfiability floor — see outbound_image_retire_count.
 OUTBOUND_IMAGE_FLOOR = 3
+# Text a retired user upload leaves behind (tool results say "screenshot"; an upload is not one).
+RETIRED_UPLOAD_PLACEHOLDER = "[image removed to save context]"
+_UPLOAD_ID_PREFIX = "user-image:"
+# Content-part types that carry an image: OpenAI chat, Responses, and Anthropic wire shapes.
+_IMAGE_PART_TYPES = frozenset({"image_url", "input_image", "image"})
 
 # Anthropic's stricter many-image per-side cap (px): above it, every image in the request is held
 # to this limit, so an image over it keeps the strict trigger live.
@@ -160,9 +167,9 @@ def outbound_image_retire_count(
     """How many of the OLDEST image-bearing tool results to retire.
 
     ``carrier_blocks_newest_first`` is the image-block count per image-bearing tool result,
-    newest first; ``reserved_blocks`` counts images the pass must never rewrite (user
-    uploads). The byte dimension is active only when ``carrier_bytes_newest_first`` is
-    given. ``limit`` defaults to :func:`outbound_image_block_limit` of ``many_image_safe``,
+    newest first; ``reserved_blocks`` counts images the pass must never rewrite. User uploads are
+    reserved here (see :func:`retire_stale_uploads` for their byte-pressure retirement). The byte
+    dimension is active only when ``carrier_bytes_newest_first`` is given. ``limit`` defaults to :func:`outbound_image_block_limit` of ``many_image_safe``,
     so both passes pick the same ceiling from the same per-request classification.
 
     The retire count must be a STEP FUNCTION of the overshoot, because the pass is recomputed
@@ -205,6 +212,81 @@ def outbound_image_retire_count(
         default=0,
     )
 
+
+def message_image_sources(msg: dict[str, Any]) -> list[str]:
+    """Data URL / base64 string of each image block in an OpenAI-shaped message (``""`` when unmeasurable).
+
+    The provider counts BLOCKS (one ``tool_result`` with three screenshots is three), so the
+    block count is the list length. Bytes are the summed string lengths: the payload is ASCII and
+    the JSON framing around it is noise against a 24 MB budget. The strings also let the caller
+    read dimensions from headers only, without a second walk or a full decode.
+    """
+    content = msg.get("content")
+    parts = content.get("content") if isinstance(content, dict) and content.get("_multimodal") else content
+    if not isinstance(parts, list):
+        return []
+    sources: list[str] = []
+    for p in parts:
+        if not (isinstance(p, dict) and p.get("type") in _IMAGE_PART_TYPES):
+            continue
+        image_url = p.get("image_url")
+        source = p.get("source")
+        data = (
+            (image_url.get("url") if isinstance(image_url, dict) else image_url)
+            or (source.get("data") if isinstance(source, dict) else None)
+        )
+        sources.append(data if isinstance(data, str) else "")
+    return sources
+
+
+def retire_stale_uploads(
+    rows: list[Any],
+    uploads: list[tuple[int, list[str]]],
+    kept_sources: Sequence[str],
+    rewrite: Callable[[Any], Any],
+    retired_ids: Optional[set[str]] = None,
+) -> int:
+    """Retire the OLDEST user uploads, for BYTE pressure only; returns how many.
+
+    Uploads stay reserved against the block ceiling (retiring one for a block count would rewrite a
+    cached prefix the model still needs), but a request over the byte budget is one the provider
+    refuses, and tool carriers alone cannot always fix that: a long session of phone photos
+    breaches 24 MB on uploads by themselves. So the step function above runs on the uploads with
+    the block ceiling lifted, which leaves only the byte budget to bind. Tool carriers are
+    deliberately not counted: they retire themselves, so only an upload set that breaches the
+    budget on its own costs an upload.
+
+    ``uploads`` is ``(index into rows, image sources)`` newest first; the retired ones are removed
+    from it so the caller's tool pass sees what remains, and ``rows[i] = rewrite(rows[i])`` replaces
+    the row's images. The newest upload is never retired (the model must always see the latest
+    image) and counts against the budget with ``kept_sources`` (images in rows that are neither
+    uploads nor tool results). ``retired_ids`` latches the frontier like :func:`latched_retire_count`. An upload has no
+    provider id, so it is keyed by row index AND a digest of its payload: the index alone could
+    hand a retired slot to a different photo after a compaction, and the digest alone would merge
+    repeats of one photo into one occurrence, retiring the newest copy with the oldest. Ids are
+    hashed only when something is retired or latched, so a request under budget never pays for it.
+    """
+    if len(uploads) < 2:
+        return 0
+    kept = [*uploads[0][1], *kept_sources]
+    older = uploads[1:]
+    retire = outbound_image_retire_count(
+        [len(sources) for _, sources in older],
+        len(kept),
+        carrier_bytes_newest_first=[sum(map(len, sources)) for _, sources in older],
+        reserved_bytes=sum(map(len, kept)),
+        limit=sys.maxsize,
+    )
+    if retired_ids is not None and (retire or any(r.startswith(_UPLOAD_ID_PREFIX) for r in retired_ids)):
+        ids = [
+            f"{_UPLOAD_ID_PREFIX}{i}:{hashlib.blake2b(''.join(sources).encode(), digest_size=12).hexdigest()}"
+            for i, sources in older
+        ]
+        retire = latched_retire_count(retire, ids, retired_ids)
+    for i, _ in older[len(older) - retire:]:
+        rows[i] = rewrite(rows[i])
+    del uploads[len(uploads) - retire:]
+    return retire
 
 
 def outbound_retired_image_ids(agent: Any) -> set[str]:
