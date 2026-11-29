@@ -1168,7 +1168,13 @@ class GatewaySessionCommandsMixin:
             await asyncio.to_thread(self._schedule_telegram_topic_title_rename, source, session_id, sanitized)
         except Exception:
             logger.debug("Failed to rename Telegram topic from /title", exc_info=True)
-        return t("gateway.title.set_to", title=sanitized)
+        reply = t("gateway.title.set_to", title=sanitized)
+        # The saved title stands either way; the reply says whether the Discord thread took it.
+        thread_renamed = await self._rename_discord_thread_for_manual_title(source, sanitized)
+        if thread_renamed is None:
+            return reply
+        status_key = "gateway.title.thread_renamed" if thread_renamed else "gateway.title.thread_rename_failed"
+        return f"{reply}\n{t(status_key)}"
 
     # -------------------------------------------------------------- /resume
 

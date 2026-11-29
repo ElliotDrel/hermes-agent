@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ 정리 후 제목이 비어 있습니다. 인쇄 가능한 문자를 사용해 주세요."
     set_to: "✏️ 세션 제목 설정됨: **{title}**"
     not_found: "데이터베이스에서 세션을 찾을 수 없습니다."
+    thread_renamed: "🧵 Discord 스레드 이름도 변경했습니다."
+    thread_rename_failed: "⚠️ 제목은 저장했지만 Discord 스레드 이름을 변경하지 못했습니다(봇에 스레드 관리 권한이 있는지 확인하세요)."
     current_with_title: "📌 세션: `{session_id}`\n제목: **{title}**"
     current_no_title: "📌 세션: `{session_id}`\n제목이 설정되지 않았습니다. 사용법: `/title 내 세션 이름`"
   topic:

@@ -599,6 +599,24 @@ class GatewayTopicThreadsMixin:
         except Exception:
             logger.debug("Failed to rename Discord auto-thread for generated session title", exc_info=True)
 
+    async def _rename_discord_thread_for_manual_title(self, source: SessionSource, title: str) -> Optional[bool]:
+        """Rename the Discord thread a user just titled with ``/title``.
+
+        ``None`` when *source* is not a Discord thread (nothing to rename); else whether the thread
+        now carries the title. Unlike the auto-title lane there is no initial-name guard: the user
+        asked for this name, so it replaces whatever the thread is called.
+        """
+        if source.platform != Platform.DISCORD or source.chat_type != "thread" or not source.thread_id:
+            return None
+        rename_thread = getattr(self._delivery_adapter_for(source), "rename_thread", None)
+        if rename_thread is None:
+            return None
+        try:
+            return bool(await rename_thread(str(source.thread_id), self._sanitize_discord_thread_title(title)))
+        except Exception:
+            logger.debug("Failed to rename Discord thread for /title", exc_info=True)
+            return False
+
     # ── title-thread → loop rename scheduling ───────────────────────────────────────────────
 
     def _schedule_rename_from_title_thread(self, source: SessionSource, make_coro, label: str) -> None:

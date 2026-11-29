@@ -491,6 +491,8 @@ gateway:
     empty_after_clean: "⚠️ Temizlemeden sonra başlık boş. Lütfen yazdırılabilir karakterler kullanın."
     set_to: "✏️ Oturum başlığı ayarlandı: **{title}**"
     not_found: "Oturum veritabanında bulunamadı."
+    thread_renamed: "🧵 Discord konusu eşleşecek şekilde yeniden adlandırıldı."
+    thread_rename_failed: "⚠️ Başlık kaydedildi ancak Discord konusu yeniden adlandırılamadı (botun konuları yönetebildiğinden emin olun)."
     current_with_title: "📌 Oturum: `{session_id}`\nBaşlık: **{title}**"
     current_no_title: "📌 Oturum: `{session_id}`\nBaşlık ayarlanmamış. Kullanım: `/title Oturum Adım`"
   topic:

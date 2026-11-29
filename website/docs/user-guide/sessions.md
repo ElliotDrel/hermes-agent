@@ -355,6 +355,8 @@ The `/title` command works in all gateway platforms (Telegram, Discord, Slack, W
 - `/title My Research` — set the session title
 - `/title` — show the current title
 
+Inside a Discord thread, `/title My Research` also renames the thread and the reply says whether Discord accepted it. The saved title stands either way. The bot needs permission to manage threads (it owns threads it auto-created).
+
 ## Session Management Commands
 
 Hermes provides a full set of session management commands via `hermes sessions`:
