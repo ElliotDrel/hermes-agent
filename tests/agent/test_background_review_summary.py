@@ -81,3 +81,75 @@ def test_handles_non_json_tool_content_gracefully():
 def test_empty_inputs():
     assert _summarize([], []) == []
     assert _summarize(None, None) == []
+
+
+def _review_transcript(tool_name, args, raw):
+    return [
+        {"role": "assistant", "tool_calls": [
+            {"id": "c1", "function": {"name": tool_name, "arguments": json.dumps(args)}}]},
+        {"role": "tool", "tool_call_id": "c1", "content": raw},
+    ]
+
+
+def _background_call(fn, **kwargs):
+    from tools.skill_provenance import reset_current_write_origin, set_current_write_origin
+
+    token = set_current_write_origin("background_review")
+    try:
+        return fn(**kwargs)
+    finally:
+        reset_current_write_origin(token)
+
+
+def _enable_write_approval(subsystem):
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(f"{subsystem}:\n  write_approval: true\n", encoding="utf-8")
+
+
+def _pending_files(subsystem):
+    from hermes_constants import get_hermes_home
+
+    return list((get_hermes_home() / "pending" / subsystem).glob("*.json"))
+
+
+def test_gated_memory_save_surfaces_pending_command(tmp_path, monkeypatch):
+    """A background-review memory write the approval gate staged is the user's only chance to
+    approve it: the review fork's own summary is never published, so the summary must say so."""
+    from tools.memory_tool import memory_tool
+    from tools.memory_tool_store import MemoryStore
+
+    _enable_write_approval("memory")
+    monkeypatch.setattr("tools.memory_tool.get_memory_dir", lambda: tmp_path)
+    store = MemoryStore(memory_char_limit=2000, user_char_limit=1000)
+    store.load_from_disk()
+    args = {"action": "add", "target": "user", "content": "prefers terse replies"}
+
+    raw = _background_call(memory_tool, store=store, **args)
+
+    assert json.loads(raw)["staged"] is True
+    assert len(_pending_files("memory")) == 1
+    assert "prefers terse replies" not in store._entries_for("user")  # the gate still holds
+    transcript = _review_transcript("memory", args, raw)
+    for mode in ("on", "verbose"):
+        actions = _summarize(transcript, [], notification_mode=mode)
+        assert len(actions) == 1 and "/memory pending" in actions[0]
+
+
+def test_gated_skill_save_surfaces_pending_command():
+    from hermes_constants import get_hermes_home
+    from tools.skill_manager_tool import skill_manage
+
+    _enable_write_approval("skills")
+    content = "---\nname: terse-replies\ndescription: Reply tersely when asked.\n---\n\n# Terse replies\n"
+    args = {"action": "create", "name": "terse-replies", "content": content}
+
+    raw = _background_call(skill_manage, **args)
+
+    assert json.loads(raw)["staged"] is True
+    assert len(_pending_files("skills")) == 1
+    assert not list((get_hermes_home() / "skills").rglob("terse-replies"))  # the gate still holds
+    transcript = _review_transcript("skill_manage", args, raw)
+    for mode in ("on", "verbose"):
+        actions = _summarize(transcript, [], notification_mode=mode)
+        assert len(actions) == 1 and "/skills pending" in actions[0]
