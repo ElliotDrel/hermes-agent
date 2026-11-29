@@ -812,7 +812,7 @@ class TestResizeImageForVision:
         assert result.startswith("data:image/png;base64,")
 
     def test_force_jpeg_handles_alpha_and_exotic_modes(self, tmp_path):
-        """RGBA/LA/P PNGs must convert cleanly — JPEG can't encode alpha.
+        """Opaque RGBA/LA and P PNGs must convert cleanly — JPEG can't encode alpha.
 
         force_jpeg newly routes PNG inputs to the JPEG encoder, so modes
         JPEG can't save (LA grayscale+alpha especially) must be normalized
@@ -833,8 +833,9 @@ class TestResizeImageForVision:
                 img.putdata([rng.randrange(256) for _ in range(size[0] * size[1])])
             else:
                 bands = len(img.getbands())
+                # Opaque alpha: real transparency stays PNG (see the transparency test).
                 img.putdata([
-                    tuple(rng.randrange(256) for _ in range(bands))
+                    tuple(rng.randrange(256) for _ in range(bands - 1)) + (255,)
                     for _ in range(size[0] * size[1])
                 ])
             path = tmp_path / f"img_{mode}.png"
@@ -846,6 +847,74 @@ class TestResizeImageForVision:
                 force_jpeg=True,
             )
             assert result.startswith("data:image/jpeg;base64,"), mode
+
+    @pytest.mark.parametrize("fmt,force_jpeg", [("JPEG", False), ("PNG", True)])
+    def test_resize_keeps_exif_orientation(self, tmp_path, fmt, force_jpeg):
+        """The resized image shows the photo upright: re-encoding drops the EXIF tag,
+        so the rotation has to be baked into the pixels (vision_analyze, MCP and
+        browser embeds and the reactive image-too-large shrink share this helper)."""
+        from io import BytesIO
+        try:
+            from PIL import Image
+        except ImportError:
+            pytest.skip("Pillow not installed")
+
+        exif = Image.Exif()
+        exif[0x0112] = 6  # stored 1200x400, displayed rotated: portrait 400x1200
+        path = tmp_path / "rotated"
+        Image.new("RGB", (1200, 400), (10, 120, 200)).save(path, format=fmt, exif=exif)
+
+        result = _resize_image_for_vision(
+            path, mime_type=f"image/{fmt.lower()}", max_dimension=600, force_jpeg=force_jpeg,
+        )
+
+        with Image.open(BytesIO(base64.b64decode(result.partition(",")[2]))) as out:
+            assert out.height > out.width
+            assert max(out.size) <= 600
+
+    @pytest.mark.parametrize("kind,expected_mime", [
+        ("rgba_glyph", "image/png"),
+        ("la_glyph", "image/png"),
+        ("palette_glyph", "image/png"),
+        ("rgba_opaque", "image/jpeg"),
+    ])
+    def test_force_jpeg_keeps_real_transparency_only(self, tmp_path, kind, expected_mime):
+        """A black glyph on a transparent canvas must not flatten to a black rectangle
+        under force_jpeg, but an RGBA screenshot whose alpha is fully opaque has
+        nothing to protect and keeps the JPEG path (#92699)."""
+        from io import BytesIO
+        try:
+            from PIL import Image
+        except ImportError:
+            pytest.skip("Pillow not installed")
+
+        glyph = (100, 50, 300, 150)
+        if kind == "rgba_opaque":
+            img = Image.effect_noise((400, 200), 80).convert("RGBA")
+        elif kind == "palette_glyph":
+            img = Image.new("P", (400, 200), 0)
+            img.putpalette([255, 255, 255, 0, 0, 0] + [0] * 762)
+            img.paste(1, glyph)
+            img.info["transparency"] = 0
+        else:
+            mode = kind.split("_")[0].upper()
+            clear = (0, 0, 0, 0) if mode == "RGBA" else (0, 0)
+            img = Image.new(mode, (400, 200), clear)
+            img.paste((0, 0, 0, 255) if mode == "RGBA" else (0, 255), glyph)
+        path = tmp_path / "src.png"
+        img.save(path, "PNG")
+
+        result = _resize_image_for_vision(
+            path, mime_type="image/png", max_dimension=200, force_jpeg=True,
+        )
+
+        assert result.startswith(f"data:{expected_mime};base64,")
+        if expected_mime == "image/png":
+            with Image.open(BytesIO(base64.b64decode(result.partition(",")[2]))) as out:
+                rgba = out.convert("RGBA")
+            on_white = Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba)
+            # Glyph stays distinguishable from the still-transparent canvas.
+            assert on_white.convert("L").getextrema() == (0, 255)
 
 
 # ---------------------------------------------------------------------------

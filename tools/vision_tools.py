@@ -421,6 +421,15 @@ def _import_pillow_for_resize():
     return Image
 
 
+def _has_real_transparency(img) -> bool:
+    """True when ``img`` has a pixel that is not opaque. A mere alpha band does not count:
+    desktop screenshots are routinely RGBA with alpha 255 everywhere (palette and color-key
+    PNGs carry theirs in ``img.info``)."""
+    if "transparency" in img.info:
+        return True
+    return "A" in img.getbands() and img.getchannel("A").getextrema()[0] < 255
+
+
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               max_base64_bytes: int = _RESIZE_TARGET_BYTES,
                               max_dimension: Optional[int] = None,
@@ -433,7 +442,9 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     the best attempt (or raw bytes) and lets the caller apply the size check.
     ``max_dimension``: force a downscale above this long edge even when bytes fit
     (Anthropic's 8000px cap is independent of bytes). ``force_jpeg``: re-encode PNG as JPEG
-    when resizing — halving PNG dimensions destroys text legibility on dense screenshots.
+    when resizing — halving PNG dimensions destroys text legibility on dense screenshots —
+    except images with real transparency, which stay PNG (JPEG would flatten them to black).
+    EXIF orientation is applied to the pixels, so resized photos are never sideways.
 
     Args: max_dimension: If set, images whose longest side exceeds this pixel count are forcibly downscaled
     even if they're under the byte budget. Anthropic enforces an 8000 px per-side cap independently of the 5
@@ -457,21 +468,27 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     if Image is None:
         logger.info("Pillow not installed — cannot auto-resize oversized image")
         return _raw()  # caller will raise the size error
+    from PIL import ImageOps
     logger.info("Image file is %.1f MB (estimated base64 %.1f MB, limit %.1f MB, max_dimension=%s), auto-resizing...",
                 file_size / (1024 * 1024), estimated_b64 / (1024 * 1024),
                 max_base64_bytes / (1024 * 1024), max_dimension)
-    # JPEG for photos (smaller), PNG for transparency — unless force_jpeg.
-    is_png = (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg
-    pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
     try:
-        img = Image.open(image_path)
+        # Re-encoding drops the EXIF orientation tag, so bake it into the pixels first.
+        img = ImageOps.exif_transpose(Image.open(image_path))
     except Exception as exc:
         logger.info("Pillow cannot open image for resizing: %s", exc)
         return _raw()
 
-    # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
-    if not is_png and img.mode not in {"RGB", "L"}:
-        img = img.convert("RGB")
+    # JPEG for photos (smaller); PNG for real transparency (JPEG would flatten it to black)
+    # and for PNG input unless force_jpeg. An opaque RGBA screenshot still takes JPEG.
+    has_transparency = _has_real_transparency(img)
+    is_png = has_transparency or (
+        (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg)
+    pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
+    if has_transparency:
+        img = img.convert("RGBA")  # palette transparency lives in img.info, lost on resize
+    elif not is_png and img.mode not in {"RGB", "L"}:
+        img = img.convert("RGB")  # JPEG cannot encode alpha/palette modes
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)
     candidate = None
