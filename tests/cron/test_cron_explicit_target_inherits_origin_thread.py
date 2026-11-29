@@ -19,9 +19,13 @@ not addressed to, and the platform's General sentinel (``telegram:<chat>:1``) st
 the top-level lane deliberately.
 """
 
+import logging
+
 import pytest
 
 from cron import scheduler_delivery as sd
+from gateway.config import GatewayConfig, Platform
+from gateway.platforms.base import SendResult
 
 
 def _job(deliver, origin):
@@ -118,3 +122,44 @@ def test_chat_only_target_and_origin_collapse_to_one_delivery():
     targets = sd._resolve_delivery_targets(_job("telegram:167384518,origin", TELEGRAM_ORIGIN))
     assert [(t["platform"], t["chat_id"], t["thread_id"]) for t in targets] == [
         ("telegram", "167384518", "631677")]
+
+
+class _Relay:
+    """Synthetic transport: it fronts every platform, so delivery preparation needs no credentials."""
+
+    def fronts_platform(self, _platform):
+        return True
+
+    async def send_for_platform(self, platform, chat_id, content, metadata=None):
+        return SendResult(success=True, message_id="m1")
+
+
+DISCORD_PARENT, DISCORD_THREAD, OTHER_THREAD = "111111111111111111", "222222222222222222", "333333333333333333"
+# Discord's adapter builds a thread's source with the thread itself as ``chat_id``.
+DISCORD_THREAD_ORIGIN = {
+    "platform": "discord", "chat_id": DISCORD_THREAD, "thread_id": DISCORD_THREAD, "chat_name": "g / #c"}
+
+
+@pytest.mark.parametrize("deliver, expect_warning", [
+    (f"discord:{DISCORD_PARENT}", False),
+    (f"discord:{DISCORD_THREAD}", False),
+    ("room:abc123", False),
+    (f"discord:{DISCORD_PARENT}:{OTHER_THREAD}", False),
+    ("origin", False),
+    ("discord", True),
+], ids=["explicit-parent", "explicit-thread-as-chat", "room", "explicit-parent-and-thread", "origin",
+        "bare-platform-home"])
+def test_lost_thread_warning_only_for_an_implicit_home_target(caplog, monkeypatch, deliver, expect_warning):
+    """A job made in a Discord thread warns "delivery target lost it" only when the thread was dropped
+    without being asked: a bare platform token lands in the home channel. A written ``platform:chat``
+    or another platform's address (``room:<id>``) is a deliberate destination, not a loss."""
+    monkeypatch.setenv("DISCORD_HOME_CHANNEL", "444444444444444444")
+    job = _job(deliver, dict(DISCORD_THREAD_ORIGIN))
+    targets = sd._resolve_delivery_targets(job)
+    assert len(targets) == 1, targets
+    with caplog.at_level(logging.WARNING, logger=sd.logger.name):
+        sd._prepare_target_delivery(
+            job, targets[0], adapters={Platform.RELAY: _Relay()}, loop=None, config=GatewayConfig(),
+            notify_delivery=True, mirror_enabled=False, mirror_text="", delivery_errors=[])
+    warned = any("delivery target lost it" in r.getMessage() for r in caplog.records)
+    assert warned is expect_warning, [r.getMessage() for r in caplog.records]

@@ -1677,14 +1677,14 @@ def _prepare_target_delivery(
 
     origin = _resolve_origin(job) or {}
     origin_thread = origin.get("thread_id")
-    if origin_thread and not thread_id:
-        logger.warning(
-            "Job '%s': origin has thread_id=%s but delivery target lost it (deliver=%s, target=%s)",
-            job["id"], origin_thread, job.get("deliver", "local"), target)
+    # Only an implicit same-platform target (a bare-platform home) can have lost the origin's thread: a
+    # written ``platform:chat`` or another platform's address (``room:<id>``) is a deliberate place.
+    if (origin_thread and not thread_id and target.get("_resolved_from") != "explicit"
+            and str(platform_name).lower() == str(origin.get("platform") or "").lower()):
+        logger.warning("Job '%s': origin has thread_id=%s but delivery target lost it (deliver=%s, target=%s)",
+                       job["id"], origin_thread, job.get("deliver", "local"), target)
     elif thread_id:
-        logger.debug(
-            "Job '%s': delivering to %s:%s thread_id=%s",
-            job["id"], platform_name, chat_id, thread_id)
+        logger.debug("Job '%s': delivering to %s:%s thread_id=%s", job["id"], platform_name, chat_id, thread_id)
 
     # Mirror: origin, origin-less home fallback, user-written home, or explicit-target opt-in.
     origin_target = _target_matches_origin(origin, platform_name, chat_id, thread_id)
