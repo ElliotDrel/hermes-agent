@@ -28,8 +28,9 @@ class _Thread:
         self.id, self.name, self.parent, self.parent_id = 800, OPENING, parent, parent.id
         self.guild, self.owner_id, self.archived = parent.guild, 42, False
 
-    async def edit(self, *, name: str, reason: str | None = None) -> None:
+    async def edit(self, *, name: str, reason: str | None = None) -> _Thread:
         self.name = name
+        return self
 
 
 Turn = Callable[[object, int], Awaitable[str]]
@@ -94,11 +95,12 @@ async def test_a_moderator_round_trip_during_the_edit_retires_the_record(convers
     adapter, parent, thread, turn = conversation
     await turn(parent, 100)
 
-    async def edit(*, name: str, reason: str | None = None) -> None:
+    async def edit(*, name: str, reason: str | None = None) -> _Thread:
         # Gateway events overtake the REST response: Hermes's own, then a moderator's round trip.
         for event_name in (name, OPENING, name):
             await _raw_rename(adapter, event_name)
         thread.name = name
+        return thread
 
     thread.edit = edit
     assert await adapter.rename_thread("800", TITLE, only_if_current_name=OPENING)

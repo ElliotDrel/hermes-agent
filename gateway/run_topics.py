@@ -449,11 +449,22 @@ class GatewayTopicThreadsMixin:
     # ── Discord auto-thread lanes ───────────────────────────────────────────────────────────
 
     def _is_discord_thread_lane(self, source: SessionSource) -> bool:
-        """Return True for an existing Discord thread that can receive a title."""
-        return (
-            source.platform == Platform.DISCORD and source.chat_type == "thread"
-            and bool(source.thread_id)
-        )
+        """Return True for a Discord thread that may receive a semantic title: one Hermes just
+        auto-created, or a user-created one the operator opted in."""
+        return self._is_discord_auto_thread_lane(source) or self._is_discord_manual_thread_lane(source)
+
+    def _is_discord_manual_thread_lane(self, source: SessionSource) -> bool:
+        """Return True for a user-created native thread under ``discord.auto_title_manual_threads``
+        whose name was captured as the no-clobber guard (the adapter stamps it only when opted in)."""
+        if (
+            source.platform != Platform.DISCORD or source.chat_type != "thread" or not source.thread_id
+            or source.auto_thread_created or source.delivered_via_upstream_relay
+            or not source.auto_thread_initial_name
+        ):
+            return False
+        adapter = self._delivery_adapter_for(source)
+        extra = getattr(getattr(adapter, "config", None), "extra", None) or {}
+        return is_truthy_value(extra.get("auto_title_manual_threads"))
 
     def _is_discord_auto_thread_lane(self, source: SessionSource) -> bool:
         """Return True only for Discord threads Hermes just auto-created."""
@@ -464,12 +475,15 @@ class GatewayTopicThreadsMixin:
         )
 
     def _recover_discord_auto_thread_source(self, source: SessionSource, session_key: str) -> SessionSource:
-        """*source* with the auto-thread markers of the session's opening event, when that event
-        created this same native Discord thread.
+        """*source* with the thread-name markers of the session's opening event, when that event
+        stamped this same native Discord thread (an auto-thread Hermes created, or an opted-in
+        manual thread).
 
-        Native Discord stamps the markers only on the opening event, so a later title retry on a
-        rebuilt agent arrives unmarked. The routing entry's ``origin`` is that opening source and
-        survives restarts. ``replace_source`` keeps the live transport owner and message id."""
+        Native Discord stamps auto-thread markers only on the opening event, so a later title retry
+        on a rebuilt agent arrives unmarked; a manual thread's later events carry their own newer
+        name, which a human rename must not become the guard. The routing entry's ``origin`` is that
+        opening source and survives restarts. ``replace_source`` keeps the live transport owner and
+        message id."""
         if (
             source.platform != Platform.DISCORD or source.chat_type != "thread" or not source.thread_id
             or source.delivered_via_upstream_relay or self._is_discord_auto_thread_lane(source)
@@ -482,7 +496,7 @@ class GatewayTopicThreadsMixin:
         def opens_this_thread(origin: Optional[SessionSource]) -> bool:
             return (
                 origin is not None and str(origin.thread_id) == str(source.thread_id)
-                and self._is_discord_auto_thread_lane(origin)
+                and bool(origin.auto_thread_initial_name) and not origin.delivered_via_upstream_relay
             )
 
         origin = entry.origin
@@ -499,7 +513,8 @@ class GatewayTopicThreadsMixin:
             if not opens_this_thread(origin):
                 return source
         return replace_source(
-            source, auto_thread_created=True, auto_thread_initial_name=origin.auto_thread_initial_name,
+            source, auto_thread_created=origin.auto_thread_created,
+            auto_thread_initial_name=origin.auto_thread_initial_name,
         )
 
     def _is_relay_discord_channel_lane(self, source: SessionSource) -> bool:
@@ -589,10 +604,7 @@ class GatewayTopicThreadsMixin:
         # the initial name.
         rename_kwargs = (
             {"prefer_connector_created": True, "parent_chat_id": str(source.chat_id) if source.chat_id else None}
-            if relay else (
-                {"only_if_current_name": getattr(source, "auto_thread_initial_name", None)}
-                if self._is_discord_auto_thread_lane(source) else {}
-            )
+            if relay else {"only_if_current_name": getattr(source, "auto_thread_initial_name", None)}
         )
         logger.info(
             "discord auto-thread rename: thread=%s lane=%s new_title=%r",

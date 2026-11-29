@@ -306,7 +306,7 @@ from gateway.platforms.helpers import (
     numbered_clarify_choices, tag_safe_display_name,
 )
 from gateway.platforms.helpers import cancel_task, inline_document_text
-from utils import atomic_json_write, env_float
+from utils import atomic_json_write, env_float, is_truthy_value
 from gateway.platforms.base import (
     BasePlatformAdapter, ExecApprovalPrompt, SendResult, unauthorized_action_notice,
     cache_image_from_url, cache_image_from_bytes_async, cache_audio_from_url, cache_audio_from_bytes_async,
@@ -5248,6 +5248,17 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         )
         return None
 
+    def _manual_thread_title_name(self, channel: Any, is_thread: bool) -> Optional[str]:
+        """A user-created thread's current name, when ``discord.auto_title_manual_threads`` opts in.
+
+        Read from the channel object the event arrived on (no fetch). It becomes the no-clobber
+        guard of the semantic rename, so a human rename made while the title generates always wins.
+        """
+        if not is_thread or not is_truthy_value(self.config.extra.get("auto_title_manual_threads")):
+            return None
+        name = getattr(channel, "name", None)
+        return name if isinstance(name, str) and name else None
+
     async def rename_thread(
         self, thread_id: str, name: str, *, only_if_current_name: Optional[str] = None,
     ) -> bool:
@@ -5291,7 +5302,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         )
         try:
             with attempt:
-                await edit(name=cleaned, reason="Hermes semantic session title")
+                applied = await edit(name=cleaned, reason="Hermes semantic session title")
+                if getattr(applied, "name", None) != cleaned:
+                    # Discord's reply is the only fresh confirmation; drop the title record.
+                    raise RuntimeError(f"Discord answered with thread name {getattr(applied, 'name', None)!r}")
             logger.info(
                 "[%s] Renamed Discord thread %s from %r to %r",
                 self.name, thread_id, current_name, cleaned,
@@ -6017,7 +6031,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             auto_thread_initial_name=(
                 getattr(auto_threaded_channel, "_hermes_auto_thread_initial_name", None)
                 or self._derive_auto_thread_name(message.content or "")
-            ) if auto_threaded_channel is not None else None,
+            ) if auto_threaded_channel is not None else self._manual_thread_title_name(effective_channel, is_thread),
         )
         media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
             all_attachments)
@@ -6939,6 +6953,7 @@ async def _standalone_send(
 # ── Plugin entry point ────────────────────────────────────────────────────────
 
 
+_YAML_EXTRA_ONLY_KEYS = ("auto_title_manual_threads",)  # read from the adapter's extra, no env var
 _YAML_BOOL_ENV_KEYS = (
     ("require_mention", "DISCORD_REQUIRE_MENTION"),
     ("thread_require_mention", "DISCORD_THREAD_REQUIRE_MENTION"),
@@ -6970,7 +6985,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     def _csv(value) -> str:
         return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
-    seeded_extra = {}
+    seeded_extra = {key: discord_cfg[key] for key in _YAML_EXTRA_ONLY_KEYS if key in discord_cfg}
     for key, env_key in _YAML_BOOL_ENV_KEYS:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]  # original type: the shared-key loop seeds bools as bools

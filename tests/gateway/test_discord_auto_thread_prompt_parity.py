@@ -28,8 +28,9 @@ class _Thread:
         self.guild = parent.guild
         self.archived = False
 
-    async def edit(self, *, name: str, reason: str | None = None) -> None:
+    async def edit(self, *, name: str, reason: str | None = None) -> _Thread:
         self.name = name
+        return self
 
 
 def _message(channel: object, message_id: int, *, mention: bool) -> SimpleNamespace:

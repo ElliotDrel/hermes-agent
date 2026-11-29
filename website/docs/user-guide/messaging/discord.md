@@ -374,6 +374,7 @@ discord:
   free_response_channels: ""      # Comma-separated channel IDs (or YAML list)
   auto_thread: true               # Auto-create threads on @mention
   free_response_auto_thread: false # If true, free_response_channels also auto-thread (default: inline)
+  auto_title_manual_threads: false # Also title threads users created (default: false)
   reactions: true                 # Add emoji reactions during processing
   ignored_channels: []            # Channel IDs where bot never responds
   no_thread_channels: []          # Channel IDs where bot responds without threading
@@ -460,6 +461,17 @@ discord:
 Requires `discord.auto_thread: true` (with it off, nothing threads anywhere). [`discord.no_thread_channels`](#discordno_thread_channels) still wins, voice-linked text channels always reply inline, and reply-type messages are never auto-threaded.
 
 `DISCORD_FREE_RESPONSE_AUTO_THREAD` wins over the `config.yaml` key when both are set — the YAML value only seeds the env var when it isn't already set, like every other `discord.*` bridge.
+
+#### `discord.auto_title_manual_threads`
+
+**Type:** boolean — **Default:** `false`
+
+Hermes renames the threads it creates from the conversation. With `true`, it also renames threads a person created by hand, but only if nobody has renamed them first. Hermes remembers the thread's name when the conversation starts and applies the title only while Discord still shows that name. A human rename — before or while the title is generated — keeps the person's name. A title that Discord does not confirm is not applied. Relay-delivered threads and other platforms keep their existing behavior.
+
+```yaml
+discord:
+  auto_title_manual_threads: true
+```
 
 #### `discord.auto_thread`
 
