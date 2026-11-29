@@ -203,11 +203,13 @@ class GatewayUpdateNotificationsMixin:
     async def _watch_update_completion_only(self, paths: _UpdatePaths, deadline: float, poll_interval: float) -> None:
         """Fallback when no adapter/chat can be resolved: wait for the exit code, then notify."""
         logger.warning("Update watcher: cannot resolve adapter/chat_id, falling back to completion-only")
-        # Poll until _send_update_notification delivers (it returns False while the platform reconnects).
+        # Wait for the platform to reconnect, but attempt delivery only once per watcher.
         loop = asyncio.get_running_loop()
         while paths.any_pending() and loop.time() < deadline:
-            if paths.exit_code.exists() and await self._send_update_notification():
-                return
+            if paths.exit_code.exists():
+                can_send = self._resolve_update_target(paths) is not None
+                if await self._send_update_notification() or can_send:
+                    return
             await asyncio.sleep(poll_interval)
         if paths.any_pending() and not paths.exit_code.exists():
             paths.exit_code.write_text("124", encoding="utf-8")

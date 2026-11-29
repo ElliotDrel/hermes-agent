@@ -322,7 +322,19 @@ class TestUndeliveredUpdateNotice:
 
     @staticmethod
     async def _complete(runner, path):
-        if path == "watcher":
+        if path.startswith("watcher"):
+            if path == "watcher_reconnect":
+                resolve = runner._resolve_update_target
+                first = True
+
+                def reconnect(paths):
+                    nonlocal first
+                    if first:
+                        first = False
+                        return None
+                    return resolve(paths)
+
+                runner._resolve_update_target = reconnect
             await asyncio.wait_for(
                 runner._watch_update_progress(poll_interval=0.01, stream_interval=0.02, timeout=15.0),
                 timeout=5.0,
@@ -331,7 +343,7 @@ class TestUndeliveredUpdateNotice:
         return await runner._send_update_notification()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("path", ["notification", "watcher"])
+    @pytest.mark.parametrize("path", ["notification", "watcher", "watcher_reconnect"])
     @pytest.mark.parametrize("failure", ["refused", "raised"])
     async def test_failed_send_keeps_the_notice_until_it_delivers(self, tmp_path, path, failure):
         home = tmp_path / "hermes"
