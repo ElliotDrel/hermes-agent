@@ -30,8 +30,10 @@ host ``_IS_WINDOWS`` is already False, so no patching is needed at all.
 """
 
 import os
+import time
 from unittest.mock import patch
 
+import psutil
 import pytest
 
 from tools.environments.base import BaseEnvironment
@@ -343,6 +345,56 @@ class TestWrapCommandWindowsNativeCwd:
         script = captured["script"]
         assert "/c/Users/Alexander/AppData/Local/Temp/hermes-snap-deadbeef.sh" in script
         assert r"C:\Users\Alexander\AppData" not in script
+
+
+# ---------------------------------------------------------------------------
+# Command tree ownership — the job object, not a PID walk
+# ---------------------------------------------------------------------------
+
+def _command_tree(mark: str, sleep_arg: str) -> list:
+    found = []
+    for p in psutil.process_iter(["name", "cmdline"]):
+        cmdline = " ".join(p.info["cmdline"] or [])
+        if (p.info["name"] == "bash.exe" and mark in cmdline) or (
+                p.info["name"] == "sleep.exe" and sleep_arg in cmdline):
+            found.append(p)
+    return found
+
+
+def _reap(procs) -> None:
+    for p in procs:
+        try:
+            p.kill()
+        except Exception:
+            pass
+
+
+@pytest.mark.platforms("windows")
+def test_timeout_kills_a_tree_that_is_still_forking(tmp_path):
+    """Live incident: a `$(...)` recursion was still forking when its 180s timeout fired; taskkill /T
+    walked the tree, missed the children born mid-walk, and those recursed on to 3,273 bash.exe."""
+    mark = f"forking_tree_{os.getpid()}"
+    cmd = f"f(){{ if [ $1 -gt 0 ]; then ( f $(( $1 - 1 )) ); fi; sleep 7771; }}; f 400 # {mark}"
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=4)
+    try:
+        assert env.execute(cmd, timeout=4)["returncode"] == 124
+        time.sleep(3)  # health: allow HX013 -- asserting an absence: a missed child needs time to fork into view
+        assert _command_tree(mark, "7771") == []
+    finally:
+        _reap(_command_tree(mark, "7771"))
+        env.cleanup()
+
+
+@pytest.mark.platforms("windows")
+def test_finished_command_leaves_its_background_children_running(tmp_path):
+    """Like POSIX's group release: `server &` outlives the command that started it."""
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
+    try:
+        assert env.execute("sleep 7772 >/dev/null 2>&1 &", timeout=20)["returncode"] == 0
+        assert len(_command_tree("never", "7772")) == 1
+    finally:
+        _reap(_command_tree("never", "7772"))
+        env.cleanup()
 
 
 def test_git_bash_dirs_stay_first_when_hermes_tools_move_behind_the_users(monkeypatch):

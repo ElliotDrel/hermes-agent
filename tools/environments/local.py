@@ -22,6 +22,7 @@ from tools.environments.base import BaseEnvironment, _SHELL_ENV_NAME_RE
 from tools.environments.base_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
+from hermes_cli.local_runtime.processes import spawn_server
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
 from tools.environments.local_env_policy import (
     _ALWAYS_STRIP_FOLDED, _ALWAYS_STRIP_KEYS, _HERMES_PROVIDER_ENV_BLOCKLIST,
@@ -1092,7 +1093,13 @@ def _kill_known_pids(proc, descendants) -> None:
 
 
 def _kill_process_windows(proc) -> None:
-    """Identity-checked terminate (start time guards against PID reuse), else kill."""
+    """Close the command's job (the whole tree, including children forked mid-kill); a process
+    without one gets an identity-checked taskkill /T (start time guards against PID reuse)."""
+    if (job := getattr(proc, "_hermes_job", None)) is not None:
+        job.close()
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError):
+            proc.wait(timeout=2.0)
+        return
     try:
         from gateway.status import get_process_start_time, terminate_pid
         terminate_pid(proc.pid, force=True, expected_start_time=get_process_start_time(proc.pid))
@@ -1235,13 +1242,19 @@ class LocalEnvironment(BaseEnvironment):
         self._recover_cwd()
         # Not spawn_owned: an awaited command needs no spawn-ledger entry; own_process_groups below hands
         # its group to the owner-death supervisor and _wait_for_process releases it.
-        proc = subprocess.Popen(
-            args, text=True, env=run_env, encoding="utf-8", errors="replace",
+        popen_kwargs = dict(
+            text=True, env=run_env, encoding="utf-8", errors="replace",
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
             stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
-            # detached-spawn: ok — owned via own_process_groups right below
+            # detached-spawn: ok — owned via own_process_groups / the job object right below
             start_new_session=True, cwd=self.cwd,
             **({"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}))
+        if _IS_WINDOWS:
+            # Windows' process group: a timed-out command that was still forking (a recursive
+            # `$(...)`) outran taskkill /T and kept 3,273 bash.exe alive. _wait_for_process releases it.
+            proc, proc._hermes_job = spawn_server(args, allow_breakaway=True, **popen_kwargs)
+        else:
+            proc = subprocess.Popen(args, **popen_kwargs)
         if not _IS_WINDOWS:
             # The command dies with this process however it dies: a SIGKILLed / OOM-killed host left a
             # running `npm run dev` or `sleep` on init. Released once the wait returns (see below).
@@ -1263,13 +1276,17 @@ class LocalEnvironment(BaseEnvironment):
         """Base wait, then hand the command's group back from the owner-death supervisor: once the
         command returned, what it left running in the background (`server &`) is not ours to kill,
         exactly as on a graceful exit. A command that yielded to background took the group with it
-        (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``)."""
+        (``ProcessRegistry.adopt_local`` clears ``_hermes_owned_pgid``). Windows releases the job
+        object the same way; a killed command's job was already closed with its tree."""
         try:
             return super()._wait_for_process(proc, *args, **kwargs)
         finally:
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
                 proc._hermes_owned_pgid = None
                 release_process_groups([owned_pgid])
+            if (job := getattr(proc, "_hermes_job", None)) is not None:
+                proc._hermes_job = None
+                job.release()
 
     def _spawn_long_lived(self, argv: list[str], child_env: dict | None) -> subprocess.Popen:
         """A long-lived process on this host: the same run environment as a command, owned so it and

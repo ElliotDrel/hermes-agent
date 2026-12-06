@@ -45,8 +45,12 @@ class _ExtendedLimits(ctypes.Structure):
 
 
 class _WindowsJob:
-    def __init__(self):
+    """Every process the assigned child starts joins this job at creation, so ``close()`` reaches
+    a tree that is still forking; a PID walk (``taskkill /T``) misses children born mid-walk."""
+
+    def __init__(self, *, allow_breakaway: bool = False):
         self._lock = threading.Lock()
+        self._flags = 0x2000 | (0x0800 if allow_breakaway else 0)  # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
         self._api = ctypes.WinDLL("kernel32", use_last_error=True)
         for name, args, result in (
             ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
@@ -63,15 +67,19 @@ class _WindowsJob:
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            limits = _ExtendedLimits()
-            # Neither BREAKAWAY_OK nor SILENT_BREAKAWAY_OK: descendants stay contained.
-            limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-            if not self._api.SetInformationJobObject(
-                    self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
-                raise ctypes.WinError(ctypes.get_last_error())
+            # Never SILENT_BREAKAWAY_OK: descendants stay contained. BREAKAWAY_OK only lets a child
+            # that asks with CREATE_BREAKAWAY_FROM_JOB (a deliberately detached relaunch) leave.
+            self._set_flags(self._flags)
         except BaseException:
             self.close()
             raise
+
+    def _set_flags(self, flags: int) -> None:
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = flags
+        if not self._api.SetInformationJobObject(
+                self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def assign(self, proc: subprocess.Popen) -> None:
         # Popen retains the original process handle, avoiding a PID-reuse race.
@@ -84,6 +92,14 @@ class _WindowsJob:
             if self._handle is not None:
                 if not self._api.CloseHandle(self._handle):
                     raise ctypes.WinError(ctypes.get_last_error())
+                self._handle = None
+
+    def release(self) -> None:
+        """Stop owning the tree without killing it: what is still running keeps running."""
+        with self._lock:
+            if self._handle is not None:
+                self._set_flags(self._flags & ~0x2000)
+                self._api.CloseHandle(self._handle)
                 self._handle = None
 
 
@@ -107,7 +123,8 @@ def server_child_env(base_env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
+def spawn_server(cmd, *, owned: bool = False, allow_breakaway: bool = False,
+                 **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
     """Start a router, returning its process and an owner-held containment handle.
 
     Keep the job until shutdown and call close() to terminate the entire tree.
@@ -117,7 +134,9 @@ def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Pope
     kills it the moment the owner dies by any cause (#126631). Without it Popen's
     ordinary behavior applies (this is also the generic bounded-probe spawner, whose
     short-lived children need no supervision). Assignment happens before the
-    child's first instruction.
+    child's first instruction. ``allow_breakaway`` (Windows) lets a descendant that explicitly
+    detaches with ``CREATE_BREAKAWAY_FROM_JOB`` leave the job; ``job.release()`` disowns the
+    tree without killing it.
     """
     if sys.platform != "win32":
         if not owned:
@@ -125,7 +144,7 @@ def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Pope
         from hermes_cli.process_identity import spawn_owned
 
         return spawn_owned(cmd, purpose="llama-server", **kwargs), None
-    job = _WindowsJob()
+    job = _WindowsJob(allow_breakaway=allow_breakaway)
     proc = None
     try:
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
