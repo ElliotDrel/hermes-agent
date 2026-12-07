@@ -3,6 +3,15 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-034: Report todo items lost at the list limit
+
+Food Log repeatedly retried a new task against a full list. The `todo_list`
+write result now includes a warning and `not_stored_ids` when the 256-item
+limit removes entries. It reports the actual tail after priority ordering,
+including an existing task displaced by a new in-progress task. The returned
+list and revision still describe the stored state. The tool schema and the
+full-list read contract stay the same. Rollback: revert this change.
+
 ## HERMES-FORK-033: Preserve timestamped gateway messages across turns
 
 Discord stores the authored text in the transcript and the timestamp, reply anchor
