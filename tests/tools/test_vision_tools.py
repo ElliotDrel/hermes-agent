@@ -870,6 +870,31 @@ class TestResizeImageForVision:
         assert min(out.getpixel((5, 5))) > 240  # transparent corner → white
         assert max(out.getpixel((out.width // 2, out.height // 2))) < 40  # logo stays dark
 
+    @pytest.mark.parametrize("mode", ["RGB", "L"])
+    def test_force_jpeg_keeps_colour_key_transparency_visible(self, tmp_path, mode):
+        """An RGB/L PNG keeps its transparency as a colour key (tRNS) with no alpha band;
+        the keyed background must composite onto white like an alpha one."""
+        try:
+            from PIL import Image, ImageDraw
+        except ImportError:
+            pytest.skip("Pillow not installed")
+        import base64
+        import io
+
+        black, dark = ((0, 0, 0), (20, 20, 20)) if mode == "RGB" else (0, 20)
+        img = Image.new(mode, (3000, 2000), black)
+        ImageDraw.Draw(img).rectangle((500, 500, 2500, 1500), fill=dark)
+        path = tmp_path / "logo.png"
+        img.save(path, "PNG", transparency=black)
+
+        result = _resize_image_for_vision(
+            path, mime_type="image/png", max_base64_bytes=200_000,
+            max_dimension=1568, force_jpeg=True,
+        )
+        out = Image.open(io.BytesIO(base64.b64decode(result.split(",", 1)[1]))).convert("RGB")
+        assert min(out.getpixel((5, 5))) > 240  # keyed corner → white
+        assert max(out.getpixel((out.width // 2, out.height // 2))) < 40  # logo stays dark
+
 
 # ---------------------------------------------------------------------------
 # _image_exceeds_dimension — proactive embed-time pixel-cap detector
