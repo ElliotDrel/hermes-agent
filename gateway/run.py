@@ -1248,6 +1248,7 @@ def _build_gateway_agent_history(
     Observed context stays out of ``conversation_history`` so consecutive-user repair can't merge it in."""
     from hermes_time import get_timezone as _get_msg_tz
     from gateway.message_timestamps import (
+        matches_timestamped_sidecar,
         render_user_content_with_timestamp as _render_msg_ts,
         strip_leading_message_timestamps as _strip_msg_ts,
     )
@@ -1292,13 +1293,8 @@ def _build_gateway_agent_history(
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
                 rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
                 sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
+                if rendered != content and sidecar and not matches_timestamped_sidecar(rendered, sidecar):
                     entry.pop("api_content", None)
                 entry["content"] = rendered
             if msg.get("mirror"):

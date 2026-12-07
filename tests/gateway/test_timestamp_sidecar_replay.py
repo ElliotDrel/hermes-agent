@@ -9,6 +9,7 @@ import pytest
 
 from gateway.message_timestamps import render_user_content_with_timestamp
 from gateway.run import _build_gateway_agent_history, _select_cached_agent_history
+from gateway.run_inbound import discord_triggering_note
 
 
 STAMP = datetime(2026, 8, 20, 12, 0, tzinfo=ZoneInfo("UTC")).timestamp()
@@ -21,6 +22,16 @@ def _render(text, timestamp=STAMP):
 
     return render_user_content_with_timestamp(text, timestamp, tz=get_timezone())
 
+
+@pytest.mark.parametrize("timestamp,body", [(STAMP + 1, "ask"), (STAMP, "ask something else")])
+def test_routing_note_cannot_restore_a_different_timestamp_or_body(timestamp, body):
+    wire = _render(f"{discord_triggering_note('12345')}\n\n{body}\n\n{POLICY}", timestamp)
+    replay, _ = _build_gateway_agent_history(
+        [{"role": "user", "content": "ask", "timestamp": STAMP, "api_content": wire}],
+        inject_timestamps=True,
+    )
+    assert replay[0]["content"] == _render("ask")
+    assert "api_content" not in replay[0]
 
 
 @pytest.mark.parametrize("timestamps", [False, True])
@@ -95,7 +106,8 @@ def responses_agent(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("timestamps", [False, True])
 @pytest.mark.parametrize("resume", ["cached", "db"])
-def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_path, timestamps, resume):
+@pytest.mark.parametrize("notes", ["plain", "discord", "model_switch"])
+def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_path, timestamps, resume, notes):
     make_agent, captured, responses, db, sid = responses_agent
     agent = make_agent()
     tool_file = tmp_path / "sanitized-tool.txt"
@@ -107,7 +119,13 @@ def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_
         ],
         [{"type": "message", "id": "msg_done", "role": "assistant", "status": "completed", "phase": "final_answer", "content": [{"type": "output_text", "text": "done", "annotations": []}]}],
     ])
-    current = _render("first question") if timestamps else "first question"
+    current = "first question"
+    if notes != "plain":
+        current = discord_triggering_note("12345", merged_count=2) + "\n\n" + current
+    if timestamps:
+        current = _render(current)
+    if notes == "model_switch":
+        current = "[Note: model was just switched.]\n\n" + current
     result = agent.run_conversation(current, conversation_history=[], task_id="first", persist_user_message="first question", persist_user_timestamp=STAMP)
     assert result["completed"]
     assert len(captured) == 2
@@ -136,7 +154,9 @@ def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_
     assert result["completed"]
     assert len(captured) == 3
     next_input = captured[2]["input"]
-    assert next_input[:len(continuation)] == continuation
+    assert json.dumps(next_input[:len(continuation)]) == json.dumps(continuation)
+    assert captured[2].get("tools") == captured[1].get("tools")
+    assert captured[2].get("instructions") == captured[1].get("instructions")
     assert not any("api_content" in item or "timestamp" in item for item in next_input)
     assert any(item.get("encrypted_content") == "synthetic-reasoning" for item in next_input)
     assert any(item.get("phase") == "final_answer" for item in next_input)

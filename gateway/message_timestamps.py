@@ -134,3 +134,16 @@ def render_user_content_with_timestamp(content: str, ts_value: Any = None, tz=No
     clean_content, embedded_epoch = strip_leading_message_timestamps(content, tz=tz)
     prefix = format_message_timestamp(ts_value if embedded_epoch is None else embedded_epoch, tz=tz)
     return f"{prefix} {clean_content}" if prefix and clean_content else (prefix or clean_content)
+
+
+def matches_timestamped_sidecar(rendered: str, sidecar: str) -> bool:
+    """Match the rendered timestamp and complete authored text around API-only context paragraphs."""
+    if sidecar == rendered or sidecar.startswith(rendered + "\n\n"):
+        return True
+    stamp, separator, body = rendered.partition("] ")
+    if not separator:
+        return False
+    # Gateway notes can precede the stamped message. Discord puts its reply anchor
+    # between the stamp and the authored text; recall can append another paragraph.
+    _, matched, stamped_body = ("\n\n" + sidecar).partition("\n\n" + stamp + separator)
+    return bool(matched) and f"\n\n{body}\n\n" in f"\n\n{stamped_body}\n\n"

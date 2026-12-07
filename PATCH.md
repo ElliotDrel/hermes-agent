@@ -3,6 +3,20 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-033: Preserve timestamped gateway messages across turns
+
+Discord stores the authored text in the transcript and the timestamp, reply anchor
+and optional recall context in `api_content`. Replay now checks the timestamp and
+the complete authored text across those context paragraphs, including when a model
+switch note precedes the timestamp. Cleanup and mirror rewrites still invalidate the
+sidecar. The behavior test compares consecutive provider requests after warm and
+reopened-database replay.
+
+Food Log calls 25 and 26 first differed inside the previous user's reply anchor.
+With the stored tool and system pins, all 665,191 serialized prefix bytes match
+after the fix. The uncached-token count also points to a loss earlier in the
+request; provider-side savings remain unmeasured. Rollback: revert this change.
+
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 
 Intent: a timed-out or interrupted Windows foreground terminal command never leaves
