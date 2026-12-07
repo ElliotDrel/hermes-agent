@@ -13,7 +13,7 @@ restart", after a recursive `$(...)` outran `taskkill /T` and left 3,273 bash.ex
 kill closes the job, a normal exit releases it so `server &` keeps running, and the
 tree also dies with the gateway. Background (process registry) kills still use
 `taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
-bug. Rollback: revert 54be72d9e7.
+bug. Rollback: revert 8176ea9d36, then 54be72d9e7.
 
 ## HERMES-FORK-031: Downscale native images and budget user images
 
