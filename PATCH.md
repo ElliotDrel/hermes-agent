@@ -3,6 +3,41 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-034: Report todo items lost at the list limit
+
+Intent: a `todo_list` write never loses an item silently. Approval: Elliot, 2026-12-06
+(T3 session), "open up a PR into the current live branch, fixing all of the issues
+you've identified", after the Food Log audit found 23 writes retried against a full
+list on 2026-11-22. The write result now includes a warning and `not_stored_ids`
+when the 256-item limit removes entries. It reports the actual tail after priority
+ordering, including an existing task displaced by a new in-progress task. The returned
+list and revision still describe the stored state. The tool schema and the full-list
+read contract stay the same. Rollback: revert 5eb2ff4c2c.
+
+## HERMES-FORK-033: Preserve timestamped gateway messages across turns
+
+Intent: a gateway turn replays the previous user messages byte-for-byte, so the
+provider prompt cache survives the turn boundary. Approval: Elliot, 2026-12-06 (T3
+session), same request as HERMES-FORK-034. Discord stores the authored text in the
+transcript and the timestamp, reply anchor and optional recall context in
+`api_content`. Replay now keeps that sidecar when its timestamp matches and the
+complete authored text sits right after the timestamp or after the Discord triggering
+note, including when a model switch note precedes the timestamp. A later paragraph
+that only repeats the text does not count. Cleanup and mirror rewrites still
+invalidate the sidecar. The behavior test compares consecutive provider requests
+after warm and reopened-database replay.
+
+Food Log calls 25 and 26 first differed inside the previous user's reply anchor.
+With the stored tool and system pins, all 665,191 serialized prefix bytes match
+after the fix. In the Food Log calls sampled from `logs/agent.log` on 2026-12-06, the
+cached amount within a turn equalled the previous request's length minus 3 tokens.
+From that the provider appears to cache at request ends, so one rewritten earlier
+message would forfeit the whole history. Both the pattern and the conclusion are
+observations of one provider route, not a documented contract: no client-side
+difference remains in the replayed request, and the provider-side saving is to be
+measured in `logs/agent.log` after deploy. Rollback:
+revert 88b2be165d and its review follow-up.
+
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 
 Intent: a timed-out or interrupted Windows foreground terminal command never leaves

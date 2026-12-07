@@ -35,7 +35,8 @@ class TodoStore:
         """Validate, dedupe and order a whole new list (replace / restore)."""
         return self._normalize_order([self._validate(t) for t in self._dedupe_by_id(todos)])
 
-    def write(self, todos: list[dict[str, Any]], merge: bool = False) -> list[dict[str, str]]:
+    def write(self, todos: list[dict[str, Any]], merge: bool = False, *,
+              not_stored_ids: list[str] | None = None) -> list[dict[str, str]]:
         """Replace the list (default) or merge by id; returns the full list after writing.
         Raises ValueError (leaving the list untouched) if any item is invalid."""
         before = self.read()
@@ -47,6 +48,8 @@ class TodoStore:
         except ValueError:
             self._items = before  # rejected write must not leave a partial list behind
             raise
+        if not_stored_ids is not None:
+            not_stored_ids.extend(item["id"] for item in self._items[MAX_TODO_ITEMS:])
         del self._items[MAX_TODO_ITEMS:]  # keep the priority head; replays can't grow unbounded
         self._sanitize_parents(self._items)
         if self._items != before:
@@ -203,20 +206,24 @@ def todo_tool(todos: Optional[list[dict[str, Any]]] = None, merge: bool = False,
     """Write ``todos`` (replace, or ``merge`` by id) or read when None -> list + summary JSON."""
     if store is None:
         return tool_error("TodoStore not initialized")
+    not_stored_ids: list[str] = []
     if todos is None:
         items = store.read()
     else:
         if not isinstance(todos, list):
             return tool_error(f"todos must be a list, got {type(todos).__name__}")
         try:
-            items = store.write(todos, merge)
+            items = store.write(todos, merge, not_stored_ids=not_stored_ids)
         except ValueError as e:
             return tool_error(str(e))
     summary = {"total": len(items)}
     for status in ("pending", "in_progress", "completed", "cancelled"):
         summary[status] = sum(1 for i in items if i["status"] == status)
-    return json.dumps({"todos": items, "revision": store.snapshot()["revision"],
-                       "summary": summary}, ensure_ascii=False)
+    result = {"todos": items, "revision": store.snapshot()["revision"], "summary": summary}
+    if not_stored_ids:
+        result["warning"] = f"The list holds at most {MAX_TODO_ITEMS} items. The listed IDs were not stored."
+        result["not_stored_ids"] = not_stored_ids
+    return json.dumps(result, ensure_ascii=False)
 
 
 def check_todo_requirements() -> bool:

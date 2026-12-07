@@ -2,7 +2,8 @@
 
 import json
 
-from tools.todo_tool import TodoStore, todo_tool
+from tools.registry import registry
+from tools.todo_tool import MAX_TODO_ITEMS, TodoStore, todo_tool
 
 class TestWriteAndRead:
     def test_write_replaces_list(self):
@@ -117,6 +118,28 @@ class TestMergeMode:
         ]
 
 class TestTodoToolFunction:
+    def test_cap_reports_exact_ids_lost_after_priority_ordering(self):
+        store = TodoStore()
+
+        def write(todos, merge=False):
+            return json.loads(registry.dispatch("todo_list", {"todos": todos, "merge": merge}, store=store))
+
+        items = [{"id": str(i), "content": f"Task {i}", "status": "pending"} for i in range(MAX_TODO_ITEMS)]
+        overflow = {"id": "extra", "content": "Extra task", "status": "pending"}
+        first = write([*items, overflow])
+        assert first["not_stored_ids"] == ["extra"]
+        assert str(MAX_TODO_ITEMS) in first["warning"]
+        assert first["todos"] == items
+
+        retry = write([overflow], merge=True)
+        assert retry == first
+        promoted = dict(overflow, id="active", status="in_progress")
+        merged = write([promoted, overflow], merge=True)
+        assert merged["not_stored_ids"] == [items[-1]["id"], "extra"]
+        assert merged["todos"] == store.read() == [promoted, *items[:-1]]
+        assert merged["revision"] == first["revision"] + 1
+        assert "warning" not in write(items)
+
     def test_read_mode(self):
         store = TodoStore()
         store.write([{"id": "1", "content": "Task", "status": "pending"}])

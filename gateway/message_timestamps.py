@@ -134,3 +134,23 @@ def render_user_content_with_timestamp(content: str, ts_value: Any = None, tz=No
     clean_content, embedded_epoch = strip_leading_message_timestamps(content, tz=tz)
     prefix = format_message_timestamp(ts_value if embedded_epoch is None else embedded_epoch, tz=tz)
     return f"{prefix} {clean_content}" if prefix and clean_content else (prefix or clean_content)
+
+
+def matches_timestamped_sidecar(rendered: str, sidecar: str) -> bool:
+    """Match the rendered timestamp and the complete authored text at its own position in the sidecar."""
+    if sidecar == rendered or sidecar.startswith(rendered + "\n\n"):
+        return True
+    stamp, separator, body = rendered.partition("] ")
+    if not separator:
+        return False
+    # Gateway notes can precede the stamped message. Discord puts one bracketed routing
+    # note between the stamp and the authored text; recall can append further paragraphs.
+    # The authored text must sit right after the stamp or that note: a later paragraph
+    # that merely repeats it must not revive a sidecar written for different text.
+    _, matched, stamped = ("\n\n" + sidecar).partition("\n\n" + stamp + separator)
+    if not matched:
+        return False
+    note, gap, after_note = stamped.partition("\n\n")
+    if gap and note.startswith("[Triggering message id: `") and note.endswith("via the discord tools.]"):
+        stamped = after_note
+    return stamped == body or stamped.startswith(body + "\n\n")
