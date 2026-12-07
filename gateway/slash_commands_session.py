@@ -1170,7 +1170,7 @@ class GatewaySessionCommandsMixin:
             logger.debug("Failed to rename Telegram topic from /title", exc_info=True)
         reply = t("gateway.title.set_to", title=sanitized)
         # The saved title stands either way; the reply says whether the Discord thread took it.
-        thread_renamed = await self._rename_discord_thread_for_manual_title(source, sanitized)
+        thread_renamed = await self._rename_discord_thread_for_manual_title(source, sanitized)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if thread_renamed is None:
             return reply
         status_key = "gateway.title.thread_renamed" if thread_renamed else "gateway.title.thread_rename_failed"

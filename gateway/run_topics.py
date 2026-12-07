@@ -608,7 +608,7 @@ class GatewayTopicThreadsMixin:
         """
         if source.platform != Platform.DISCORD or source.chat_type != "thread" or not source.thread_id:
             return None
-        rename_thread = getattr(self._delivery_adapter_for(source), "rename_thread", None)
+        rename_thread = getattr(self._delivery_adapter_for(source), "rename_thread", None)  # ty: ignore[missing-attribute]  # GatewayRunner mixin
         if rename_thread is None:
             return None
         try:

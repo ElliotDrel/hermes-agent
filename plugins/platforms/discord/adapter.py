@@ -5281,7 +5281,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         except Exception:
             logger.debug("[%s] Failed to resolve Discord thread %s for rename", self.name, thread_id, exc_info=True)
             return False
-        current_name = getattr(thread, "name", None)
+        current_name: str = getattr(thread, "name", "")
         if only_if_current_name is not None and current_name != only_if_current_name:
             logger.info(
                 "[%s] Discord semantic thread rename skipped for %s: current name %r != expected %r",
