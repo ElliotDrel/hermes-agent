@@ -1,7 +1,8 @@
 """Hermes's own thread renames (title lane, ``/title``) keep the pinned session-context prompt.
 
 ``chat_name`` keys the pinned prompt, and the title lane renames a new auto-thread between turns 1
-and 2. Any other rename still re-renders, including a later restore of Hermes's title.
+and 2; ``/title`` may rename it again any number of times. Any other rename still re-renders,
+including a later restore of Hermes's title.
 """
 from __future__ import annotations
 
@@ -22,7 +23,7 @@ from plugins.platforms.discord.adapter import DiscordAdapter
 from plugins.platforms.discord.adapter_thread_titles import SemanticThreadRenames
 from tests.fixtures.storage_seed import seed_session
 
-OPENING, TITLE = "what broke?", "Database outage"
+OPENING, TITLE, RETITLE = "what broke?", "Database outage", "Postgres failover"
 
 
 class _Thread:
@@ -85,10 +86,19 @@ async def test_hermes_title_keeps_the_pin_and_a_moderator_rename_does_not(
     thread.name = TITLE
     assert await turn(thread, 102) == first
 
+    # A manual rename on top (what /title calls): a failed edit keeps the mask, a confirmed one extends it.
+    thread.edit = AsyncMock(side_effect=RuntimeError("REST edit failed"))
+    assert not await adapter.rename_thread("800", RETITLE)
+    assert await turn(thread, 103) == first
+    del thread.edit
+    assert await adapter.rename_thread("800", RETITLE)
+    await _raw_rename(adapter, RETITLE)
+    assert await turn(thread, 104) == first
+
     thread.name = moderator_name
-    assert f"Hermes Server / #ops / {moderator_name}" in await turn(thread, 103)
-    thread.name = TITLE  # the moderator restores Hermes's title: it shows as itself
-    assert f"Hermes Server / #ops / {TITLE}" in await turn(thread, 104)
+    assert f"Hermes Server / #ops / {moderator_name}" in await turn(thread, 105)
+    thread.name = RETITLE  # the moderator restores Hermes's title: it shows as itself
+    assert f"Hermes Server / #ops / {RETITLE}" in await turn(thread, 106)
 
 
 class _TitleRunner(gateway_run.GatewayRunner):
@@ -96,8 +106,11 @@ class _TitleRunner(gateway_run.GatewayRunner):
 
 
 @pytest.mark.asyncio
-async def test_a_title_command_rename_keeps_the_pin(conversation: Conversation, tmp_path) -> None:
-    """``/title`` renames the thread mid-conversation; like the title lane, that must not re-render turn 2."""
+@pytest.mark.parametrize("titles", [(TITLE,), (TITLE, RETITLE)], ids=["once", "twice"])
+async def test_title_command_renames_keep_the_pin(
+    conversation: Conversation, tmp_path, titles: tuple[str, ...],
+) -> None:
+    """``/title`` renames the thread mid-conversation, as often as asked; no later turn re-renders."""
     from persistence_assembly import open_persistence, profile_scope
     adapter, parent, thread, turn = conversation
     first = await turn(parent, 100)
@@ -108,27 +121,34 @@ async def test_a_title_command_rename_keeps_the_pin(conversation: Conversation, 
     seed_session(runner.persistence, "s1", "discord")
     runner.session_store = MagicMock(get_or_create_session=MagicMock(return_value=SimpleNamespace(session_id="s1")))
 
-    await runner._handle_title_command(MessageEvent(text=f"/title {TITLE}", source=thread_source))
-    await _raw_rename(adapter, TITLE)
-
-    assert thread.name == TITLE
-    assert await turn(thread, 101) == first
+    for message_id, title in enumerate(titles, start=101):
+        await runner._handle_title_command(MessageEvent(text=f"/title {title}", source=thread_source))
+        await _raw_rename(adapter, title)
+        assert thread.name == title
+        assert await turn(thread, message_id) == first
     runner.persistence.close()
 
 
 @pytest.mark.asyncio
-async def test_a_moderator_round_trip_during_the_edit_retires_the_record(conversation: Conversation) -> None:
+@pytest.mark.parametrize("earlier_titles", [(), (RETITLE,)], ids=["first-rename", "after-an-own-rename"])
+async def test_a_moderator_round_trip_during_the_edit_retires_the_record(
+    conversation: Conversation, earlier_titles: tuple[str, ...],
+) -> None:
     adapter, parent, thread, turn = conversation
     await turn(parent, 100)
+    for title in earlier_titles:
+        assert await adapter.rename_thread("800", title)
+        await _raw_rename(adapter, title)
+    before = thread.name
 
     async def edit(*, name: str, reason: str | None = None) -> None:
         # Gateway events overtake the REST response: Hermes's own, then a moderator's round trip.
-        for event_name in (name, OPENING, name):
+        for event_name in (name, before, name):
             await _raw_rename(adapter, event_name)
         thread.name = name
 
     thread.edit = edit
-    assert await adapter.rename_thread("800", TITLE, only_if_current_name=OPENING)
+    assert await adapter.rename_thread("800", TITLE, only_if_current_name=before)
     assert f"Hermes Server / #ops / {TITLE}" in await turn(thread, 101)
 
 

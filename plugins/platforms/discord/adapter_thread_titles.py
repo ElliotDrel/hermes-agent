@@ -2,9 +2,11 @@
 
 ``chat_name`` keys the pinned prompt, and Hermes renames threads mid-conversation: the title lane
 between a new auto-thread's first and second turns, ``/title`` and plugin actions whenever asked.
-While the thread carries Hermes's title, its chat name keeps the name the title replaced. Any other observed name retires the record: equal text is not edit provenance, so
-a moderator who later restores Hermes's title sees it as itself. Records live in memory; after a
-restart each renamed thread re-renders once.
+While the thread carries Hermes's title, its chat name keeps the name rendered before Hermes's
+first rename, however many own renames follow; a failed edit leaves the previous record in place.
+Any other observed name retires the record: equal text is not edit provenance, so a moderator who
+later restores Hermes's title sees it as itself. Records live in memory; after a restart each
+renamed thread re-renders once.
 """
 from __future__ import annotations
 
@@ -23,7 +25,8 @@ _MAX_RECORDS = 2000
 
 @dataclass
 class _TitleRename:
-    replaced: str
+    rendered: str  # the name the pinned prompt shows; kept across Hermes's successive renames
+    replaced: str  # the thread's actual name just before this edit, as its gateway event sees it
     title: str
     last_event_name: str
     title_seen: bool = False
@@ -37,18 +40,25 @@ class SemanticThreadRenames:
 
     @contextmanager
     def attempt(self, thread_id: str, replaced: str, title: str) -> Iterator[None]:
-        """Record a rename before its REST edit, which gateway events can overtake; drop it if the edit fails."""
-        record = _TitleRename(replaced, title, last_event_name=replaced)
-        self._records.pop(thread_id, None)  # re-insert last: eviction is oldest first
+        """Record a rename before its REST edit, which gateway events can overtake.
+
+        Renaming over Hermes's own title keeps the name rendered before it; if the edit fails, the
+        record it replaced comes back, since the thread still carries that title.
+        """
+        rendered = self.display_name(thread_id, replaced)
+        prior = self._records.pop(thread_id, None)  # re-insert last: eviction is oldest first
+        record = _TitleRename(rendered, replaced, title, last_event_name=replaced)
         self._records[thread_id] = record
         while len(self._records) > _MAX_RECORDS:
             del self._records[next(iter(self._records))]
         try:
             yield
         except BaseException:
-            # Cancellation included. A newer attempt owns a different record and keeps it.
+            # Cancellation included. A newer attempt, or an event that retired this record, wins.
             if self._records.get(thread_id) is record:
                 del self._records[thread_id]
+                if prior is not None:
+                    self._records[thread_id] = prior
             raise
 
     def observe_event(self, thread_id: str, name: str) -> None:
@@ -68,10 +78,11 @@ class SemanticThreadRenames:
             return name
         if name == record.title:
             record.title_seen = True
-            return record.replaced
+            return record.rendered
         # Until the title has been seen, the replaced name may come from a cache that lags the edit.
-        if record.title_seen or name != record.replaced:
-            del self._records[thread_id]
+        if not record.title_seen and name == record.replaced:
+            return record.rendered
+        del self._records[thread_id]
         return name
 
 
