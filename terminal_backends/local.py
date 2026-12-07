@@ -1,6 +1,7 @@
 """Local execution environment — spawn-per-call with session snapshot."""
 
 import contextlib
+import ctypes
 import logging
 import ntpath
 import os
@@ -1297,8 +1298,7 @@ class _CommandJob:
     @classmethod
     def _kernel32(cls):
         if cls._api is None:
-            import ctypes
-            from ctypes import wintypes
+            from ctypes import wintypes  # health: allow PLC0415 -- Windows-only types, reached only on Windows
             api = ctypes.WinDLL("kernel32", use_last_error=True)
             for name, argtypes, restype in (
                 ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
@@ -1312,14 +1312,12 @@ class _CommandJob:
         return cls._api
 
     def __init__(self):
-        import ctypes
         self._lock = threading.Lock()
         self._handle = self._kernel32().CreateJobObjectW(None, None)
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())
 
     def assign(self, proc) -> None:
-        import ctypes
         if not self._kernel32().AssignProcessToJobObject(self._handle, int(proc._handle)):
             raise ctypes.WinError(ctypes.get_last_error())
 
@@ -1338,7 +1336,7 @@ class _CommandJob:
             self.close()
 
 
-def _popen_in_job_windows(args, **kwargs) -> subprocess.Popen:
+def _popen_in_job_windows(args, **kwargs) -> "subprocess.Popen[str]":
     """Popen suspended, join a fresh _CommandJob, then resume: the command cannot spawn
     anything before it is contained. Falls back to a plain Popen if the job machinery
     is unavailable (the legacy taskkill /T path still applies then)."""
@@ -1354,12 +1352,12 @@ def _popen_in_job_windows(args, **kwargs) -> subprocess.Popen:
         return proc
     try:
         job.assign(proc)
-        proc._hermes_job = job
+        proc._hermes_job = job  # ty: ignore[missing-attribute]  # job handle read back via getattr by the kill/release paths
     except Exception:
         logger.debug("could not assign terminal command to job object", exc_info=True)
         job.close()
     try:
-        import psutil
+        import psutil  # health: allow PLC0415 -- optional dependency, lazy to avoid startup cost
         psutil.Process(proc.pid).resume()
     except Exception:
         # Never leave a command frozen in CREATE_SUSPENDED: kill it and surface the error.

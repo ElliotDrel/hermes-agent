@@ -9,6 +9,7 @@ from contextlib import suppress
 from typing import TYPE_CHECKING, List, Optional
 
 from hermes_cli._subprocess_compat import windows_hide_flags
+from terminal_backends.local import _terminate_command_job
 
 if TYPE_CHECKING:
     from terminal_backends.process_registry import ProcessSession
@@ -29,15 +30,13 @@ class ProcessTerminationMixin:
         except Exception:
             return False
 
-    def _terminate_local_process(self, session: "ProcessSession") -> None:
-        """Tree-kill a session that owns a local Popen. Windows: a foreground command that
+    def _terminate_local_process(self, proc: subprocess.Popen, expected_start: Optional[int]) -> None:
+        """Tree-kill a session's local Popen. Windows: a foreground command that
         yielded to background still carries its per-command job object; terminating it first
         reaches the MSYS-forked pipeline members that ``taskkill /T`` cannot (their recorded
         parent is an exited fork stub). Then the usual identity-checked tree kill."""
-        from terminal_backends.local import _terminate_command_job
-
-        _terminate_command_job(session.process)
-        self._terminate_host_pid(session.process.pid, session.host_start_time)
+        _terminate_command_job(proc)
+        self._terminate_host_pid(proc.pid, expected_start)
 
     @classmethod
     def _terminate_host_pid(cls, pid: int, expected_start: Optional[int] = None) -> None:
