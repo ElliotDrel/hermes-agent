@@ -51,7 +51,7 @@ def _spawn_pipeline(tag):
     """A _run_bash-style spawn of an MSYS pipeline whose stages outlive their stub parent."""
     import subprocess
     from hermes_cli._subprocess_compat import windows_hide_flags
-    from tools.environments.local import _find_bash, _popen_in_job_windows
+    from terminal_backends.local import _find_bash, _popen_in_job_windows
 
     proc = _popen_in_job_windows(
         [_find_bash(), "-c", f"find /c/Windows -name {tag} 2>/dev/null | head -1; echo never"],
@@ -65,7 +65,7 @@ def _spawn_pipeline(tag):
 
 
 def test_timeout_kills_msys_orphaned_pipeline_stage(tmp_path):
-    from tools.environments.local import LocalEnvironment
+    from terminal_backends.local import LocalEnvironment
 
     tag = f"zz_hermes_jobkill_{uuid.uuid4().hex[:8]}"
     env = LocalEnvironment(cwd=str(tmp_path), timeout=30)
@@ -81,7 +81,7 @@ def test_timeout_kills_msys_orphaned_pipeline_stage(tmp_path):
 
 def test_registry_kill_reaches_orphans_of_a_yielded_command():
     """A yielded foreground command keeps its job; ProcessRegistry._signal_kill terminates it."""
-    from tools.process_registry import ProcessRegistry
+    from terminal_backends.process_registry import ProcessRegistry
 
     tag = f"zz_hermes_jobkill_{uuid.uuid4().hex[:8]}"
     proc = _spawn_pipeline(tag)
@@ -102,7 +102,7 @@ def test_registry_kill_reaches_orphans_of_a_yielded_command():
 def test_release_drops_the_job_without_killing():
     """Normal completion releases the handle only (no KILL_ON_JOB_CLOSE), so `cmd &` survives."""
     from tests.waiting import wait_until
-    from tools.environments.local import _release_command_job
+    from terminal_backends.local import _release_command_job
 
     tag = f"zz_hermes_jobkill_{uuid.uuid4().hex[:8]}"
     proc = _spawn_pipeline(tag)
