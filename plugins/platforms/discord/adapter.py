@@ -26,7 +26,7 @@ import threading
 import time
 import traceback
 from collections import defaultdict
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from typing import Callable, Dict, List, Optional, Any, Tuple
 from urllib.parse import quote, urljoin
 
@@ -5293,13 +5293,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         edit = getattr(thread, "edit", None)
         if edit is None:
             return False
-        # Only the title lane's guarded rename is Hermes's own title (see adapter_thread_titles).
-        attempt = (
-            self._semantic_thread_renames.attempt(str(thread_id_int), only_if_current_name, cleaned)
-            if only_if_current_name is not None else nullcontext()
-        )
+        # Every rename Hermes makes (title lane, /title, plugins) is its own edit and keeps the
+        # pinned prompt; only someone else's rename re-renders (see adapter_thread_titles).
         try:
-            with attempt:
+            with self._semantic_thread_renames.attempt(str(thread_id_int), current_name, cleaned):
                 await edit(name=cleaned, reason="Hermes semantic session title")
             logger.info(
                 "[%s] Renamed Discord thread %s from %r to %r",

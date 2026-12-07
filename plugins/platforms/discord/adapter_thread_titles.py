@@ -1,8 +1,8 @@
-"""Keep Hermes's own auto-thread title rename out of the pinned session-context prompt.
+"""Keep Hermes's own thread renames out of the pinned session-context prompt.
 
-``chat_name`` keys the pinned prompt, and the title lane renames a new auto-thread between its
-first and second turns. While the thread carries Hermes's title, its chat name keeps the name the
-title replaced. Any other observed name retires the record: equal text is not edit provenance, so
+``chat_name`` keys the pinned prompt, and Hermes renames threads mid-conversation: the title lane
+between a new auto-thread's first and second turns, ``/title`` and plugin actions whenever asked.
+While the thread carries Hermes's title, its chat name keeps the name the title replaced. Any other observed name retires the record: equal text is not edit provenance, so
 a moderator who later restores Hermes's title sees it as itself. Records live in memory; after a
 restart each renamed thread re-renders once.
 """
@@ -30,7 +30,7 @@ class _TitleRename:
 
 
 class SemanticThreadRenames:
-    """Hermes's latest guarded title rename per thread id."""
+    """Hermes's latest title rename per thread id."""
 
     def __init__(self) -> None:
         self._records: dict[str, _TitleRename] = {}

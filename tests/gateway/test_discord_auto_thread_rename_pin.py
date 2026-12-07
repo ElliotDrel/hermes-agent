@@ -1,4 +1,4 @@
-"""Hermes's own auto-thread title rename keeps the pinned session-context prompt.
+"""Hermes's own thread renames (title lane, ``/title``) keep the pinned session-context prompt.
 
 ``chat_name`` keys the pinned prompt, and the title lane renames a new auto-thread between turns 1
 and 2. Any other rename still re-renders, including a later restore of Hermes's title.
@@ -9,16 +9,18 @@ import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone, UTC
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import gateway.run as gateway_run
 import plugins.platforms.discord.adapter as discord_platform
 from gateway.config import GatewayConfig, Platform, PlatformConfig
+from gateway.platforms.event import MessageEvent
 from gateway.session import build_session_context
 from plugins.platforms.discord.adapter import DiscordAdapter
 from plugins.platforms.discord.adapter_thread_titles import SemanticThreadRenames
+from tests.fixtures.storage_seed import seed_session
 
 OPENING, TITLE = "what broke?", "Database outage"
 
@@ -87,6 +89,31 @@ async def test_hermes_title_keeps_the_pin_and_a_moderator_rename_does_not(
     assert f"Hermes Server / #ops / {moderator_name}" in await turn(thread, 103)
     thread.name = TITLE  # the moderator restores Hermes's title: it shows as itself
     assert f"Hermes Server / #ops / {TITLE}" in await turn(thread, 104)
+
+
+class _TitleRunner(gateway_run.GatewayRunner):
+    persistence = None  # the storage handle the slash handlers read, set per test
+
+
+@pytest.mark.asyncio
+async def test_a_title_command_rename_keeps_the_pin(conversation: Conversation, tmp_path) -> None:
+    """``/title`` renames the thread mid-conversation; like the title lane, that must not re-render turn 2."""
+    from persistence_assembly import open_persistence, profile_scope
+    adapter, parent, thread, turn = conversation
+    first = await turn(parent, 100)
+    thread_source = adapter.handle_message.await_args.args[0].source
+    runner = object.__new__(_TitleRunner)
+    runner.adapters, runner.config = {Platform.DISCORD: adapter}, GatewayConfig()
+    runner.persistence = open_persistence(profile_scope(home=tmp_path))
+    seed_session(runner.persistence, "s1", "discord")
+    runner.session_store = MagicMock(get_or_create_session=MagicMock(return_value=SimpleNamespace(session_id="s1")))
+
+    await runner._handle_title_command(MessageEvent(text=f"/title {TITLE}", source=thread_source))
+    await _raw_rename(adapter, TITLE)
+
+    assert thread.name == TITLE
+    assert await turn(thread, 101) == first
+    runner.persistence.close()
 
 
 @pytest.mark.asyncio
