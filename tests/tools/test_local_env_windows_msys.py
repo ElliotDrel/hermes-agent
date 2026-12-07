@@ -29,6 +29,7 @@ cases assert genuine POSIX behaviour and are ``platforms("linux")`` — on that
 host ``_IS_WINDOWS`` is already False, so no patching is needed at all.
 """
 
+import contextlib
 import os
 import time
 from unittest.mock import patch
@@ -351,37 +352,32 @@ class TestWrapCommandWindowsNativeCwd:
 # Command tree ownership — the job object, not a PID walk
 # ---------------------------------------------------------------------------
 
-def _command_tree(mark: str, sleep_arg: str) -> list:
-    found = []
-    for p in psutil.process_iter(["name", "cmdline"]):
-        cmdline = " ".join(p.info["cmdline"] or [])
-        if (p.info["name"] == "bash.exe" and mark in cmdline) or (
-                p.info["name"] == "sleep.exe" and sleep_arg in cmdline):
-            found.append(p)
-    return found
+def _alive(*needles: str) -> list:
+    """bash.exe / sleep.exe whose command line holds any needle (MSYS forks copy their parent's)."""
+    return [p for p in psutil.process_iter(["name", "cmdline"])
+            if p.info["name"] in ("bash.exe", "sleep.exe")
+            and any(n in " ".join(p.info["cmdline"] or []) for n in needles)]
 
 
 def _reap(procs) -> None:
     for p in procs:
-        try:
+        with contextlib.suppress(psutil.Error):
             p.kill()
-        except Exception:
-            pass
 
 
 @pytest.mark.platforms("windows")
 def test_timeout_kills_a_tree_that_is_still_forking(tmp_path):
-    """Live incident: a `$(...)` recursion was still forking when its 180s timeout fired; taskkill /T
-    walked the tree, missed the children born mid-walk, and those recursed on to 3,273 bash.exe."""
-    mark = f"forking_tree_{os.getpid()}"
-    cmd = f"f(){{ if [ $1 -gt 0 ]; then ( f $(( $1 - 1 )) ); fi; sleep 7771; }}; f 400 # {mark}"
+    """A `$(...)` recursion still forking at its timeout: a taskkill /T walk misses children born
+    mid-walk, and those keep recursing (a live incident left thousands of bash.exe)."""
+    needles = (f"forking_tree_{os.getpid()}", " 7771")
+    cmd = f"f(){{ if [ $1 -gt 0 ]; then ( f $(( $1 - 1 )) ); fi; sleep 7771; }}; f 400 # {needles[0]}"
     env = LocalEnvironment(cwd=str(tmp_path), timeout=4)
     try:
         assert env.execute(cmd, timeout=4)["returncode"] == 124
         time.sleep(3)  # health: allow HX013 -- asserting an absence: a missed child needs time to fork into view
-        assert _command_tree(mark, "7771") == []
+        assert _alive(*needles) == []
     finally:
-        _reap(_command_tree(mark, "7771"))
+        _reap(_alive(*needles))
         env.cleanup()
 
 
@@ -391,9 +387,9 @@ def test_finished_command_leaves_its_background_children_running(tmp_path):
     env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
     try:
         assert env.execute("sleep 7772 >/dev/null 2>&1 &", timeout=20)["returncode"] == 0
-        assert len(_command_tree("never", "7772")) == 1
+        assert len(_alive(" 7772")) == 1
     finally:
-        _reap(_command_tree("never", "7772"))
+        _reap(_alive(" 7772"))
         env.cleanup()
 
 

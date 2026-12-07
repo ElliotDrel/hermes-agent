@@ -1250,8 +1250,8 @@ class LocalEnvironment(BaseEnvironment):
             start_new_session=True, cwd=self.cwd,
             **({"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}))
         if _IS_WINDOWS:
-            # Windows' process group: a timed-out command that was still forking (a recursive
-            # `$(...)`) outran taskkill /T and kept 3,273 bash.exe alive. _wait_for_process releases it.
+            # Windows' process group: children join at creation, so a kill reaches a tree that is still
+            # forking, which a taskkill /T walk misses. _wait_for_process releases it.
             proc, proc._hermes_job = spawn_server(args, allow_breakaway=True, **popen_kwargs)
         else:
             proc = subprocess.Popen(args, **popen_kwargs)

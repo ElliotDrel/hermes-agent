@@ -5,12 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 import ctypes
 from ctypes import wintypes
+import logging
 import subprocess
 import sys
 import threading
 
 import psutil
 
+logger = logging.getLogger(__name__)
 
 class _BasicLimits(ctypes.Structure):
     _fields_ = [
@@ -95,12 +97,21 @@ class _WindowsJob:
                 self._handle = None
 
     def release(self) -> None:
-        """Stop owning the tree without killing it: what is still running keeps running."""
+        """Stop owning the tree without killing it: what is still running keeps running.
+
+        Never raises (it runs after a command already succeeded). If the kill-on-close limit
+        cannot be cleared, the handle stays open so closing it cannot kill the tree; the tree
+        then lives until this process exits."""
         with self._lock:
-            if self._handle is not None:
+            if self._handle is None:
+                return
+            try:
                 self._set_flags(self._flags & ~0x2000)
-                self._api.CloseHandle(self._handle)
-                self._handle = None
+            except OSError:
+                logger.warning("could not release a command's job object; keeping it open", exc_info=True)
+                return
+            self._api.CloseHandle(self._handle)
+            self._handle = None
 
 
 _CREDENTIAL_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_CREDENTIALS")
