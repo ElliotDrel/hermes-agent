@@ -29,11 +29,13 @@ after warm and reopened-database replay.
 
 Food Log calls 25 and 26 first differed inside the previous user's reply anchor.
 With the stored tool and system pins, all 665,191 serialized prefix bytes match
-after the fix. Within a turn the cached amount always equals the previous request's
-length minus 3 tokens, so the provider appears to cache at request ends; one rewritten
-earlier message would then forfeit the whole history, which matches the logs. That
-is an inference: no client-side difference remains in the replayed request, and the
-provider-side saving is to be measured in `logs/agent.log` after deploy. Rollback:
+after the fix. In the Food Log calls sampled from `logs/agent.log` on 2026-12-06, the
+cached amount within a turn equalled the previous request's length minus 3 tokens.
+From that the provider appears to cache at request ends, so one rewritten earlier
+message would forfeit the whole history. Both the pattern and the conclusion are
+observations of one provider route, not a documented contract: no client-side
+difference remains in the replayed request, and the provider-side saving is to be
+measured in `logs/agent.log` after deploy. Rollback:
 revert 88b2be165d and its review follow-up.
 
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
