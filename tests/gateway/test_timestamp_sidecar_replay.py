@@ -34,6 +34,17 @@ def test_routing_note_cannot_restore_a_different_timestamp_or_body(timestamp, bo
     assert "api_content" not in replay[0]
 
 
+@pytest.mark.parametrize("other", [f"{discord_triggering_note('12345')}\n\nask something else", "[different]"])
+def test_context_repeating_the_text_cannot_restore_a_sidecar_for_other_text(other):
+    wire = _render(f"{other}\n\nask")
+    replay, _ = _build_gateway_agent_history(
+        [{"role": "user", "content": "ask", "timestamp": STAMP, "api_content": wire}],
+        inject_timestamps=True,
+    )
+    assert replay[0]["content"] == _render("ask")
+    assert "api_content" not in replay[0]
+
+
 @pytest.mark.parametrize("timestamps", [False, True])
 @pytest.mark.parametrize("embedded", [False, True])
 @pytest.mark.parametrize("real_text", ["", "please check the result"])

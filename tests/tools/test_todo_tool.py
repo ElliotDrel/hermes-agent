@@ -2,7 +2,8 @@
 
 import json
 
-from tools.todo_tool import TodoStore, todo_tool
+from tools.registry import registry
+from tools.todo_tool import MAX_TODO_ITEMS, TodoStore, todo_tool
 
 class TestWriteAndRead:
     def test_write_replaces_list(self):
@@ -118,9 +119,6 @@ class TestMergeMode:
 
 class TestTodoToolFunction:
     def test_cap_reports_exact_ids_lost_after_priority_ordering(self):
-        from tools.registry import registry
-        from tools.todo_tool import MAX_TODO_ITEMS
-
         store = TodoStore()
 
         def write(todos, merge=False):
