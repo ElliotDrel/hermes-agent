@@ -18,7 +18,8 @@ from typing import Any, Callable
 
 from tui_gateway import server
 from agent.message_sanitization import _sanitize_surrogates
-from tui_gateway.event_replay import replay_epoch
+from gateway.session_presence import ClientPresence
+from tui_gateway.event_replay import STREAMING_EVENT_TYPES, replay_epoch
 from tui_gateway.transport import serialize_frame
 from tui_gateway.ws_legacy_fallback import dispatch_legacy, legacy_fallback_allowed
 
@@ -101,7 +102,8 @@ _WS_DISPATCH_QUEUE_MAX = 256
 # transcript, so running them through the serial control lane turns an inexpensive interrupt or
 # control read behind them into a client timeout.  Keep the exception deliberately narrow: mutating
 # RPCs still retain arrival order, and no more than two expensive reads consume a connection.
-_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown"})
+# ``session.account_usage`` waits on a provider's usage API (a plugin hook up to its deadline).
+_WS_CONCURRENT_READ_METHODS = frozenset({"session.context_breakdown", "session.transcript", "session.account_usage"})
 _WS_CONCURRENT_READ_LIMIT = 2
 # Reads admitted beyond the running ones; one more parks the reader (as the serial lane did).
 _WS_WAITING_READ_LIMIT = 8
@@ -121,12 +123,11 @@ def _answers_open_request(req: Any) -> bool:
     from tui_gateway.server_requests import is_response_frame
     return isinstance(req, dict) and (req.get("method") in _WS_ANSWER_METHODS or is_response_frame(req))
 
-# Per-token streaming frames are coalesced: buffered and flushed as a batch on a short timer instead
-# of waking the loop once per token (each wakeup competes with the agent turn for the GIL). Keep this
-# set to genuinely high-frequency, display-only events — anything a client must see promptly
-# (tool/approval/status/completion) is non-streaming and flushes the buffer ahead of itself, so
-# ordering is preserved. _TOKEN_COALESCE_S: max buffer wait (~30 fps; imperceptible).
-_STREAMING_EVENT_TYPES = frozenset({"message.delta", "reasoning.delta", "thinking.delta"})
+# Per-token streaming frames (STREAMING_EVENT_TYPES) are coalesced: buffered and flushed as a batch on
+# a short timer instead of waking the loop once per token (each wakeup competes with the agent turn for
+# the GIL). Anything a client must see promptly (tool/approval/status/completion) is non-streaming and
+# flushes the buffer ahead of itself, so ordering is preserved. _TOKEN_COALESCE_S: max buffer wait
+# (~30 fps; imperceptible).
 _TOKEN_COALESCE_S = 0.033
 
 # starlette stays optional at import time; fall back to a generic sentinel.
@@ -151,6 +152,18 @@ class WSTransport:
         #: and for the ``user_id`` the agent is built with (``server._session_auth_user_id``).
         self.auth_identity = auth_identity
         self.desktop_local = False
+        #: The client label this peer announced (``client.capabilities`` ``client``, unknown kind removed);
+        #: None until it does. Self-declared, attribution only.
+        self.client_identity: dict | None = None
+        #: Which sessions this peer's user touched lately (gateway/session_presence.py); memory only.
+        self.client_presence = ClientPresence()
+        #: Bound to a session authority (``handle_ws``): ``client.hello`` is answered by the authority, and
+        #: ``gateway.capabilities`` says so (``resumed_handshake``) instead of advertising a fold that
+        #: would answer -32601.
+        self.has_session_authority = False
+        #: Etag of the skin this socket's ``gateway.ready`` frame carried, so the folded handshake
+        #: answers the SAME identity the client compared against (``gateway/session_hello.py``).
+        self.skin_etag = ""
         #: The served profile home whose skin this peer follows (None = the launch home); see change_watcher.
         self.skin_home: str | None = None
         self._closed = False
@@ -163,6 +176,9 @@ class WSTransport:
         # Socket writes need an async boundary: several batches can queue on the loop during a stall.
         self._send_lock = asyncio.Lock()
         self._abort_requested = False
+        # One socket close per transport: the send-deadline path and abort() both reach for a 1011,
+        # and under load both fire — latched on the loop thread so the peer gets a single close frame.
+        self._close_scheduled = False
 
     def _on_loop(self) -> bool:
         try:
@@ -178,7 +194,7 @@ class WSTransport:
         # Streamed token: buffer it and arm the flush timer; the worker returns immediately.
         # call_soon_threadsafe is safe from a worker or the loop.
         params = obj.get("params") if isinstance(obj, dict) else None
-        if isinstance(params, dict) and params.get("type") in _STREAMING_EVENT_TYPES:
+        if isinstance(params, dict) and params.get("type") in STREAMING_EVENT_TYPES:
             with self._token_lock:
                 self._pending_tokens.append(line)
                 if not self._token_flush_armed:
@@ -323,7 +339,12 @@ class WSTransport:
 
     async def _close_socket(self, code: int, reason: str) -> None:
         """Close the peer socket so ``handle_ws``'s ``receive_text`` unblocks and its disconnect teardown
-        runs. The server library bounds this (websockets ``close_timeout`` → abort)."""
+        runs. The server library bounds this (websockets ``close_timeout`` → abort). One-shot: the
+        send-deadline path and ``abort()`` can both schedule this; the first to run on the loop closes,
+        the rest return, so the peer never gets a second 1011."""
+        if self._close_scheduled:
+            return
+        self._close_scheduled = True
         try:
             await self._ws.close(code=code)
         except Exception as exc:
@@ -382,6 +403,11 @@ async def _dispatch_request(authority_connection: Any, req: Any, req_method: Any
     local Desktop runs as work for it (the welcome trial and onboarding key on that), and so do the
     threads it hands off to: ``to_thread`` and the legacy pool copy this context."""
     from hermes_cli.process_identity import serving_local_desktop
+    from tui_gateway.server_requests import resolve_pinned_response
+    if authority_connection is not None and resolve_pinned_response(req, transport):
+        # The answer to a request a sidecar RPC sent back to THIS socket (vault.preview.fill's page
+        # scripts); the authority's own registry never holds those ids.
+        return None
     with serving_local_desktop(getattr(transport, "desktop_local", False)):
         if authority_connection is None:
             return await asyncio.to_thread(server.dispatch, req, transport)
@@ -403,6 +429,7 @@ def _start_backend_liveness() -> None:
     for start, what in (
         (server._start_backend_heartbeat_refresher, "backend heartbeat refresher start"),
         (server._schedule_startup_orphan_sweep, "startup orphan sweep scheduling"),
+        (server._start_cache_expiry_compactor, "cache-expiry compactor start"),
     ):
         try:
             start()
@@ -635,15 +662,20 @@ async def handle_ws(ws: Any, *, auth_identity: dict | None = None, subprotocol: 
         _log.info("ws accepted peer=%s", peer)
         transport = WSTransport(ws, asyncio.get_running_loop(), peer=peer, auth_identity=auth_identity)
         authority_connection = _authority_connection(ws, transport, auth_identity, operator)
+        transport.has_session_authority = authority_connection is not None
         # resolve_skin() is sync I/O + CPU; pooled so the read loop can drain the frontend's initial RPC burst.
-        skin_payload = await asyncio.to_thread(server.resolve_skin)
+        # Published onto server by change_watcher's bind_module at import, which ty cannot see.
+        skin_payload, transport.skin_etag = await asyncio.to_thread(
+            server.resolve_skin_with_etag)  # ty: ignore[missing-attribute]
         # change_events: this backend broadcasts pet/cron/sessions.changed, so clients can demote legacy
         # polls to backstops. replay_epoch lets reconnecting clients detect a backend restart and reset
-        # their per-session seq watermarks (event_replay).
+        # their per-session seq watermarks (event_replay). resumed_handshake: this socket's authority
+        # answers client.hello, the capabilities call and every session's replay in ONE round trip.
         ready_ok = await transport.write_async({
             "jsonrpc": "2.0", "method": "event",
             "params": {"type": "gateway.ready", "payload": {
-                "skin": skin_payload, "change_events": True, "heartbeat": True, "replay_epoch": replay_epoch(),
+                "skin": skin_payload, "skin_etag": transport.skin_etag, "change_events": True, "heartbeat": True,
+                "replay_epoch": replay_epoch(), "resumed_handshake": transport.has_session_authority,
                 **({"session_authority": True} if authority_connection is not None else {}),
             }},
         })
