@@ -7,6 +7,7 @@ from typing import Any
 
 from gateway.systemd_scope import _is_supervised_gateway_process, _stop_systemd_unit
 from hermes_cli.process_identity import own_process_groups, release_process_groups, spawn_owned
+from terminal_backends.local import _IS_WINDOWS, _popen_in_job_windows, _release_command_job
 
 
 class ProcessOwnershipMixin:
@@ -43,8 +44,12 @@ class ProcessOwnershipMixin:
             proc = spawn_owned(argv, purpose="terminal-background", **popen_kwargs)
             session._owned_pgid = proc.pid
             return proc
+        # Windows: the foreground command's job, without KILL_ON_JOB_CLOSE, so the job still outlives a
+        # crashed owner; the kill (_terminate_local_process) reaches MSYS pipeline stages whose recorded
+        # parent is an exited fork stub, which taskkill /T cannot.
+        popen = _popen_in_job_windows if _IS_WINDOWS else subprocess.Popen
         # A forwarder: spawn_local passes stdin=DEVNULL in popen_kwargs.  noqa: subprocess-stdin
-        return subprocess.Popen(argv, start_new_session=True, **popen_kwargs)  # detached-spawn: ok — see _owns_job
+        return popen(argv, start_new_session=True, **popen_kwargs)  # detached-spawn: ok — see _owns_job
 
     def _own_pty_job(self, session: Any, pty_proc: Any) -> None:
         """The PTY child leads its own session and group (pty.fork). Its hangup reaches only jobs that
@@ -76,12 +81,15 @@ class ProcessOwnershipMixin:
             proc._hermes_owned_pgid = owned_pgid
 
     def _release_job_group(self, session: Any) -> None:
-        """The job's own process exited or was killed: stop covering its group. What it left behind on
-        purpose (`server &`) is no longer this job's, exactly as before."""
+        """The job's own process exited or was killed: stop covering its group (Windows: drop its job
+        object's handle, never terminating it). What it left behind on purpose (`server &`) is no
+        longer this job's, exactly as before."""
         with self._owned_pgid_lock:
             owned_pgid, session._owned_pgid = session._owned_pgid, None
         if owned_pgid is not None:
             release_process_groups([owned_pgid])
+        if session.process is not None:
+            _release_command_job(session.process)
 
     def _reap_untracked(self, session: Any, proc: subprocess.Popen) -> None:
         """Post-Popen setup failed: kill the orphaned subprocess (and any setsid

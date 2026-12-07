@@ -31,8 +31,8 @@ class ProcessTerminationMixin:
             return False
 
     def _terminate_local_process(self, proc: subprocess.Popen, expected_start: Optional[int]) -> None:
-        """Tree-kill a session's local Popen. Windows: a foreground command that
-        yielded to background still carries its per-command job object; terminating it first
+        """Tree-kill a session's local Popen. Windows: a background spawn, or a foreground command
+        that yielded to background, carries its per-command job object; terminating it first
         reaches the MSYS-forked pipeline members that ``taskkill /T`` cannot (their recorded
         parent is an exited fork stub). Then the usual identity-checked tree kill."""
         _terminate_command_job(proc)

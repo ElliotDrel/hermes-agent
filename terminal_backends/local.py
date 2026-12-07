@@ -1347,7 +1347,8 @@ def _popen_in_job_windows(args, **kwargs) -> "subprocess.Popen[str]":
         return subprocess.Popen(args, **kwargs)
     kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
     proc = subprocess.Popen(args, **kwargs)
-    if not isinstance(getattr(proc, "pid", None), int):  # not a real process (test double)
+    # A real Windows Popen holds an int process handle; a test double has none (even with an int pid).
+    if not isinstance(getattr(proc, "_handle", None), int):
         job.close()
         return proc
     try:
