@@ -3,6 +3,18 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-032: Windows terminal commands die as a whole tree
+
+Intent: a timed-out or interrupted Windows foreground terminal command never leaves
+descendants running. Approval: Elliot, 2026-12-06 (T3 session), "ship it to live and
+restart", after a recursive `$(...)` outran `taskkill /T` and left 3,273 bash.exe
+(~53 GB) until reboot. Each command spawns suspended into its own job object
+(`local_runtime.processes.spawn_server`, explicit breakaway allowed, never silent);
+kill closes the job, a normal exit releases it so `server &` keeps running, and the
+tree also dies with the gateway. Background (process registry) kills still use
+`taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
+bug. Rollback: revert 54be72d9e7.
+
 ## HERMES-FORK-031: Downscale native images and budget user images
 
 Intent: prevent native photos from filling outbound requests. Approval: Elliot,
