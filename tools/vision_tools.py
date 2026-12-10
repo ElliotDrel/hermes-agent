@@ -993,7 +993,7 @@ VISION_ANALYZE_SCHEMA = {
                     "[x1, y1, x2, y2] crop in ORIGINAL-image pixel "
                     "coordinates, applied before any downscaling — the crop "
                     "keeps full resolution, so use it to read small text or "
-                    "fine detail."
+                    "fine detail. Load an image you cannot see in full first."
                 )
             }
         },

@@ -6,26 +6,30 @@ Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 ## HERMES-FORK-033: Tool text stops asking for calls the result already answers
 
 Intent: no model call re-reads what it can already see or what a tool already
-verified. Approval: Elliot, 2026-12-09 (T3 food-log prompt audit), "fix the
-`vision_analyze` description at its root in the fork"; merging this PR is the
-change-specific override for the protected model boundary. Evidence, #food-log
+verified. Approval: Elliot, 2026-12-09 (T3 food-log prompt audit), for the
+`vision_analyze` text only: "fix the `vision_analyze` description at its root in
+the fork". The `<external_state_verification>` edit is proposed with it and has no
+approval until Elliot merges this PR, which is the change-specific override for
+the protected model boundary. Evidence, #food-log
 state.db: 348 of 545 `vision_analyze` calls in 30 days re-loaded a photo attached
 to the same turn, and 3 of 23 calls in session 20261209_181957_f30b3391 re-read
 WHOOP fields after a write that returned `mutation_status: verified`.
 
 - `vision_analyze` no longer says "call it any time the user references an image";
   it says an image already visible needs no call and `region` zooms into one.
-- `region` no longer says "load the full image first".
-- `<external_state_verification>` exempts any write its tool result confirmed,
-  where it exempted only internal file edits.
+- `region` asks for a full load only of an image the model cannot see, where it
+  asked for one before every zoom.
+- `<external_state_verification>` also exempts a write whose result reports its
+  own read-back. Every other external write is still read back.
 
 Touchpoints: tools/vision_tools.py, agent/prompt_builder.py,
-tests/fixtures/prompt_surface/. Verification: the snapshot was derived from the
-committed one by the same three string swaps (`render` pins `sys.platform` to
+website/docs/user-guide/configuration.md, tests/fixtures/prompt_surface/.
+Verification: the snapshot was derived from the committed one by the same three
+string swaps (`render` pins `sys.platform` to
 linux and cannot import on Windows; Linux CI is the authority). Residual risk: a
 text-mode main model keeps its own "use vision_analyze with image_url" note, so it
-is unaffected; a model may now skip a first full-image load it needed, and the
-zoom path still returns the pixels. Not upstream. Rollback: revert this commit.
+is unaffected; a tool that claims a read-back it did not do is trusted. Not
+upstream. Rollback: revert this commit.
 
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 

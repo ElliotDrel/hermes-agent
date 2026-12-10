@@ -476,7 +476,7 @@ OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "<external_state_verification>\n"
     "- After any state-changing write to an external system (API call, message post, record update), verify the effect "
     "by reading back the exact target before claiming success — a successful tool call is not a successful task. Do "
-    "NOT re-verify a write its tool result already confirmed.\n"
+    "NOT re-verify internal file edits a tool already confirmed, or a write whose result reports its own read-back.\n"
     "- Declared totals in responses (total, reply_count, has_more, '...N more') are hard assertions. If your "
     "enumerated count disagrees, re-fetch or parse programmatically — never finalize on 'go with what I have'.\n"
     "- When building write payloads, set fields explicitly rather than relying on provider defaults that could "
