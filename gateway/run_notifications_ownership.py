@@ -11,11 +11,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any, Optional, Sequence, cast
+from typing import Any, Literal, Optional, Sequence, cast
 
 from gateway.session import SessionEntry
 from gateway.session_lifecycle import chat_owned, is_delegate_child_row
 from persistence import STORE_FAILURES
+from persistence.conversation.sessions import SessionRecord
 
 
 def _delegate_parent(config) -> str:
@@ -197,14 +198,32 @@ class GatewayNotificationOwnershipMixin:
                     logger.debug("Completion compression lookup failed for %s", session_id, exc_info=True)
                     return "retry", session_id, None
             if "_delegate_from" not in config:
-                if _is_execution_transcript(row.source, row.created_source, config):
-                    return "terminal", session_id, row
-                return deliver(session_id, row)
+                verdict = await self._completion_route_verdict(row, current_session_id)
+                return deliver(session_id, row) if verdict == "deliver" else (verdict, session_id, row)
             parent = _delegate_parent(config)
             if not parent or hops == _MAX_DELEGATE_PROVENANCE_HOPS:
                 return "terminal", session_id, None
             session_id = parent
         return "terminal", session_id, None
+
+    async def _completion_route_verdict(
+        self, row: SessionRecord, current_session_id: str,
+    ) -> Literal["deliver", "retry", "terminal"]:
+        """An explicit adoption makes the former worker a chat boundary for foreign completions."""
+        if _is_execution_transcript(row.source, row.created_source, row.model_config):
+            return "terminal"
+        if not current_session_id:
+            return "deliver"
+        try:
+            current = await cast(Any, self).persistence.aio.sessions.get(current_session_id)
+        except STORE_FAILURES:
+            logger.debug("Completion route ownership lookup failed for %s", current_session_id, exc_info=True)
+            return "retry"
+        if current is None:
+            return "deliver"  # Recovery can already restore a route whose row is missing.
+        config = current.model_config
+        from_worker = current.created_source == "subagent" or bool(_delegate_parent(config))
+        return "terminal" if from_worker and chat_owned(config) else "deliver"
 
     async def _taken_over_chat_verdict(self, session_key: str, proof_route: str, session_id: str, row):
         """The completion walk's verdict on *row*, a chat closed at a user boundary. A chat a stale worker

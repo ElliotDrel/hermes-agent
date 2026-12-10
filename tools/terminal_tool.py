@@ -1065,7 +1065,7 @@ from tools.terminal_tool_guards import (
     _foreground_background_guidance, _safe_command_preview, _validate_workdir,
     gateway_lifecycle_block, locked_skill_block, self_repo_block, trailing_amp_background_command,
 )
-from tools.terminal_tool_background import _YIELDED_NOTE, spawn_background_process, yield_to_background_handler
+from tools.terminal_tool_background import spawn_background_process, yield_to_background_handler
 from tools.terminal_tool_result import _cwd_fallback_note, finalize_foreground_result
 
 
@@ -1405,7 +1405,8 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
         return result_json
     if not isinstance(data, dict) or data.get("error"):
         return result_json
-    template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_POLL_ONLY
+    delivery_expected = data.get("notify_on_complete") and not data.get("notification_suppressed")
+    template = _PROMOTED_NOTE if delivery_expected else _PROMOTED_NOTE_POLL_ONLY
     data["promoted_from_foreground"] = template.format(requested=requested_timeout, cap=FOREGROUND_MAX_TIMEOUT)
     return json.dumps(data, ensure_ascii=False)
 
@@ -1520,7 +1521,7 @@ def _run_foreground(
         return json.dumps({
             "output": result.get("output", ""), "exit_code": None, "error": None,
             "status": "yielded_to_background", "session_id": result["yielded_session_id"],
-            "pid": result.get("pid"), "notify_on_complete": True, "note": _YIELDED_NOTE,
+            "pid": result.get("pid"), **result["notification_receipt"], "note": result["yielded_note"],
             **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),
         }, ensure_ascii=False)
     if metered:

@@ -8,7 +8,11 @@ monkeypatch points authoritative.
 import json
 import logging
 import sys
-from typing import Any, List, Optional
+from typing import Any, List, NotRequired, Optional, TypedDict
+
+from agent.completion_notices.rendering import is_child_process_notification, should_surface_notification
+from agent.delegation_context import is_delegated_child_context
+from terminal_backends.process_registry import ProcessSession
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -220,16 +224,17 @@ def spawn_background_process(
             result_data["watch_patterns_ignored"] = conflict_note
         if notify_on_complete:
             proc_session.notify_on_complete = True
-            result_data["notify_on_complete"] = True
+            receipt = _notification_receipt(proc_session)
+            result_data.update(receipt)
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
-            from agent.delegation_context import is_delegated_child_context
-            if is_delegated_child_context():
-                result_data["notify_on_complete"] = False
-                result_data["subagent_note"] = _SUBAGENT_NOTIFY_NOTE
-            elif heartbeat_seconds:
+            if "notification_suppressed" in receipt:
+                policy = ("suppresses this process's completion notice" if receipt["notification_suppressed"]
+                          else "allows this process's completion notice")
+                result_data["subagent_note"] = f"The current child-process notification policy {policy}. " + _SUBAGENT_NOTIFY_NOTE
+            if heartbeat_seconds and not is_delegated_child_context():
                 # Heartbeats ride the same delivery path as the completion notice, so they are
                 # only armed where that notice can actually reach the agent.
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
@@ -247,7 +252,7 @@ def spawn_background_process(
 
 
 _SUBAGENT_NOTIFY_NOTE = (
-    "You are a subagent: this process's completion notice will NOT reach your parent, and the process is killed when "
+    "Without an explicit handoff, the process is killed when "
     "you finish. Before you finish, either wait for it (process_manage wait), kill it, or hand it to your parent with "
     "process_manage(action='handoff', session_id=..., data='<purpose>') so the parent receives its completion. For CI "
     "watchers prefer returning the fact (PR number, SHA) and letting the parent watch."
@@ -255,10 +260,24 @@ _SUBAGENT_NOTIFY_NOTE = (
 
 _YIELDED_NOTE = (
     "The user sent a message while this command was running, so it was moved to the "
-    "background WITHOUT being killed and is still running. You will be notified when it "
-    "exits (notify_on_complete). Read the user's message and respond to it now; use "
+    "background WITHOUT being killed and is still running.{notice} Read the user's message and respond to it now; use "
     "process_manage(action='poll'|'wait'|'log', session_id=...) to check on this command."
 )
+
+
+class _NotificationReceipt(TypedDict):
+    notify_on_complete: bool
+    notification_suppressed: NotRequired[bool]
+
+
+def _notification_receipt(session: ProcessSession) -> _NotificationReceipt:
+    receipt: _NotificationReceipt = {"notify_on_complete": session.notify_on_complete}
+    event = {
+        "type": "completion", "owner_task_id": session.owner_task_id, "task_id": session.task_id,
+    }
+    if session.notify_on_complete and is_child_process_notification(event):
+        receipt["notification_suppressed"] = not should_surface_notification(event)
+    return receipt
 
 
 def yield_to_background_handler(
@@ -280,9 +299,18 @@ def yield_to_background_handler(
             owner_task_id=task_id or effective_task_id, session_key=session_key,
             output_so_far=output_so_far + held_back)
         _stamp_routing_if_gateway(process_registry, session, session_key)
+        receipt = _notification_receipt(session)
+        notice = ""
+        if receipt.get("notification_suppressed"):
+            notice = " The current child-process notification policy suppresses its completion notice."
+        elif "notification_suppressed" in receipt:
+            notice = " The current child-process notification policy allows its completion notice in the parent conversation."
+        elif receipt["notify_on_complete"]:
+            notice = " You will be notified when it exits (notify_on_complete)."
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
+            "notification_receipt": receipt, "yielded_note": _YIELDED_NOTE.format(notice=notice),
         }
     return _handler
 
