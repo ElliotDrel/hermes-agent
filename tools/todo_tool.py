@@ -21,6 +21,7 @@ _TRUNCATION_MARKER = "… [truncated]"
 TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
 _STATUS_MARKERS = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]", "cancelled": "[~]"}
 _ACTIVE_STATUSES = {"pending", "in_progress"}
+_FINISHED_STATUSES = {"completed", "cancelled"}
 
 
 class TodoStore:
@@ -79,6 +80,22 @@ class TodoStore:
         # Rebuild preserving original order for existing items (first occurrence wins).
         rebuilt = {item["id"]: existing.get(item["id"], item) for item in self._items}
         self._items = self._normalize_order(list(rebuilt.values()))
+        self._evict_finished_over_cap()
+
+    def _evict_finished_over_cap(self) -> None:
+        """Make room for merged-in items by dropping the oldest completed/cancelled ones;
+        raise if active items alone exceed the cap (the caller's write() then restores)."""
+        overflow = len(self._items) - MAX_TODO_ITEMS
+        if overflow <= 0:
+            return
+        finished = [i for i, item in enumerate(self._items) if item["status"] in _FINISHED_STATUSES]
+        if len(finished) < overflow:
+            raise ValueError(
+                f"Todo list is full ({MAX_TODO_ITEMS} items) and has no completed or cancelled "
+                "items left to drop. Finish or cancel some items before adding more."
+            )
+        evicted = set(finished[:overflow])
+        self._items = [item for i, item in enumerate(self._items) if i not in evicted]
 
     def read(self) -> list[dict[str, str]]:
         return [item.copy() for item in self._items]

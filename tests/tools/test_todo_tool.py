@@ -99,6 +99,39 @@ class TestMergeMode:
         items = store.read()
         assert len(items) == 2
 
+    def test_merge_into_full_list_evicts_oldest_finished_item(self):
+        """Regression: a new item merged into a full list was silently truncated away."""
+        from tools.todo_tool import MAX_TODO_ITEMS
+        store = TodoStore()
+        store.write([
+            {"id": str(i), "content": f"task {i}", "status": "completed" if i % 2 == 0 else "cancelled"}
+            for i in range(MAX_TODO_ITEMS - 1)
+        ] + [{"id": "active", "content": "still open", "status": "pending"}])
+        revision = store.snapshot()["revision"]
+
+        items = store.write([{"id": "new", "content": "fresh work", "status": "pending"}], merge=True)
+
+        ids = [i["id"] for i in items]
+        assert len(items) == MAX_TODO_ITEMS
+        assert ids[-2:] == ["active", "new"]
+        assert "0" not in ids and "1" in ids  # oldest finished item went first
+        assert store.snapshot()["revision"] == revision + 1
+
+    def test_merge_into_list_full_of_active_items_is_rejected(self):
+        from tools.todo_tool import MAX_TODO_ITEMS
+        store = TodoStore()
+        store.write([
+            {"id": str(i), "content": f"task {i}", "status": "pending"}
+            for i in range(MAX_TODO_ITEMS)
+        ])
+        before = store.snapshot()
+
+        result = json.loads(todo_tool(
+            [{"id": "new", "content": "fresh work"}], merge=True, store=store))
+
+        assert "error" in result and "full" in result["error"]
+        assert store.snapshot() == before
+
     def test_merge_reorders_active_item_ahead_of_earlier_pending_step(self):
         store = TodoStore()
         store.write([
