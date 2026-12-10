@@ -283,6 +283,14 @@ describe('toChatMessages', () => {
     expect(chatMessageText(assistant)).toBe(note)
   })
 
+  it('hides the current short-form Discord triggering-message note', () => {
+    const [message] = toChatMessages([
+      { role: 'user', content: '[Triggering message id: `1550380365858865156`]\n\nlog my lunch', timestamp: 1 }
+    ])
+
+    expect(chatMessageText(message)).toBe('log my lunch')
+  })
+
   it('renders MEDIA tags as assistant attachment links', () => {
     const [message] = toChatMessages([
       {

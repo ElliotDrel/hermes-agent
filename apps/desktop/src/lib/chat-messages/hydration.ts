@@ -52,8 +52,9 @@ function persistedImageRefs(text: string) {
 // Gateway routing note for Discord turns (gateway/run_inbound.py::discord_triggering_note).
 // Current gateways persist the authored text; this heals rows written before that fix. Only
 // the note is model-facing — the `[Replying to: …]` pointer next to it is kept.
+// The usage clause is the pre-2026-12 form; current notes end after the id.
 const DISCORD_TRIGGERING_NOTE_RE =
-  /(^|\n)\[Triggering message id: `[^`\n]*`(?: \(merged \d+ messages\))? — use as `message_id` for reply\/react\/pin via the discord tools\.\]\n*/
+  /(^|\n)\[Triggering message id: `[^`\n]*`(?: \(merged \d+ messages\))?(?: — use as `message_id` for reply\/react\/pin via the discord tools\.)?\]\n*/
 
 /**
  * Backend history projection authorizes/sanitizes public commentary before it
