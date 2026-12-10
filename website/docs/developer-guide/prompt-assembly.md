@@ -85,9 +85,9 @@ suspect relevant cross-session context exists, use session_search
 to recall it before asking them to repeat themselves.
 
 # Tool-use enforcement (for GPT/Codex models only)
-You MUST use your tools to take action — do not describe what you
-would do or plan to do without actually doing it.
-...
+When you say you will take an action, make that tool call in the same
+response. Each response either makes progress with tool calls or
+delivers the final result.
 
 # Layer 3: Honcho static block (when active)
 [Honcho personality/context data]

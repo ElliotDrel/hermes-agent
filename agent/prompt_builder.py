@@ -341,16 +341,12 @@ KANBAN_GUIDANCE = (
     "own run; board tasks are for cross-agent handoffs that outlive one API loop."
 )
 
+# Only the line TASK_COMPLETION_GUIDANCE (sent to every model) lacks: the announce-then-stop failure. The former
+# keep-working and use-your-tools sentences repeated it and the execution-discipline block word for word.
 TOOL_USE_ENFORCEMENT_GUIDANCE = (
     "# Tool-use enforcement\n"
-    "You MUST use your tools to take action — do not describe what you would do or plan to do without actually doing "
-    "it. When you say you will perform an action (e.g. 'I will run the tests', 'Let me check the file', 'I will create "
-    "the project'), you MUST immediately make the corresponding tool call in the same response. Never end your turn "
-    "with a promise of future action — execute it now.\n"
-    "Keep working until the task is actually complete. Do not stop with a summary of what you plan to do next time. If "
-    "you have tools available that can accomplish the task, use them instead of telling the user what you would do.\n"
-    "Every response should either (a) contain tool calls that make progress, or (b) deliver a final result to the "
-    "user. Responses that only describe intentions without acting are not acceptable."
+    "When you say you will take an action, make that tool call in the same response. Each response either makes "
+    "progress with tool calls or delivers the final result."
 )
 
 # "muse" = Meta Muse Spark: on defaults it answers in prose with 0 tool calls and the turn closes on
@@ -430,14 +426,15 @@ PARALLEL_TOOL_CALL_GUIDANCE = (
 # DeepSeek/Kimi doing financial math in prose, skipping read-back verification after external writes,
 # "repairing" malformed identifiers, and claiming completeness despite count mismatches — exactly the
 # failure modes this block targets.
+# Dieted: <prerequisite_checks>, <missing_context>, most of <verification> and the keep-working bullets of
+# <tool_persistence> restated TASK_COMPLETION_GUIDANCE and <act_dont_ask>. The read-back rule now accepts a write
+# result that reports the saved state: #food-log history showed 72% of MCP writes (2,012 of 2,781) followed by a
+# redundant read of the record the write had just returned as verified.
 OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "# Execution discipline\n"
     "<tool_persistence>\n"
-    "- Use tools whenever they improve correctness, completeness, or grounding.\n"
-    "- Do not stop early when another tool call would materially improve the result.\n"
     "- If a tool returns empty, partial, or suspiciously narrow results, retry with a broader or different query or "
     "strategy before concluding.\n"
-    "- Keep calling tools until: (1) the task is complete, AND (2) you have verified the result.\n"
     "</tool_persistence>\n\n"
     "<mandatory_tool_use>\n"
     "NEVER answer these from memory or mental computation — ALWAYS use a tool:\n"
@@ -459,24 +456,13 @@ OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "- 'What time is it?' → run `date` (don't guess)\n"
     "Only ask for clarification when the ambiguity genuinely changes what tool you would call.\n"
     "</act_dont_ask>\n\n"
-    "<prerequisite_checks>\n"
-    "- Before taking an action, check whether prerequisite discovery, lookup, or context-gathering steps are needed.\n"
-    "- Do not skip prerequisite steps just because the final action seems obvious.\n"
-    "- If a task depends on output from a prior step, resolve that dependency first.\n"
-    "</prerequisite_checks>\n\n"
     "<verification>\n"
-    "Before finalizing your response:\n"
-    "- Correctness: does the output satisfy every stated requirement?\n"
-    "- Grounding: are factual claims backed by tool outputs or provided context?\n"
-    "- Formatting: does the output match the requested format or schema?\n"
-    "- Safety: if the next step has side effects (file writes, commands, API calls), confirm scope before executing.\n"
-    "- Completion: 'done' means every named acceptance criterion is verified — never a plausible subset. Completing "
-    "your plan is not itself the answer; the requested output must appear in your response.\n"
+    "- 'Done' means every named acceptance criterion is verified, and the requested output appears in your "
+    "response.\n"
     "</verification>\n\n"
     "<external_state_verification>\n"
-    "- After any state-changing write to an external system (API call, message post, record update), verify the effect "
-    "by reading back the exact target before claiming success — a successful tool call is not a successful task. Do "
-    "NOT re-verify internal file edits a tool already confirmed.\n"
+    "- A write to an external system (API call, message post, record update) is done when a result shows the saved "
+    "state: the write's own result when it reports that state, else a read-back of the exact target.\n"
     "- Declared totals in responses (total, reply_count, has_more, '...N more') are hard assertions. If your "
     "enumerated count disagrees, re-fetch or parse programmatically — never finalize on 'go with what I have'.\n"
     "- When building write payloads, set fields explicitly rather than relying on provider defaults that could "
@@ -486,14 +472,7 @@ OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "- Preserve identifiers, commands, and values exactly as given — never 'repair' or normalize a token that fails a "
     "stated format. A successful lookup does not validate a malformed source token; validate format first, then look "
     "up.\n"
-    "</literal_preservation>\n\n"
-    "<missing_context>\n"
-    "- If required context is missing, do NOT guess or hallucinate an answer.\n"
-    "- Use the appropriate permitted lookup tool when missing information is retrievable (search_files, read_file, "
-    "or an available retrieval/search tool).\n"
-    "- Ask a clarifying question only when the information cannot be retrieved by tools.\n"
-    "- If you must proceed with incomplete information, label assumptions explicitly.\n"
-    "</missing_context>"
+    "</literal_preservation>"
 )
 
 
@@ -804,13 +783,11 @@ _WINDOWS_BASH_SHELL_HINT = (
     # no-tmp: ok — illustrates the MSYS path that FAILS for native Windows tools
     "path conversion is disabled here, so `git -C /c/Users/x` or `node /tmp/a.js` fails with 'cannot change to'/'not "
     "found' even though `cd /c/Users/x` (a bash builtin) works. Pass `C:/Users/x`-style forward-slash native paths to "
+    # The pty write-vs-submit trap lives in process_manage's schema, where the call is made.
     # no-tmp: ok — tells the model what NOT to use
     "native tools, and prefer `$LOCALAPPDATA/Temp` (or `$TMPDIR`, which Hermes points at its own scratch dir) for scratch files a native tool must read — never a bare `/tmp`. When "
-    "answering prompts in a pty background process, use process(submit) — never process(write) with a bare trailing "
-    "newline: Enter on a Windows PTY is a carriage return, and a lone `\\n"
-    "` is not delivered as a line terminator, so the child's prompt silently never returns. When a CLI offers a "
-    "non-interactive path (flags, `--with-token`, config files, an OAuth device flow polled with curl), prefer it over "
-    "driving prompts."
+    "a CLI offers a non-interactive path (flags, `--with-token`, config files, an OAuth device flow polled with "
+    "curl), prefer it over driving prompts."
 )
 
 

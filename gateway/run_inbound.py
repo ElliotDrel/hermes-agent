@@ -56,11 +56,10 @@ _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
 def discord_triggering_note(message_id: Any, merged_count: int = 1) -> str:
     """Model-facing routing note for a Discord turn (rides the API-bound user message only).
     ``merged_count`` > 1 names how many messages the turn merged; *message_id* is then the latest."""
+    # How to use the id lives on the discord tool's message_id parameter: the note rides every Discord turn,
+    # and 2 of ~5,000 turns ever passed a message_id.
     merged = f" (merged {merged_count} messages)" if merged_count > 1 else ""
-    return (
-        f"[Triggering message id: `{message_id}`{merged} — use as `message_id` for reply/react/pin "
-        f"via the discord tools.]"
-    )
+    return f"[Triggering message id: `{message_id}`{merged}]"
 
 
 def event_triggering_note(event: Any) -> str:
