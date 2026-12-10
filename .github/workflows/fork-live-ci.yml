@@ -1,0 +1,67 @@
+name: Fork live CI
+
+on:
+  pull_request:
+    branches: [v1/live]
+  push:
+    branches: [v1/live]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fork-live-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows lint and Python tests
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up locked Python and test dependencies
+        id: setup
+        uses: ./.github/actions/setup-pm
+        with:
+          packages: git,ripgrep,pnpm
+          extras: '["all", "messaging", "anthropic", "bedrock", "mistral", "fal", "modal", "daytona", "parallel-web", "keychain"]'
+          test-environment: 'true'
+
+      - name: Run blocking lint checks
+        shell: bash
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          if git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
+            python scripts/check --base "$BASE_SHA"
+          else
+            python scripts/check
+          fi
+
+      - name: Verify SQLite WAL support
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: |
+          "$HERMES_PYTHON" - <<'PY'
+          import sqlite3
+          from sqlite_support import is_sqlite_wal_reset_vulnerable
+
+          print(f"SQLite {sqlite3.sqlite_version}")
+          if is_sqlite_wal_reset_vulnerable():
+              raise SystemExit("This SQLite build would skip Hermes's WAL tests.")
+          PY
+
+      - name: Warm PowerShell's module analysis cache
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: cmd
+        run: powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File scripts\ci\warm_powershell_module_cache.ps1
+
+      - name: Run Python test suite
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        shell: bash
+        run: bash scripts/run_tests.sh
