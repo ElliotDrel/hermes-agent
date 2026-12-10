@@ -522,6 +522,7 @@ def collect_unheld_api_images(store):
     *store*, a storage interface handle: a sweep whose store belongs to another profile would see
     every image here as unowned, so it collects nothing."""
     from hermes_constants import get_hermes_home
+    from session_rules.api_payloads import is_normalized_image_name
     from persistence.core.errors import STORE_FAILURES
     from persistence_assembly import store_location
     if store.scope.profile_dir != get_hermes_home().resolve():
@@ -532,7 +533,8 @@ def collect_unheld_api_images(store):
     try:
         return release_unheld_media(store, [
             {'path': str(path), 'sha256': path.parent.name} for path in (root.glob('*/api_*') if root.is_dir() else ())
-            if _API_IMAGE_NAME.fullmatch(path.name) and path.name[4:36] == path.parent.name[:32]])
+            if is_normalized_image_name(path.name, path.parent.name)
+            or (_API_IMAGE_NAME.fullmatch(path.name) and path.name[4:36] == path.parent.name[:32])])
     except (sqlite3.DatabaseError, *STORE_FAILURES):
         # Callers run after a committed delete or during startup recovery: neither may fail on it.
         # ``DatabaseError`` also covers a corrupt store, not only ``OperationalError`` (locked, limits).

@@ -8,9 +8,10 @@ import copy
 import json
 import logging
 import re
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.image_eviction_policy import images_all_within_many_image_limit, outbound_image_retire_count
+from agent.image_eviction_policy import USER_IMAGE_PLACEHOLDER, images_all_within_many_image_limit, outbound_image_retire_count
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 
 logger = logging.getLogger(__name__)
@@ -628,11 +629,29 @@ def _manage_thinking_signatures(result: list[dict[str, Any]], base_url: str | No
         m.pop("_thinking_signature_invalidated", None)  # internal flag, never on the wire
 
 
-def _image_source_data(block: Any) -> Optional[str]:
-    """Base64 payload of a wire ``image`` block, or None for a URL/native source (unmeasurable)."""
-    source = block.get("source") if isinstance(block, dict) else None
-    data = source.get("data") if isinstance(source, dict) else None
-    return data if isinstance(data, str) else None
+@dataclass(frozen=True)
+class _WireImage:
+    data: Optional[str]
+    size: int
+
+
+def _wire_image(block: dict[str, Any]) -> _WireImage:
+    source = block.get("source")
+    if not isinstance(source, dict):
+        return _WireImage(None, 0)
+    data, mime, url = source.get("data"), source.get("media_type"), source.get("url")
+    if isinstance(data, str):
+        # Include the first pass's data-URL framing without copying the base64 payload.
+        header = len("data:;base64,") + len(mime) if isinstance(mime, str) else 0
+        return _WireImage(data, len(data) + header)
+    return _WireImage(None, len(url) if isinstance(url, str) else 0)
+
+
+@dataclass(frozen=True)
+class _ImageCarrier:
+    parts: list[dict[str, Any]]
+    indices: list[int]
+    placeholder: str
 
 
 def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
@@ -647,43 +666,48 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
     no request-size guard at all (post-#113953 review). Policy and rationale:
     :mod:`agent.image_eviction_policy`.
     """
-    reserved = [
-        (block, _image_source_data(block))
-        for msg in result
-        for block in (msg.get("content") if isinstance(msg.get("content"), list) else [])
-        if _block_type(block) == "image"
-    ]
-    # Parallel tool calls land as sibling tool_result blocks inside ONE user message
-    # (oldest first), so the inner walk must also run newest -> oldest or a batch that
-    # ends mid-message retires the newest frames instead of the oldest (#103217).
-    carriers = [
-        (block, [(b, _image_source_data(b)) for b in block["content"] if _block_type(b) == "image"])
-        for msg in reversed(result)
-        for block in reversed(msg.get("content") if isinstance(msg.get("content"), list) else [])
-        if _block_type(block) == "tool_result"
-        and isinstance(block.get("content"), list)
-        and _has_block_type(block["content"], {"image"})
-    ]
-    many_image_safe = images_all_within_many_image_limit(
-        [
-            *(data for _, data in reserved),
-            *(data for _, images in carriers for _, data in images),
-        ]
-    )
+    carriers: list[_ImageCarrier] = []
+    reserved: list[_WireImage] = []
+    for msg in reversed(result):
+        content = msg.get("content")
+        if not isinstance(content, list):
+            continue
+        # Consecutive tool results may share a wire message. Their pairing and chronology
+        # survive retirement because each tool_result stays an independent carrier.
+        user_images = []
+        for index in range(len(content) - 1, -1, -1):
+            block = content[index]
+            if _block_type(block) == "tool_result" and isinstance(block.get("content"), list):
+                inner = block["content"]
+                indices = [i for i, part in enumerate(inner) if _block_type(part) == "image"]
+                if indices:
+                    carriers.append(_ImageCarrier(inner, indices, "[screenshot removed to save context]"))
+            elif _block_type(block) == "image":
+                if msg.get("role") == "user":
+                    user_images.append(index)
+                else:
+                    reserved.append(_wire_image(block))
+        if user_images:
+            carriers.append(_ImageCarrier(content, user_images, USER_IMAGE_PLACEHOLDER))
+
+    sources = [[_wire_image(carrier.parts[i]) for i in carrier.indices] for carrier in carriers]
     retire = outbound_image_retire_count(
-        [len(images) for _, images in carriers],
+        [len(images) for images in sources],
         len(reserved),
         carrier_bytes_newest_first=[
-            sum(len(data) for _, data in images if data) for _, images in carriers
+            sum(image.size for image in images) for images in sources
         ],
-        reserved_bytes=sum(len(data) for _, data in reserved if data),
-        many_image_safe=many_image_safe,
+        reserved_bytes=sum(image.size for image in reserved),
+        many_image_safe=images_all_within_many_image_limit(
+            [*(image.data for image in reserved), *(image.data for images in sources for image in images)]
+        ),
     )
-    for block, _ in carriers[len(carriers) - retire:]:
-        placeholder = _text_block("[screenshot removed to save context]")
-        block["content"] = [
-            placeholder if _block_type(b) == "image" else b for b in block["content"]
-        ]
+    for carrier in carriers[len(carriers) - retire:]:
+        for index in carrier.indices:
+            original = carrier.parts[index]
+            placeholder = _text_block(carrier.placeholder)
+            _carry_cache_control(placeholder, original, copy=True)
+            carrier.parts[index] = placeholder
 
 
 def _ensure_leading_user_turn(result: list[dict[str, Any]]) -> None:
@@ -779,9 +803,9 @@ def convert_messages_to_anthropic(
         else:
             result.append(_convert_user_message(m.get("content", "")))
     _strip_orphaned_tool_blocks(result)
+    _evict_old_screenshots(result)
     result = _merge_consecutive_roles(result)
     _ensure_leading_user_turn(result)
     _manage_thinking_signatures(result, base_url, model)
-    _evict_old_screenshots(result)
     _scrub_blank_text_blocks(result)
     return system, result

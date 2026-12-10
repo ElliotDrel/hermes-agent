@@ -12,9 +12,8 @@ written by ``image_routing.build_native_content_parts`` / ``session_api_media.re
 On the WIRE COPY only, when this turn sends images natively, the ``vision.replay_recent_images``
 newest images (default 3, 0 = off) go back as ``image_url`` parts; older ones drop in whole
 batches of that size (``replay_frontier``), so the cached prefix is rewritten at most once per
-batch rather than on every new photo. The data URL comes from the same
-``_file_to_data_url`` the live turn used, so the rebuilt row is byte-identical to the request that
-first sent it and the prompt-cache prefix holds. Only retained bytes under this profile's
+batch rather than on every new photo. The data URL comes from retained normalized bytes when available, so the rebuilt row
+is byte-identical to the request that first sent it and the prompt-cache prefix holds. Only retained bytes under this profile's
 ``native-inputs`` whose digest still matches are replayed; remote URLs (they can expire and 400
 every later turn), missing files (the gateway's settled-media sweep collects them after
 ``MEDIA_CACHE_MAX_AGE_HOURS``) and anything outside the window keep their ``[screenshot]`` text.
@@ -76,18 +75,19 @@ def _retained_data_url(ref: str) -> Optional[str]:
     """Data URL for a retained local image this profile still holds unchanged, else ``None``."""
     if not ref:
         return None
-    from agent.image_routing import _file_to_data_url
+    from agent.image_routing import NativeImage, _guess_mime, _read_native_image, normalize_image
     from gateway.session_ingress_media import native_inputs_root
+    from session_rules.api_payloads import is_normalized_image_name
 
     path = Path(ref)
-    try:
-        if path.parent.parent != native_inputs_root() or path.is_symlink() or not path.is_file():
-            return None
-        if hashlib.sha256(path.read_bytes()).hexdigest() != path.parent.name:
-            return None
-    except OSError:
+    if path.parent.parent != native_inputs_root() or path.is_symlink() or path.parent.is_symlink():
         return None
-    return _file_to_data_url(path)
+    raw = _read_native_image(path)
+    if raw is None or hashlib.sha256(raw).hexdigest() != path.parent.name:
+        return None
+    mime = _guess_mime(path, raw)
+    image = NativeImage(raw, mime) if is_normalized_image_name(path.name, path.parent.name) else normalize_image(raw, mime)
+    return image.data_url() if image else None
 
 
 def replay_frontier(total: int, keep: int) -> int:

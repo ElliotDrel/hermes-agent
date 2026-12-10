@@ -133,9 +133,15 @@ def _text_parts(**kwargs: Any) -> list[dict[str, Any]]:
 
 def _image_parts(uri: str, display: str, data: bytes, mime: str) -> list[dict[str, Any]]:
     """Text header + image_url data URL so vision models can see the attachment."""
+    from agent.image_routing import normalize_image
+
+    image = normalize_image(data, mime)
+    label = f"[Attached image: {display}]" + (f"\nURI: {uri}" if uri else "")
+    if image is None:
+        return [{"type": "text", "text": f"{label}\n[Could not decode attached image]"}]
     return [
-        {"type": "text", "text": f"[Attached image: {display}]" + (f"\nURI: {uri}" if uri else "")},
-        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}},
+        {"type": "text", "text": label},
+        {"type": "image_url", "image_url": {"url": image.data_url()}},
     ]
 
 
@@ -235,15 +241,39 @@ def _extract_text(prompt: list[PromptBlock]) -> str:
 
 def _image_block_to_openai_part(block: ImageContentBlock) -> dict[str, Any] | None:
     """Convert an ACP image content block to OpenAI-style multimodal content."""
+    from agent.image_routing import normalize_image
+
     data, uri = _attr(block, "data"), _attr(block, "uri")
-    mime_type = _attr(block, "mime_type") or "image/png"
+    mime = _attr(block, "mime_type") or "image/png"
     if data:
-        url = data if data.startswith("data:") else f"data:{mime_type};base64,{data}"
+        if data.startswith("data:"):
+            header, _, data = data.partition(",")
+            mime = header.removeprefix("data:").split(";", 1)[0]
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            return None
     elif uri:
-        url = uri
+        path = _path_from_file_uri(uri)
+        if path is None:
+            return {"type": "image_url", "image_url": {"url": uri}}
+        from agent.file_safety import raise_if_read_blocked
+
+        try:
+            raise_if_read_blocked(str(path))
+            if not path.is_file():
+                return None
+            with path.open("rb") as source:
+                raw = source.read(_MAX_ACP_RESOURCE_BYTES + 1)
+        except (OSError, ValueError) as exc:
+            logger.warning("ACP image resource read failed: %s", exc)
+            return None
     else:
         return None
-    return {"type": "image_url", "image_url": {"url": url}}
+    if len(raw) > _MAX_ACP_RESOURCE_BYTES:
+        return None
+    image = normalize_image(raw, mime)
+    return {"type": "image_url", "image_url": {"url": image.data_url()}} if image else None
 
 
 def _append_parts(parts: list, text_parts: list[str], new_parts: list[dict[str, Any]]) -> None:

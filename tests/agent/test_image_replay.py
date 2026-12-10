@@ -1,10 +1,17 @@
 """Turns rebuilt from the session DB re-attach the newest retained user images (agent/image_replay.py)."""
 
+import base64
 import json
+import random
+from copy import deepcopy
+from io import BytesIO
 from pathlib import Path
 
 import pytest
+from PIL import Image
 
+from agent.anthropic_message_convert import convert_messages_to_anthropic
+from agent.context_compressor import evict_stale_outbound_tool_images
 from agent.image_routing import build_native_content_parts
 from session_rules.turns import _durable_content
 from agent.turn_context import build_api_messages
@@ -14,8 +21,9 @@ from tests.fixtures.storage_seed import seed_messages, seed_session
 from tests.gateway.fixtures.storage_handles import close_storage_handles, storage_handle
 
 _PNG = bytes.fromhex(
-    "89504e470d0a1a0a0000000d49484452000000010000000108020000009077"
-    "53de0000000c4944415408d763f8cfc0f00f00050201ff2ecf3ca10000000049454e44ae426082")
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c48900"
+    "00000d49444154789c6360606060000000050001a5f645400000000049454e44ae426082"
+)
 
 
 class _Agent:
@@ -63,6 +71,75 @@ def _rebuilt_request(tmp_path, live_turns):
         _Agent(), history, current_turn_user_idx=len(history) - 1,
         ext_prefetch_cache="", plugin_user_context="", moa_config=None, active_system_prompt="")
     return [m for m in request if m["role"] == "user"]
+
+
+def test_oversized_native_photos_replay_with_orientation_and_alpha(tmp_path):
+    _config()
+    photo = Image.new("RGB", (3000, 1800), "red")
+    photo.paste("blue", (1500, 0, 3000, 1800))
+    exif = photo.getexif()
+    exif[274] = 6
+    photo_path = tmp_path / "meal.jpg"
+    photo.save(photo_path, exif=exif)
+    palette = Image.new("P", (2000, 1000))
+    palette.putpalette([255, 0, 0, 0, 0, 255] + [0] * 762)
+    palette.paste(1, (0, 0, 1000, 1000))
+    transparent = tmp_path / "transparent.png"
+    palette.save(transparent, transparency=0)
+    opaque = tmp_path / "opaque.png"
+    palette.save(opaque, transparency=2)
+    rgba = tmp_path / "rgba.png"
+    Image.new("RGBA", (2000, 1000), (255, 0, 0, 255)).save(rgba)
+    bad = tmp_path / "corrupt.jpg"
+    bad.write_bytes(b"\xff\xd8broken")
+
+    originals = [photo_path, transparent, opaque, rgba, bad]
+    before = [path.read_bytes() for path in originals]
+    retained = capture_native_media(originals)
+    parts, skipped = build_native_content_parts("meal", [ref["path"] for ref in retained])
+    assert skipped == [retained[-1]["path"]]
+    urls = [part["image_url"]["url"] for part in parts[1:]]
+    sent = [Image.open(BytesIO(base64.b64decode(url.split(",", 1)[1]))) for url in urls]
+    assert [image.format for image in sent] == ["JPEG", "PNG", "JPEG", "JPEG"]
+    assert all(max(image.size) <= 1568 for image in sent)
+    rotated, overlay, *_ = sent
+    assert rotated.height > rotated.width and 274 not in rotated.getexif()
+    assert rotated.getpixel((100, 100))[0] > 200
+    assert rotated.getpixel((100, rotated.height - 100))[2] > 200
+    assert overlay.convert("RGBA").getchannel("A").getextrema() == (0, 255)
+    assert [path.read_bytes() for path in originals] == before
+    users = _rebuilt_request(tmp_path, [{"role": "user", "content": parts}])
+    assert users[0]["content"] == parts
+
+
+def test_user_images_retire_in_both_send_passes_and_resends_are_fresh(tmp_path):
+    image = Image.frombytes("RGB", (1100, 800), random.Random(587).randbytes(1100 * 800 * 3))
+    buf = BytesIO()
+    image.save(buf, format="PNG")
+    live, _ = _live_turn(tmp_path, "detailed.png", "meal", data=buf.getvalue())
+    history = [message for n in range(4) for message in (live, {"role": "assistant", "content": f"meal {n}"})]
+    wire = deepcopy(history)
+    retired: set[str] = set()
+    evict_stale_outbound_tool_images(wire, retired)
+    assert wire[0]["content"][1]["text"] == "[image removed to save context]"
+    assert wire[-2] == live
+    assert sum(len(part["image_url"]["url"]) for row in wire if row["role"] == "user"
+               for part in row["content"] if part["type"] == "image_url") <= 8_000_000
+    _, direct = convert_messages_to_anthropic(history)
+    _, after_both = convert_messages_to_anthropic(wire)
+    assert direct == after_both
+    assert sum(len(block["source"]["data"]) for row in direct for block in row["content"]
+               if block["type"] == "image") <= 8_000_000
+
+    sparse = deepcopy(wire)
+    sparse[0] = deepcopy(live)
+    for row in sparse[1:]:
+        if row["role"] == "user":
+            row["content"] = "the older upload left the replay window"
+    sparse.append(deepcopy(live))
+    evict_stale_outbound_tool_images(sparse, retired)
+    assert sparse[0]["content"][1]["text"] == "[image removed to save context]"
+    assert sparse[-1] == live
 
 
 def test_replay_window_is_resolved_once_per_turn(tmp_path):

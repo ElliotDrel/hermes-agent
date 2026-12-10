@@ -1,6 +1,6 @@
 """Send-path image eviction policy shared by both stateless outbound passes.
 
-Two passes retire old tool-result images from the per-request copy of the conversation:
+Two passes retire old user and tool-result images from the per-request copy of the conversation:
 ``agent.context_compressor.evict_stale_outbound_tool_images`` on the OpenAI-shaped list and
 ``agent.anthropic_message_convert._evict_old_screenshots`` on the Anthropic wire list. Both run
 from scratch on a fresh clone every request, so they must agree on one policy or the second
@@ -36,8 +36,10 @@ dimensions as unsafe, so a payload this module cannot measure keeps today's stri
 from __future__ import annotations
 
 import base64
+import hashlib
 import struct
-from typing import Any, Iterable, Optional, Sequence
+from dataclasses import dataclass
+from typing import Any, Iterable, Literal, Optional, Sequence
 
 OUTBOUND_IMAGE_LIMIT = 20
 # Hard per-request image count on 200K-context Claude models; the ceiling once the many-image
@@ -45,7 +47,9 @@ OUTBOUND_IMAGE_LIMIT = 20
 # budget below binds first for a 200K-context transcript, and the byte ceiling needs no context
 # knowledge to be safe.
 OUTBOUND_IMAGE_HARD_LIMIT = 100
-OUTBOUND_IMAGE_BUDGET_BYTES = 24_000_000
+# Leave 2 MB for text and tools under the Nous 10 MB request cap.
+OUTBOUND_IMAGE_BUDGET_BYTES = 8_000_000
+USER_IMAGE_PLACEHOLDER = "[image removed to save context]"
 IMAGE_EVICTION_BATCH = 8
 # Satisfiability floor — see outbound_image_retire_count.
 OUTBOUND_IMAGE_FLOOR = 3
@@ -157,11 +161,10 @@ def outbound_image_retire_count(
     batch: int = IMAGE_EVICTION_BATCH,
     floor: int = OUTBOUND_IMAGE_FLOOR,
 ) -> int:
-    """How many of the OLDEST image-bearing tool results to retire.
+    """How many of the OLDEST image carriers to retire.
 
-    ``carrier_blocks_newest_first`` is the image-block count per image-bearing tool result,
-    newest first; ``reserved_blocks`` counts images the pass must never rewrite (user
-    uploads). The byte dimension is active only when ``carrier_bytes_newest_first`` is
+    ``carrier_blocks_newest_first`` is the image-block count per image-bearing message or tool result,
+    newest first; ``reserved_blocks`` counts images the pass must never rewrite. The byte dimension is active only when ``carrier_bytes_newest_first`` is
     given. ``limit`` defaults to :func:`outbound_image_block_limit` of ``many_image_safe``,
     so both passes pick the same ceiling from the same per-request classification.
 
@@ -178,7 +181,7 @@ def outbound_image_retire_count(
     Holding for ``window - floor`` turns per advance is the most the floor allows.
 
     The floor is a SATISFIABILITY floor: it shelters the newest frames only when reserved
-    uploads alone breach the block ceiling (no retirement can fix that), and never under byte
+    images alone breach the block ceiling (no retirement can fix that), and never under byte
     pressure — the request-size limit is hard and the provider answers 413. Even then the
     count stays a step function: it retires whole quanta down toward the floor (keeping
     ``floor`` to ``floor + batch - 1`` carriers, fewer when the byte budget binds), so the
@@ -207,8 +210,43 @@ def outbound_image_retire_count(
 
 
 
+@dataclass(frozen=True)
+class OutboundImageCarrier:
+    message_index: int
+    role: Literal["user", "tool"]
+    tool_call_id: Optional[str]
+    sources: list[str]
+
+    def occurrence_id(self) -> Optional[str]:
+        if self.role == "tool":
+            return self.tool_call_id
+        # A later message with the same pixels starts a fresh occurrence.
+        digest = hashlib.sha256()
+        for source in self.sources:
+            digest.update(len(source).to_bytes(8, "big"))
+            digest.update(source.encode())
+        return f"user-image:{self.message_index}:{digest.hexdigest()}"
+
+
+def plan_outbound_image_retirement(
+    carriers: Sequence[OutboundImageCarrier], reserved: list[str], retired_ids: Optional[set[str]],
+) -> int:
+    retire = outbound_image_retire_count(
+        [len(carrier.sources) for carrier in carriers],
+        len(reserved),
+        carrier_bytes_newest_first=[sum(map(len, carrier.sources)) for carrier in carriers],
+        reserved_bytes=sum(map(len, reserved)),
+        many_image_safe=images_all_within_many_image_limit(
+            [*reserved, *(source for carrier in carriers for source in carrier.sources)]
+        ),
+    )
+    if retired_ids is not None and (retire or retired_ids):
+        return latched_retire_count(retire, [carrier.occurrence_id() for carrier in carriers], retired_ids)
+    return retire
+
+
 def outbound_retired_image_ids(agent: Any) -> set[str]:
-    """The session's latched set of tool-call ids whose images the send path has retired.
+    """The session's latched set of image carrier ids whose images the send path has retired.
 
     Keyed on ``agent.session_id`` so a new session (or a compaction rotation, which rewrites the
     prefix anyway) starts clean and a reused provider call id cannot retire a fresh screenshot.
@@ -268,7 +306,7 @@ def _retire_count_for_request(
 
     floor = min(max(floor, 0), total)
     if not _fits(0) and _bytes_fit(floor):
-        # Reserved uploads alone breach the block ceiling: no retirement can make the request
+        # Reserved images alone breach the block ceiling: no retirement can make the request
         # fit it, so shelter the floor but keep advancing in whole quanta. Retiring down to
         # exactly ``total - floor`` here moves the frontier on every new image (#133999). The
         # quantum is capped by how many carriers the byte budget lets us keep, so byte

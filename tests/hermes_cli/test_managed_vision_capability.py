@@ -131,8 +131,9 @@ def test_webp_transcodes_to_png_for_managed_provider(hermes_home, monkeypatch, t
                         lambda k: {"provider": "llamacpp",
                                    "base_url": ""}.get(k, ""))
 
-    data_url = ir._file_to_data_url(webp_path)
-    assert data_url is not None
+    parts, skipped = ir.build_native_content_parts("caption", [str(webp_path)])
+    assert not skipped
+    data_url = parts[1]["image_url"]["url"]
     assert data_url.startswith("data:image/png;base64,"), (
         "webp must transcode to png for the managed server")
 
@@ -151,8 +152,9 @@ def test_webp_passes_through_for_cloud_providers(hermes_home, monkeypatch, tmp_p
                         lambda k: {"provider": "anthropic",
                                    "base_url": ""}.get(k, ""))
 
-    data_url = ir._file_to_data_url(webp_path)
-    assert data_url is not None
+    parts, skipped = ir.build_native_content_parts("caption", [str(webp_path)])
+    assert not skipped
+    data_url = parts[1]["image_url"]["url"]
     assert data_url.startswith("data:image/webp;base64,")
 
 

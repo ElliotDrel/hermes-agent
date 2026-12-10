@@ -117,8 +117,8 @@ def _wire_image_blocks(result: list[dict]) -> int:
         ([1, 1], OUTBOUND_IMAGE_LIMIT + 5, None, 0, 0),
         # byte pressure from uploads: floor never shelters a 413
         ([1, 1, 1], 5, [3 * MB] * 3, 25 * MB, 3),
-        # bytes bind before blocks: 2 MB frames, 13 of them
-        ([1] * 13, 0, [2 * MB] * 13, 0, IMAGE_EVICTION_BATCH),
+        # bytes bind before blocks: 1 MB frames, nine of them
+        ([1] * 9, 0, [MB] * 9, 0, 5),
         # empty
         ([], 0, None, 0, 0),
     ],
@@ -175,10 +175,10 @@ def test_one_oversized_image_keeps_the_strict_trigger(odd):
     }
     outbound = [upload, *_screenshot_tool_messages(OUTBOUND_IMAGE_LIMIT, shrunk)]
     assert evict_stale_outbound_tool_images(outbound) == IMAGE_EVICTION_BATCH
-    # The upload itself is reserved and never rewritten.
-    assert upload["content"][1]["image_url"]["url"] == url
+    # The oldest carrier is the upload.
+    assert outbound[0]["content"][1]["text"] == "[image removed to save context]"
 
-    # Same request on the wire shape: 20 pre-shrunk carriers plus the odd reserved upload.
+    # Same request on the wire shape: 20 pre-shrunk carriers plus the odd upload.
     wire = _wire_tool_results(OUTBOUND_IMAGE_LIMIT, shrunk)
     source = ({"type": "url", "url": url} if odd == "remote"
               else {"type": "base64", "media_type": "image/png", "data": url.split(",", 1)[1]})
@@ -257,12 +257,12 @@ def test_unfixable_upload_breach_under_byte_pressure_fits_and_still_steps():
     span = range(1, 31)
     counts = [
         outbound_image_retire_count(
-            [1] * n, OUTBOUND_IMAGE_LIMIT + 1, carrier_bytes_newest_first=[3 * MB] * n, reserved_bytes=6 * MB
+            [1] * n, OUTBOUND_IMAGE_LIMIT + 1, carrier_bytes_newest_first=[MB] * n, reserved_bytes=MB
         )
         for n in span
     ]
     kept = [n - c for n, c in zip(span, counts)]
-    assert all(6 * MB + 3 * MB * k <= 24 * MB for k in kept)
+    assert all(MB + MB * k <= OUTBOUND_IMAGE_BUDGET_BYTES for k in kept)
     assert all(k >= min(n, OUTBOUND_IMAGE_FLOOR) for n, k in zip(span, kept))
     # bytes allow 6 carriers, floor is 3 -> a 4-carrier quantum, so at most one move per 4 images
     moves = sum(a != b for a, b in itertools.pairwise(counts))
@@ -339,5 +339,5 @@ def test_retirement_is_latched_when_an_upload_leaves_the_request(tmp_path, monke
                 if m.get("role") == "tool" and any(p.get("type") == "image_url" for p in m["content"])]
 
     before = kept(oversized)
-    assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH
+    assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH + 1
     assert kept(None) == before
