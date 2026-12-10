@@ -9,11 +9,11 @@ Intent: a timed-out or interrupted Windows foreground terminal command never lea
 descendants running. Approval: Elliot, 2026-12-06 (T3 session), "ship it to live and
 restart", after a recursive `$(...)` outran `taskkill /T` and left 3,273 bash.exe
 (~53 GB) until reboot. Each command spawns suspended into its own job object
-(`local_runtime.processes.spawn_server`) with breakaway disabled so Git Bash pipeline
-children stay in the job. Kill closes it, and a normal exit releases it so `server &`
-keeps running, including a gateway launched by `gateway ensure` from the terminal.
-Unreleased trees die with the gateway. Registry kills use `taskkill /T`. Upstream still has the
-bug. Rollback: revert 8176ea9d36, then 54be72d9e7.
+(`local_runtime.processes.spawn_server`) with breakaway disabled. Kill closes the job,
+normal exit releases it so `server &` and `gateway ensure` children keep running, and the
+tree also dies with the gateway. Background (process registry) kills still use
+`taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
+bug. Rollback: revert the containment PR first, then 8176ea9d36 and 54be72d9e7.
 
 ## HERMES-FORK-031: Downscale native images and budget user images
 

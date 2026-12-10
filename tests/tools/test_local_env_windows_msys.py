@@ -391,15 +391,20 @@ def test_timeout_kills_both_git_bash_pipeline_children(tmp_path, monkeypatch):
     kill = env._kill_process
     members: list[psutil.Process] = []
 
+    def pipeline_children() -> list[psutil.Process]:
+        sleeps = [p for p in _alive(left, right) if p.info["name"] == "sleep.exe"]
+        return sleeps if len(sleeps) == 2 else []
+
     def record_pipeline_then_kill(proc):
-        members.extend(p for p in _alive(left, right) if p.info["name"] == "sleep.exe")
-        kill(proc)
+        try:
+            members.extend(wait_until(pipeline_children, timeout=5, what="both Git Bash pipeline children"))
+        finally:
+            kill(proc)
 
     monkeypatch.setattr(env, "_kill_process", record_pipeline_then_kill)
     try:
         result = env.execute(f"sleep {left} | sleep {right}", timeout=5)
         assert result["hermes_timed_out"]
-        assert len(members) == 2, "both sleep processes must have started before the kill"
         _, survivors = psutil.wait_procs(members, timeout=3)
         assert not survivors, f"Git Bash pipeline children survived timeout: {survivors}"
     finally:
