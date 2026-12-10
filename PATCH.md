@@ -3,6 +3,30 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-033: Tool text stops asking for calls the result already answers
+
+Intent: no model call re-reads what it can already see or what a tool already
+verified. Approval: Elliot, 2026-12-09 (T3 food-log prompt audit), "fix the
+`vision_analyze` description at its root in the fork"; merging this PR is the
+change-specific override for the protected model boundary. Evidence, #food-log
+state.db: 348 of 545 `vision_analyze` calls in 30 days re-loaded a photo attached
+to the same turn, and 3 of 23 calls in session 20261209_181957_f30b3391 re-read
+WHOOP fields after a write that returned `mutation_status: verified`.
+
+- `vision_analyze` no longer says "call it any time the user references an image";
+  it says an image already visible needs no call and `region` zooms into one.
+- `region` no longer says "load the full image first".
+- `<external_state_verification>` exempts any write its tool result confirmed,
+  where it exempted only internal file edits.
+
+Touchpoints: tools/vision_tools.py, agent/prompt_builder.py,
+tests/fixtures/prompt_surface/. Verification: the snapshot was derived from the
+committed one by the same three string swaps (`render` pins `sys.platform` to
+linux and cannot import on Windows; Linux CI is the authority). Residual risk: a
+text-mode main model keeps its own "use vision_analyze with image_url" note, so it
+is unaffected; a model may now skip a first full-image load it needed, and the
+zoom path still returns the pixels. Not upstream. Rollback: revert this commit.
+
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 
 Intent: a timed-out or interrupted Windows foreground terminal command never leaves
