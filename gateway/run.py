@@ -1291,16 +1291,12 @@ def _build_gateway_agent_history(
             # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
             if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
-                rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
-                sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
-                    entry.pop("api_content", None)
-                entry["content"] = rendered
+                # A sidecar that survived _build_replay_entry is the exact bytes this row sent (any
+                # cleanup rewrite above already dropped it) and replays as-is: it holds the turn's own
+                # timestamp plus what the live turn wrapped around the body (Discord triggering note,
+                # model-switch note), so re-rendering it would fork the prompt-cache prefix at this
+                # row on every later turn. The render only covers rows without one.
+                entry["content"] = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
             if msg.get("mirror"):
                 mirror_src = msg.get("mirror_source", "another session")
                 entry["content"] = f"[Delivered from {mirror_src}] {entry['content']}"

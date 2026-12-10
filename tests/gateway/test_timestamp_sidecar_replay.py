@@ -14,6 +14,17 @@ from gateway.run import _build_gateway_agent_history, _select_cached_agent_histo
 STAMP = datetime(2026, 8, 20, 12, 0, tzinfo=ZoneInfo("UTC")).timestamp()
 POLICY = "## Recall policy\nUse the retrieval tool when earlier details are needed."
 NOTE = "[System note: Your previous turn was interrupted. Continue the old task.]"
+# What the gateway wraps around the authored text on the wire but never persists as ``content``:
+# the Discord triggering note sits between the timestamp and the body, a pending one-shot note
+# (model switch, /reload-skills) is prepended before the timestamp.
+TRIGGERING = "[Triggering message id: `1580365428616732747` — use as `message_id` for reply/react/pin via the discord tools.]\n\n"
+MODEL_SWITCH = "[Note: model was just switched from a to b via Nous Portal. Adjust your self-identification accordingly.]\n\n"
+LIVE_SHAPES = {
+    "plain": lambda body, stamp, timestamps: _render(body, stamp) if timestamps else body,
+    "discord": lambda body, stamp, timestamps: _render(TRIGGERING + body, stamp) if timestamps else TRIGGERING + body,
+    "discord_after_model_switch": lambda body, stamp, timestamps: MODEL_SWITCH + (
+        _render(TRIGGERING + body, stamp) if timestamps else TRIGGERING + body),
+}
 
 
 def _render(text, timestamp=STAMP):
@@ -93,9 +104,14 @@ def responses_agent(tmp_path, monkeypatch):
     db.close()
 
 
+@pytest.mark.parametrize("live_shape", sorted(LIVE_SHAPES))
 @pytest.mark.parametrize("timestamps", [False, True])
 @pytest.mark.parametrize("resume", ["cached", "db"])
-def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_path, timestamps, resume):
+def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_path, timestamps, resume, live_shape):
+    """The next turn's request extends the previous turn's last request byte for byte, whatever
+    the gateway wrapped around the persisted text on the wire (live #food-log sessions missed the
+    cache at every turn: each replayed user row dropped its Discord note)."""
+    shape = LIVE_SHAPES[live_shape]
     make_agent, captured, responses, db, sid = responses_agent
     agent = make_agent()
     tool_file = tmp_path / "sanitized-tool.txt"
@@ -107,7 +123,7 @@ def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_
         ],
         [{"type": "message", "id": "msg_done", "role": "assistant", "status": "completed", "phase": "final_answer", "content": [{"type": "output_text", "text": "done", "annotations": []}]}],
     ])
-    current = _render("first question") if timestamps else "first question"
+    current = shape("first question", STAMP, timestamps)
     result = agent.run_conversation(current, conversation_history=[], task_id="first", persist_user_message="first question", persist_user_timestamp=STAMP)
     assert result["completed"]
     assert len(captured) == 2
@@ -131,7 +147,7 @@ def test_full_builder_to_responses_keeps_cross_turn_prefix(responses_agent, tmp_
         replay = _select_cached_agent_history(replay, agent._session_messages)
     else:
         agent = make_agent()
-    next_user = _render("second question", STAMP + 30) if timestamps else "second question"
+    next_user = shape("second question", STAMP + 30, timestamps)
     result = agent.run_conversation(next_user, conversation_history=replay, task_id="second", persist_user_message="second question", persist_user_timestamp=STAMP + 30)
     assert result["completed"]
     assert len(captured) == 3
