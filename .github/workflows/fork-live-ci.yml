@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [v1/live]
   push:
-    branches: [v1/live]
+    branches: [v1/live, ci/fork-live-branches]
 
 permissions:
   contents: read
