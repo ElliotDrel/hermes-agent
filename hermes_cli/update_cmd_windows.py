@@ -14,7 +14,7 @@ import sys
 import time as _time
 from datetime import datetime, timezone, UTC
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from agent.deadline import poll_until
 from hermes_cli.update_cmd_common import _best_effort
@@ -22,6 +22,7 @@ from hermes_cli.update_cmd_common import _best_effort
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
 
 _BACKEND_PURPOSES = ("serve", "dashboard")
+_PauseMode = Literal["idle", "force"]
 
 
 def _try_call(fn, log_message: str, *log_args, default=None):
@@ -56,7 +57,9 @@ def _planned_stop_markers(running_pids, profile_processes, service_gateway_pids)
     return markers
 
 
-def _write_update_planned_stop_marker(profile_path: Path, pid: int) -> bool:
+def _write_update_planned_stop_marker(
+    profile_path: Path, pid: int, *, intent: Literal["stop", "update-pause"] = "stop",
+) -> bool:
     """Write a planned-stop marker into a specific profile home."""
     try:
         from gateway.status import _get_process_start_time
@@ -64,7 +67,7 @@ def _write_update_planned_stop_marker(profile_path: Path, pid: int) -> bool:
         atomic_json_write(
             _planned_stop_marker_path(profile_path),
             {"target_pid": pid, "target_start_time": _get_process_start_time(pid), "stopper_pid": os.getpid(),
-             "written_at": datetime.now(UTC).isoformat()},
+             "written_at": datetime.now(UTC).isoformat(), "intent": intent},
             indent=None, separators=(",", ":"),
         )
         return True
@@ -72,15 +75,19 @@ def _write_update_planned_stop_marker(profile_path: Path, pid: int) -> bool:
         return False
 
 
-def _wait_for_windows_update_gateway_exit(pids: list[int], *, timeout: float) -> set[int]:
+def _wait_for_windows_update_gateway_exit(
+    pids: list[int], *, timeout: float | None, born: dict[int, int | None] | None = None,
+) -> set[int]:
     """Wait for the given gateway PIDs to exit, returning survivors."""
     if not pids:
         return set()
-    from gateway.status import _pid_exists
+    from gateway.status import _pid_exists, get_process_start_time
 
     def _alive(pid: int) -> bool:
         try:
-            return bool(_pid_exists(pid))
+            expected = born.get(pid) if born is not None else None
+            actual = get_process_start_time(pid) if expected is not None else None
+            return bool(_pid_exists(pid)) and (actual is None or actual == expected)
         except Exception:
             return False
 
@@ -91,7 +98,11 @@ def _wait_for_windows_update_gateway_exit(pids: list[int], *, timeout: float) ->
         remaining = {pid for pid in remaining if _alive(pid)}
         return not remaining
 
-    poll_until(_all_gone, max(timeout, 0.0), 0.25)
+    if timeout is None:
+        while not _all_gone():
+            _time.sleep(0.25)
+    else:
+        poll_until(_all_gone, max(timeout, 0.0), 0.25)
     return {pid for pid in remaining if _alive(pid)}
 
 
@@ -882,7 +893,12 @@ def _discover_windows_gateways():
     return profile_processes, service_gateways, service_gateway_pids, running_pids
 
 
-def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids, on_request=None):
+def _ack_waits_for_idle(ack: dict, pid: int) -> bool:
+    return ack.get("pid") == pid and ack.get("pausing") is True and ack.get("force") is False
+
+
+def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids, on_request=None, *,
+                           mode: _PauseMode = "idle"):
     """Marker + socket-first pause for every profile-mapped gateway; ``(profiles, mapped_pids, socket_acks)``.
 
     Socket ACK = the gateway drains and exits by its own graceful path. No answer (older
@@ -898,7 +914,8 @@ def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids
             continue
         profiles[str(proc.profile)] = int(pid)
         mapped_pids.append(int(pid))
-        requested = _write_update_planned_stop_marker(Path(proc.path), int(pid))
+        home = Path(proc.path)
+        requested = _write_update_planned_stop_marker(home, int(pid), intent="update-pause")
         if requested and on_request is not None:
             on_request(int(pid))
         try:
@@ -908,13 +925,18 @@ def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids
             # venv handles on the way out. No answer (older gateway, no socket) → the marker watcher /
             # force-kill fallback below behaves exactly as before this verb existed.
             from gateway.control_socket import pause_gateway_for_update
-            ack = pause_gateway_for_update(Path(proc.path))
+            ack = pause_gateway_for_update(home, force=True) if mode == "force" else pause_gateway_for_update(home)
             if ack and (ack.get("pausing") or ack.get("already_stopping")):
                 socket_acks.append(ack)
                 if not requested and on_request is not None:
                     on_request(int(pid))
+                    requested = True
+                if (mode == "idle" and _ack_waits_for_idle(ack, int(pid))) or ack.get("force") is True:
+                    continue
         except Exception as exc:
             logger.debug("Socket pause unavailable for gateway %s: %s", pid, exc)
+        if _write_update_planned_stop_marker(home, int(pid)) and not requested and on_request is not None:
+            on_request(int(pid))
     return profiles, mapped_pids, socket_acks
 
 
@@ -934,7 +956,7 @@ def _gateway_drain_timeout(socket_acks: list[dict]) -> float:
     return drain_timeout
 
 
-def _pause_windows_gateways_for_update() -> dict | None:
+def _pause_windows_gateways_for_update(*, mode: _PauseMode = "idle") -> dict | None:
     """Stop running Windows gateways before mutating the checkout or venv.
 
     Scheduled/startup gateways run via pythonw.exe, invisible to the hermes.exe instance guard, yet keep files
@@ -996,7 +1018,8 @@ def _pause_windows_gateways_for_update() -> dict | None:
         pause_record.mark_stop_requested(
             intended, running_pids, markers=_planned_stop_markers(running_pids, profile_processes, service_gateway_pids))
     profiles = _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids, unmapped_pids, unmapped,
-                                      on_request=lambda pid: pause_record.mark_stop_sent(intended, pid), born=born)
+                                      on_request=lambda pid: pause_record.mark_stop_sent(intended, pid), born=born,
+                                      mode=mode)
     token = {"resume_needed": True, "profiles": profiles, "unmapped_pids": unmapped_pids, "unmapped": unmapped}
     # Every profile with ANY live gateway at discovery counts as running: service-supervised ones skip the
     # socket pause (absent from ``profiles``) but the SCM restart brings them back, not a cold-start.
@@ -1028,7 +1051,7 @@ def _cold_start_pause_token(adopted: dict | None, claims: list) -> dict | None:
 
 
 def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids, unmapped_pids, unmapped,
-                           on_request=None, born=None) -> dict:
+                           on_request=None, born=None, *, mode: _PauseMode = "idle") -> dict:
     """Socket-pause the mapped gateways, drain, then tree-kill survivors; the paused ``profiles``.
     A force-killed process needs no stop record: dead, it is owed; alive, it was never stopped.
 
@@ -1046,10 +1069,20 @@ def _stop_windows_gateways(running_pids, profile_processes, service_gateway_pids
     launcher_pids = _m()._venv_launcher_ancestors(mapped)
     born.update({int(p): get_process_start_time(int(p)) for p in launcher_pids if int(p) not in born})
     profiles, mapped_pids, socket_acks = _request_socket_pauses(
-        running_pids, profile_processes, service_gateway_pids, on_request=on_request)
+        running_pids, profile_processes, service_gateway_pids, on_request=on_request, mode=mode)
     print("→ Stopping Windows gateway process(es) before updating Hermes...")
-    drain_timeout = _gateway_drain_timeout(socket_acks)
-    survivors = _m()._wait_for_windows_update_gateway_exit(mapped_pids, timeout=drain_timeout)
+    idle_pids = [pid for pid in mapped_pids
+                 if mode == "idle" and any(_ack_waits_for_idle(ack, pid) for ack in socket_acks)]
+    if idle_pids:
+        print(f"  → Waiting for {len(idle_pids)} gateway(s) to finish active work and exit")
+        _m()._wait_for_windows_update_gateway_exit(idle_pids, timeout=None, born=born)
+    fallback_pids = [pid for pid in mapped_pids if pid not in idle_pids]
+    if mode == "force":
+        from hermes_cli.update_cmd_force_stop import FORCE_KILL_AFTER_S
+        drain_timeout = FORCE_KILL_AFTER_S
+    else:
+        drain_timeout = _gateway_drain_timeout([ack for ack in socket_acks if ack.get("pid") not in idle_pids])
+    survivors = _m()._wait_for_windows_update_gateway_exit(fallback_pids, timeout=drain_timeout)
     # Tree-kill survivors, unmapped gateways, and pre-request launchers; one already gone raises
     # ProcessLookupError, one whose birth differs (or was never read) is refused, and both are skipped.
     force_killed = []
