@@ -114,7 +114,7 @@ Two places where what you typed and what you want disagree:
     tests keep working (`PATCH.md:335-337`). The repo rule says input is parsed into "a
     frozen dataclass, `Enum`, `Literal`"; BeautifulRust says make invalid states
     unrepresentable and use no `bool` parameters. The fork does the opposite.
-18. **The Discord queue design.** 17 commits in three days (11-20 to 11-22), including
+18. **The Discord queue design.** 18 commits in three days (11-20 to 11-22), including
     one "Revert the fixed-window Discord queue stack" and one "Restore fixed Discord
     batches", then "Harden", "Release dropped", "Release unadmitted", "Release
     bypassed". The design was found by patching. The end state is now known and has
