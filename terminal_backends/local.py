@@ -26,6 +26,7 @@ from hermes_constants_scratch import subtree_touched_since, written_since
 from terminal_backends.environment import BaseEnvironment, _SHELL_ENV_NAME_RE
 from terminal_backends.environment_output import _pipe_stdin
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.local_runtime.processes import WINDOWS_FOREGROUND_JOB_ENV, WindowsForegroundProcess
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from gateway import systemd_scope
 from gateway.status import _pid_exists
@@ -1281,12 +1282,15 @@ def _kill_known_pids(proc, descendants) -> None:
 
 
 def _kill_process_windows(proc) -> None:
-    """Identity-checked terminate (start time guards against PID reuse), else kill."""
-    try:
-        from gateway.status import get_process_start_time, terminate_pid
-        terminate_pid(proc.pid, force=True, expected_start_time=get_process_start_time(proc.pid))
-    except Exception:
-        proc.kill()
+    """Close foreground containment even when the shell exited before cancellation."""
+    if isinstance(proc, WindowsForegroundProcess):
+        proc.job.close()
+    else:
+        try:
+            from gateway.status import get_process_start_time, terminate_pid
+            terminate_pid(proc.pid, force=True, expected_start_time=get_process_start_time(proc.pid))
+        except Exception:
+            proc.kill()
     with contextlib.suppress(subprocess.TimeoutExpired, OSError):
         proc.wait(timeout=2.0)
 
@@ -1582,7 +1586,10 @@ class LocalEnvironment(BaseEnvironment):
             # command must not take the gateway cgroup (and the messaging control plane)
             # down with it. See #70716.
             scoped_args, scope_unit, run_env = _foreground_scope_argv(args, run_env)
-            proc = subprocess.Popen(
+            if _IS_WINDOWS:
+                run_env[WINDOWS_FOREGROUND_JOB_ENV] = "1"
+            spawn = WindowsForegroundProcess.spawn if _IS_WINDOWS else subprocess.Popen
+            proc = spawn(
                 scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
@@ -1636,6 +1643,8 @@ class LocalEnvironment(BaseEnvironment):
                     os.unlink(command_file)
             if (reader := getattr(proc, "_hermes_secret_reader", None)) is not None:
                 reader.join(timeout=2)
+            if isinstance(proc, WindowsForegroundProcess) and proc.poll() is not None:
+                proc.job.release()
             if (owned_pgid := getattr(proc, "_hermes_owned_pgid", None)) is not None:
                 proc._hermes_owned_pgid = None
                 release_process_groups([owned_pgid])

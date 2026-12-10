@@ -8,8 +8,14 @@ from ctypes import wintypes
 import subprocess
 import sys
 import threading
+from typing import TypeVar
 
 import psutil
+
+
+WINDOWS_FOREGROUND_JOB_ENV = "_HERMES_WINDOWS_FOREGROUND_JOB"
+_KILL_ON_JOB_CLOSE = 0x2000
+_PopenT = TypeVar("_PopenT", bound=subprocess.Popen)
 
 
 class _BasicLimits(ctypes.Structure):
@@ -63,15 +69,17 @@ class _WindowsJob:
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            limits = _ExtendedLimits()
             # Neither BREAKAWAY_OK nor SILENT_BREAKAWAY_OK: descendants stay contained.
-            limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-            if not self._api.SetInformationJobObject(
-                    self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
-                raise ctypes.WinError(ctypes.get_last_error())
+            self._set_limits(_KILL_ON_JOB_CLOSE)
         except BaseException:
             self.close()
             raise
+
+    def _set_limits(self, flags: int) -> None:
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = flags
+        if not self._api.SetInformationJobObject(self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def assign(self, proc: subprocess.Popen) -> None:
         # Popen retains the original process handle, avoiding a PID-reuse race.
@@ -81,10 +89,34 @@ class _WindowsJob:
     def close(self) -> None:
         """Terminate the contained tree; repeated closes are harmless."""
         with self._lock:
+            self._close_handle()
+
+    def release(self) -> None:
+        """Disarm the job after normal exit so background services can outlive the shell."""
+        with self._lock:
             if self._handle is not None:
-                if not self._api.CloseHandle(self._handle):
-                    raise ctypes.WinError(ctypes.get_last_error())
-                self._handle = None
+                try:
+                    self._set_limits(0)
+                finally:
+                    self._close_handle()
+
+    def _close_handle(self) -> None:
+        if self._handle is not None:
+            if not self._api.CloseHandle(self._handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self._handle = None
+
+
+class WindowsForegroundProcess(subprocess.Popen):
+    """Foreground process and its containment, including across registry handoff."""
+
+    job: _WindowsJob
+
+    @classmethod
+    def spawn(cls, cmd, **kwargs) -> WindowsForegroundProcess:
+        proc, job = _spawn_windows_job(cls, cmd, **kwargs)
+        proc.job = job
+        return proc
 
 
 _CREDENTIAL_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_CREDENTIALS")
@@ -125,11 +157,15 @@ def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Pope
         from hermes_cli.process_identity import spawn_owned
 
         return spawn_owned(cmd, purpose="llama-server", **kwargs), None
+    return _spawn_windows_job(subprocess.Popen, cmd, **kwargs)
+
+
+def _spawn_windows_job(popen_type: type[_PopenT], cmd, **kwargs) -> tuple[_PopenT, _WindowsJob]:
     job = _WindowsJob()
     proc = None
     try:
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
-        proc = subprocess.Popen(cmd, **kwargs)
+        proc = popen_type(cmd, **kwargs)
         job.assign(proc)
         psutil.Process(proc.pid).resume()
         return proc, job
