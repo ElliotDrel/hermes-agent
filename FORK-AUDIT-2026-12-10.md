@@ -12,8 +12,10 @@ lens (translated to Python). Scope: `origin/live` versus its base `ae2a81ccc0`
 (v0.23.2), not upstream itself. Every claim is marked **PROVEN** (with how) or
 **GUESSED** (with confidence). Nothing was changed: this PR adds this file only.
 
-A second, independent analysis by Astra 6 (`gpt-6-astra`) is appended at the end when
-it lands.
+A second, independent analysis by Astra 6 (`gpt-6-astra`) is in
+[FORK-AUDIT-2026-12-10-astra.md](FORK-AUDIT-2026-12-10-astra.md). Where the two differ
+is in the last section here. **Most urgent finding: item 66.** The fix for the 53 GB
+runaway-process incident does not contain Git Bash children, and that is what is running.
 
 ## Your real intent
 
@@ -60,7 +62,8 @@ Two places where what you typed and what you want disagree:
 3. **The upstream offer programme.** 39 `upstream/pa-*` branches produced 5 open PRs.
    In 52 days they have 0 maintainer reviews and 0 merges, while upstream merged 4,654
    PRs in the last 30 days and has 34,517 open. One of the five, #141732, is now
-   +727,009/−245,205 across 10,205 files and cannot be reviewed by anyone.
+   +727,009/−245,205 across 10,205 files and cannot be reviewed by anyone. (One
+   behaviour did land through someone else's PR; see item 68.)
 4. **`PATCH.md` and the manual-override ceremony.** 1,071 lines and 9,570 words for 20
    intents: one ledger line per 4.5 lines of code. It mentions approval or override 36
    times and quotes test counts 50 times. It is a work journal, not a contract. The
@@ -192,8 +195,9 @@ Verdict per intent (runtime lines in brackets):
 
 ## Checks I ran
 
-47. **PROVEN.** The running install equals `origin/live`: both at `bb71139bfd`
-    (`git log -1` in `%LOCALAPPDATA%/hermes/hermes-agent`).
+47. **PROVEN.** The installed checkout equals `origin/live`: both at `bb71139bfd`
+    (`git log -1` in `%LOCALAPPDATA%/hermes/hermes-agent`). **Not checked:** which
+    commit the running gateway process actually loaded.
 48. **PROVEN.** Fork size: 185 files, +14,172/−831; runtime 104 files +4,872, tests 71
     files +7,838, docs 10 files +1,462 (`git diff --numstat ae2a81ccc0 origin/live`).
 49. **PROVEN.** `live` does not merge onto `upstream/main`: 33 conflicts
@@ -247,3 +251,69 @@ Verdict per intent (runtime lines in brackets):
   Working message before core admission is untested.
 - Why upstream ignores the 5 PRs is unknown. The throughput query that would show who
   gets merged failed with a GitHub 502.
+
+## Second opinion: where Astra 6 agrees, adds and disagrees
+
+Astra's items are cited as A-numbers from
+[its report](FORK-AUDIT-2026-12-10-astra.md).
+
+### New findings from Astra
+
+66. **The runaway-process fix (032) does not contain Git Bash children. PROVEN twice.**
+    `tools/environments/local.py:1255` creates the job with `allow_breakaway=True`.
+    Astra ran the exact `live` module (A10, A33). I then reproduced it separately with
+    the same job flags and a `sleep | sleep` pipeline under Git Bash:
+
+    | Job flags | Children in the job | Survived closing the job |
+    |---|---|---|
+    | kill-on-close + breakaway allowed (what `live` does) | 0 of 2 | 2 of 2 |
+    | kill-on-close only | 2 of 2 | 0 of 2 |
+
+    The ledger says children leave only if they "ask" to. The effect is proven; the
+    cause is **GUESSED (80%)**: Git Bash's runtime asks for every child whenever the job
+    permits it, so nothing stays in. A timed-out command
+    can still leave its whole tree running, which is the 12-06 incident (3,273
+    `bash.exe`, 53 GB) that 032 was written to end. The likely fix is one word,
+    `allow_breakaway=False`, plus a test that starts a real pipeline. **Not checked:**
+    whether anything relies on breakaway (a command that deliberately relaunches the
+    gateway), and whether `server &` still survives a normal exit without it.
+67. **A tool schema can keep a reference to data the sanitizer deleted. PROVEN by Astra
+    (A13, A34), not re-run by me.** Fixed on the maintenance branch, broken on `live`.
+    This is one of the 8 stranded fixes in item 11.
+68. **One fork behaviour did reach upstream, through someone else.**
+    [#157564](https://github.com/NousResearch/hermes-agent/pull/157564) by
+    `kshitijk4poor`, merged 2026-11-19, sets Discord slash-command install types from
+    the app's settings. **GUESSED (70%)** that it makes intent 003 unnecessary on
+    v1.0.0. Item 3's "0 merges" is true of your own PRs only.
+69. **Against the v1.0.0 tag the merge has 30 conflicts** (A32); my 33 is against
+    `upstream/main`.
+70. **No end-to-end acceptance test for the real workflow** (A8): image or text in →
+    acknowledgement → correct log write → confirmation → still works after compaction
+    and restart. I agree this is the first thing to build. It is the proof that makes
+    option C safe.
+71. **The cache fix measures bookkeeping, not billing** (A16). Nobody has shown that
+    provider cache hits went up.
+
+### Where we agree
+
+72. Both pick the same direction: prove what stock v1.0.0 already does, then carry the
+    smallest overlay. Both name the updater, the ledger, the branch sprawl, the stranded
+    fixes and the untyped Discord state.
+
+### Where we disagree
+
+73. **One Working message across the whole queue.** Astra would question the requirement
+    and try a receipt plus one progress message per turn (A5, A38). I would keep the
+    requirement, because you asked for it in detail on 11-21 and 11-22 and said you
+    "really like how this looks", and rewrite it. Your call: question 77.
+74. **How much ledger and how many worktrees.** Astra: about 150 lines and 7 worktrees.
+    Me: 0 lines and at most 3. Small difference; Astra's is the safer first step.
+75. **An option I did not list** (A22): a dedicated health-logging path outside Hermes.
+    It could make much of the fork irrelevant, at the cost of splitting the one health
+    conversation you asked for on 11-21.
+
+### Two more questions
+
+76. Fix item 66 on `live` now (one-word change plus a real-pipeline test), ahead of
+    everything else?
+77. Working message: keep one message across the whole queue, or accept one per turn?
