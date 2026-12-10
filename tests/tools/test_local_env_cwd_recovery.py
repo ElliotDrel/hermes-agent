@@ -85,7 +85,7 @@ class TestRunBashCwdRecovery:
         monkeypatch.setattr("tools.environments.local.release_process_groups", lambda pgids: None)
         # Nor a Windows job: there is no real process handle to assign.
         monkeypatch.setattr("tools.environments.local.spawn_server",
-                            lambda args, allow_breakaway, **kw: (subprocess.Popen(args, **kw), None))
+                            lambda args, **kw: (subprocess.Popen(args, **kw), None))
 
     def test_recovers_when_cwd_deleted_after_init(self, tmp_path, caplog):
         """Reproduces the wedge from #17558: cwd was valid when the

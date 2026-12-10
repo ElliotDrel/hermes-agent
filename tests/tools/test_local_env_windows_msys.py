@@ -33,9 +33,12 @@ import contextlib
 import os
 import time
 from unittest.mock import patch
+from uuid import uuid4
 
 import psutil
 import pytest
+
+from tests.waiting import wait_until
 
 from tools.environments.base import BaseEnvironment
 from tools.environments import local as local_mod
@@ -352,7 +355,7 @@ class TestWrapCommandWindowsNativeCwd:
 # Command tree ownership — the job object, not a PID walk
 # ---------------------------------------------------------------------------
 
-def _alive(*needles: str) -> list:
+def _alive(*needles: str) -> list[psutil.Process]:
     """bash.exe / sleep.exe whose command line holds any needle (MSYS forks copy their parent's)."""
     return [p for p in psutil.process_iter(["name", "cmdline"])
             if p.info["name"] in ("bash.exe", "sleep.exe")
@@ -382,14 +385,43 @@ def test_timeout_kills_a_tree_that_is_still_forking(tmp_path):
 
 
 @pytest.mark.platforms("windows")
+def test_timeout_kills_both_git_bash_pipeline_children(tmp_path, monkeypatch):
+    left, right = f"120.{uuid4().int}", f"120.{uuid4().int}"
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=5)
+    kill = env._kill_process
+    members: list[psutil.Process] = []
+
+    def record_pipeline_then_kill(proc):
+        members.extend(p for p in _alive(left, right) if p.info["name"] == "sleep.exe")
+        kill(proc)
+
+    monkeypatch.setattr(env, "_kill_process", record_pipeline_then_kill)
+    try:
+        result = env.execute(f"sleep {left} | sleep {right}", timeout=5)
+        assert result["hermes_timed_out"]
+        assert len(members) == 2, "both sleep processes must have started before the kill"
+        _, survivors = psutil.wait_procs(members, timeout=3)
+        assert not survivors, f"Git Bash pipeline children survived timeout: {survivors}"
+    finally:
+        remaining = _alive(left, right)
+        _reap(remaining)
+        psutil.wait_procs(remaining, timeout=5)
+        env.cleanup()
+
+
+@pytest.mark.platforms("windows")
 def test_finished_command_leaves_its_background_children_running(tmp_path):
     """Like POSIX's group release: `server &` outlives the command that started it."""
+    duration = f"120.{uuid4().int}"
     env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
     try:
-        assert env.execute("sleep 7772 >/dev/null 2>&1 &", timeout=20)["returncode"] == 0
-        assert len(_alive(" 7772")) == 1
+        assert env.execute(f"sleep {duration} >/dev/null 2>&1 &", timeout=20)["returncode"] == 0
+        wait_until(lambda: any(p.info["name"] == "sleep.exe" for p in _alive(duration)),
+                   what="background sleep still running after command exit")
     finally:
-        _reap(_alive(" 7772"))
+        remaining = _alive(duration)
+        _reap(remaining)
+        psutil.wait_procs(remaining, timeout=5)
         env.cleanup()
 
 

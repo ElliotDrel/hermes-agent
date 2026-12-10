@@ -1252,7 +1252,7 @@ class LocalEnvironment(BaseEnvironment):
         if _IS_WINDOWS:
             # Windows' process group: children join at creation, so a kill reaches a tree that is still
             # forking, which a taskkill /T walk misses. _wait_for_process releases it.
-            proc, proc._hermes_job = spawn_server(args, allow_breakaway=True, **popen_kwargs)
+            proc, proc._hermes_job = spawn_server(args, **popen_kwargs)
         else:
             proc = subprocess.Popen(args, **popen_kwargs)
         if not _IS_WINDOWS:
