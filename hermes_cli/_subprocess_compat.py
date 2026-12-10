@@ -91,6 +91,7 @@ IS_WINDOWS = sys.platform == "win32"
 
 # Private launcher-to-child metadata. This is diagnostic state, not user config.
 _WINDOWS_GATEWAY_BREAKAWAY_ENV = "_HERMES_GATEWAY_BREAKAWAY"
+_WINDOWS_TERMINAL_JOB_ENV = "_HERMES_WINDOWS_TERMINAL_JOB"
 
 
 def split_command_line(line: str) -> list[str]:
