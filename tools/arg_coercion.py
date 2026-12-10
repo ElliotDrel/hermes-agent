@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import resolve_local_schema_ref
+from tools.schema_sanitizer import project_root_union, resolve_local_schema_ref, unrename_tool_args
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -26,21 +26,20 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     schema = registry.get_schema(tool_name)
     parameters = (schema or {}).get("parameters") or {}
-    properties = parameters.get("properties")
+    projected = project_root_union(parameters)
+    properties = projected.get("properties")
     if not properties:
         return args
 
     # The model saw the SANITIZED schema (provider-illegal property keys were
     # renamed); map those keys back to the registry's wire names first.
-    try:
-        from tools.schema_sanitizer import unrename_tool_args
-        args = unrename_tool_args(parameters, args)
-    except Exception:  # pragma: no cover — never break dispatch
-        pass
+    args = unrename_tool_args(projected, args, parameters)
 
     for key, value in list(args.items()):
         prop_schema = properties.get(key)
-        if not prop_schema:
+        if isinstance(prop_schema, str):
+            prop_schema = {"type": prop_schema}
+        if not isinstance(prop_schema, dict):
             continue
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type") or _union_branch_types(prop_schema, parameters)
