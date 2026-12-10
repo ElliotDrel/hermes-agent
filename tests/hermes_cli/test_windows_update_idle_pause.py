@@ -2,7 +2,7 @@ import asyncio
 import os
 import threading
 from types import SimpleNamespace
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 
 import pytest
 
@@ -21,21 +21,21 @@ def test_marker_first_socket_pause_does_not_signal_ordinary_stop(tmp_path, monke
     shutdown = MagicMock()
     on_request = MagicMock()
     stop_event = threading.Event()
+    marker_preceded_request = []
 
     def pause(home):
-        assert marker.exists()
-        on_request.assert_called_once_with(pid)
+        marker_preceded_request.append(marker.exists() and on_request.call_args_list == [call(pid)])
         # Run exactly one watcher poll while the socket request is in flight.
         monkeypatch.setattr(stop_event, "wait", lambda timeout: stop_event.set())
         _run_planned_stop_watcher(stop_event, runner, loop, shutdown)
-        assert all(call.args[0] is not shutdown for call in loop.call_soon_threadsafe.call_args_list)
         return {"pid": pid, "pausing": True, "force": False}
 
     monkeypatch.setattr(control_socket, "pause_gateway_for_update", pause)
     update_cmd_windows._request_socket_pauses(
         [pid], {pid: SimpleNamespace(profile="default", path=tmp_path)}, set(), on_request=on_request
     )
-    # Assert outside the transport callback too: the updater handles transport exceptions.
+    # Transport failures are handled inside the updater, so assert on what the socket saw after it returns.
+    assert marker_preceded_request == [True]
     assert all(call.args[0] is not shutdown for call in loop.call_soon_threadsafe.call_args_list)
 
 

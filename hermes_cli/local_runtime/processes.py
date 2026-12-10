@@ -183,5 +183,5 @@ def _spawn_windows_job(popen_type: type[_PopenT], cmd, **kwargs) -> tuple[_Popen
                     for stream in (proc.stdin, proc.stdout, proc.stderr):
                         if stream is not None:
                             stream.close()
-                    proc._handle.Close()
+                    proc._handle.Close()  # ty: ignore[missing-attribute]  # CPython Windows process handle
         raise

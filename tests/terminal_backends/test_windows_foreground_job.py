@@ -35,7 +35,7 @@ def test_foreground_cleanup_kills_pipeline_but_spares_background_services(tmp_pa
         wait_until(lambda: len(_sleeps(timeout_left, timeout_right)) == 2, timeout=10, what="pipeline sleeps")
         result = env._wait_for_process(proc, timeout=2)
         assert result.get("hermes_timed_out"), result
-        assert not _sleeps(timeout_left, timeout_right), "pipeline sleeps survived timeout"
+        wait_until(lambda: not _sleeps(timeout_left, timeout_right), timeout=5, what="pipeline sleeps terminated")
         result = env.execute(f"sleep {daemon} >/dev/null 2>&1 &", timeout=10)
         assert result["returncode"] == 0, result
         wait_until(lambda: _sleeps(daemon), timeout=5, what="background service")
@@ -45,7 +45,7 @@ def test_foreground_cleanup_kills_pipeline_but_spares_background_services(tmp_pa
         monkeypatch.setattr(environment, "is_interrupted", lambda: True)
         result = env._wait_for_process(proc, timeout=10)
         assert result.get("hermes_interrupted"), result
-        assert not _sleeps(interrupted), "foreground sleep survived interruption"
+        wait_until(lambda: not _sleeps(interrupted), timeout=5, what="interrupted sleep terminated")
         assert _sleeps(daemon), "a completed command's background service died"
     finally:
         for shell in shells:

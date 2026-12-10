@@ -15,6 +15,7 @@ import tempfile
 import threading
 import time
 import uuid
+from typing import cast
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -1589,14 +1590,14 @@ class LocalEnvironment(BaseEnvironment):
             if _IS_WINDOWS:
                 run_env[WINDOWS_FOREGROUND_JOB_ENV] = "1"
             spawn = WindowsForegroundProcess.spawn if _IS_WINDOWS else subprocess.Popen
-            proc = spawn(
+            proc = cast(subprocess.Popen[str], spawn(
                 scoped_args, text=True, env=run_env, encoding="utf-8", errors="replace",
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 stdin=subprocess.PIPE if stdin_data is not None else subprocess.DEVNULL,
                 # detached-spawn: ok — owned via own_process_groups right below
                 start_new_session=True, cwd=self._spawn_cwd(),
                 pass_fds=tuple(fd for fd in (secret_fd, source_fd, restore_fd) if fd >= 0),
-                creationflags=windows_hide_flags() if _IS_WINDOWS else 0)
+                creationflags=windows_hide_flags() if _IS_WINDOWS else 0))
         except BaseException:  # a ValueError/KeyboardInterrupt from Popen strands the file too
             if command_file is not None:
                 with contextlib.suppress(OSError):
