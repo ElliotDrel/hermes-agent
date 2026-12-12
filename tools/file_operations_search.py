@@ -1516,7 +1516,7 @@ class SearchMixin:
         if output_mode not in ("files_only", "count"):
             cmd_parts.extend(["--max-columns", "2000", "--max-columns-preview"])
         # A regex \n hard-errors in line-oriented mode; enable -U up front and say so.
-        multiline = _pattern_has_regex_newline(pattern) or "\\n" in pattern
+        multiline = _pattern_has_regex_newline(pattern)
         if multiline:
             cmd_parts.append("--multiline")
         if context > 0:
@@ -1533,7 +1533,7 @@ class SearchMixin:
         ml_note = (
             "Pattern contains \\n — multiline mode (-U) was enabled automatically "
             "so the regex can match across line boundaries."
-        ) if _pattern_has_regex_newline(pattern) else None
+        ) if multiline else None
         result = self._run_search_pipeline(cmd_parts, output_mode, limit, offset, context, warning=ml_note)
         if not multiline and context == 0:  # context rows don't match: windowing them rescans the file
             self._window_long_matches(result, pattern, rg_executable)
