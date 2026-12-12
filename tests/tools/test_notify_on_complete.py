@@ -352,6 +352,8 @@ def _silent_bg_harness(monkeypatch, tmp_path):
     def fake_spawn_local(**kwargs):
         return SimpleNamespace(
             id="proc_silent_test",
+            owner_task_id=kwargs.get("owner_task_id"),
+            task_id=kwargs.get("task_id"),
             pid=4242,
             notify_on_complete=False,
             watcher_platform="",

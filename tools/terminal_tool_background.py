@@ -8,10 +8,12 @@ monkeypatch points authoritative.
 import json
 import logging
 import sys
-from typing import Any, List, NotRequired, Optional, TypedDict
+from typing import TYPE_CHECKING, Any, List, NotRequired, Optional, TypedDict
 
 from agent.completion_notices.rendering import is_child_process_notification, should_surface_notification
-from terminal_backends.process_registry import ProcessSession
+
+if TYPE_CHECKING:
+    from terminal_backends.process_registry import ProcessSession
 
 logger = logging.getLogger("tools.terminal_tool")
 
@@ -271,12 +273,14 @@ class _NotificationReceipt(TypedDict):
     notification_suppressed: NotRequired[bool]
 
 
-def _notification_receipt(session: ProcessSession) -> _NotificationReceipt:
+def _notification_receipt(session: "ProcessSession") -> _NotificationReceipt:
     receipt: _NotificationReceipt = {"notify_on_complete": session.notify_on_complete}
+    if not session.notify_on_complete:
+        return receipt
     event = {
         "type": "completion", "owner_task_id": session.owner_task_id, "task_id": session.task_id,
     }
-    if session.notify_on_complete and is_child_process_notification(event):
+    if is_child_process_notification(event):
         receipt["notification_suppressed"] = not should_surface_notification(event)
     return receipt
 

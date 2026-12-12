@@ -216,7 +216,7 @@ class GatewayNotificationOwnershipMixin:
             return "deliver"
         try:
             current = await cast(Any, self).persistence.aio.sessions.get(current_session_id)
-        except STORE_FAILURES:
+        except Exception:
             logger.debug("Completion route ownership lookup failed for %s", current_session_id, exc_info=True)
             return "retry"
         if current is None:
