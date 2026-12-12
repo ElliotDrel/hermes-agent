@@ -12,6 +12,7 @@ import pytest
 
 from gateway import status
 from gateway.status_scoped_locks import release_all_scoped_locks, release_scoped_lock
+from hermes_state_pidns import pid_namespace_id
 from datetime import UTC
 
 
@@ -352,17 +353,21 @@ class TestGatewayRuntimeStatus:
         assert status.read_runtime_status()["platforms"] == {}
 
 
-    def test_write_runtime_status_overwrites_stale_pid_on_restart(self, tmp_path, monkeypatch):
-        """Regression: setdefault() preserved stale PID from previous process (#1631)."""
+    def test_write_runtime_status_overwrites_stale_identity_on_restart(self, tmp_path, monkeypatch):
+        """A reused status file keeps platform state but must identify only the new writer."""
         monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+        monkeypatch.setattr(sys, "argv", ["hermes", "gateway", "run"])
+        monkeypatch.setattr(status, "_read_process_cmdline", lambda pid: None)
+        old_home = tmp_path / "previous"
+        platforms = {"telegram": {"state": "connected"}}
 
-        # Simulate a previous gateway run that left a state file with a stale PID
         state_path = tmp_path / "gateway_state.json"
         state_path.write_text(json.dumps({
             "pid": 99999,
             "start_time": 1000.0,
-            "kind": "hermes-gateway",
-            "platforms": {},
+            "hermes_home": str(old_home),
+            "pidns": "12345",
+            "platforms": platforms,
             "updated_at": "2025-01-01T00:00:00Z",
         }))
 
@@ -371,6 +376,11 @@ class TestGatewayRuntimeStatus:
         payload = status.read_runtime_status()
         assert payload["pid"] == os.getpid(), "PID should be overwritten, not preserved via setdefault"
         assert payload["start_time"] != 1000.0, "start_time should be overwritten on restart"
+        assert payload["hermes_home"] == str(tmp_path.resolve())
+        assert payload["pidns"] == pid_namespace_id()
+        assert payload["platforms"] == platforms
+        assert status.get_runtime_status_running_pid(payload, expected_home=tmp_path) == os.getpid()
+        assert status.get_runtime_status_running_pid(payload, expected_home=old_home) is None
 
 
     def test_runtime_status_running_pid_rejects_pid_reused_by_other_profile(self, monkeypatch):
