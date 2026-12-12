@@ -1,7 +1,30 @@
 # Maintained Hermes changes
 
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
-`main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
+Keep `main` at official stable. Preserve the maintained behaviors below on `live`
+when rebasing, except for the one-off prompt edits in [PR #5](https://github.com/ElliotDrel/hermes-agent/pull/5).
+
+## One-off prompt edits in PR #5
+
+**Always defer to upstream on prompt design and agent-loop behavior.** Elliot
+approved these edits on 2026-12-12 for repeated calls observed in Food Log.
+They affect shared prompts. Upstream maintains the loop and has broader testing
+and a better understanding of how the instructions interact across models.
+
+On the next upstream sync, take upstream's current wording and behavior for
+all four edits below, even if Git carries them forward without a conflict.
+Drop the local edits even if upstream still makes more tool calls. Do not
+reapply them, blend the two versions, or require upstream to match our results.
+
+- `agent/prompt_builder.py` — skill loading when instructions are missing or
+  changed, verification of external writes from saved values for the exact
+  target, and the Windows PTY hint naming `process_manage`.
+- `tools/vision_tools.py` — when to inspect images and when to crop directly.
+
+Remove only those edits. Align the matching documentation with upstream and
+regenerate the prompt snapshots from the resulting code. Retire this section
+once the edits are gone. Any future local prompt override needs a fresh decision
+from Elliot.
 
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 

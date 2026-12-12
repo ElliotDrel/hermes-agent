@@ -1,5 +1,5 @@
 {
-  "description": "Load an image into the conversation so you can see it. Call it any time the user references an image — then answer from what you see.",
+  "description": "Inspect an image only when you need details unavailable from the conversation or image description.",
   "name": "vision_analyze",
   "parameters": {
     "properties": {
@@ -12,7 +12,7 @@
         "type": "string"
       },
       "region": {
-        "description": "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel coordinates, applied before any downscaling — the crop keeps full resolution. Load the full image first, then re-call with a region to zoom into small text or fine detail.",
+        "description": "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel coordinates, applied before any downscaling — the crop keeps full resolution. Use a known region directly to zoom in on small text or fine detail.",
         "items": {
           "type": "integer"
         },
