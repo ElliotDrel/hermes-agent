@@ -130,8 +130,9 @@ Two places where what you typed and what you want disagree:
 20. **You are one user.** "It's just me in the server." Cross-user refusal, capability
     budgets, multi-profile scoping and "a human rename made during title generation"
     guards defend against people who do not exist.
-21. **Working files are part of the mess.** 27 worktrees, 91 local and 58 remote
-    branches, 33,347 files (800 MB) in `.scratchpad/`, 264 MB in `upstream-planning/`.
+21. **Working files are part of the mess.** 27 worktrees (9.7 GB), 91 local and 58
+    remote branches, 33,347 files (800 MB) in `.scratchpad/`, 264 MB in
+    `upstream-planning/`, 3.6 GB in `Documents/Codex/2026-10-17`: about 14.4 GB.
     Agents copy whatever they find.
 22. **Config options with one user and one value.** `progress_compositor:
     single_message`, `rename_manual_threads: true`, `auto_thread_archive_duration:
@@ -149,7 +150,8 @@ Two places where what you typed and what you want disagree:
 26. **D. Edge-only fork.** Everything Discord lives inside `plugins/platforms/discord/`
     and uses the published hooks (v1.0.0 has `pre_gateway_dispatch`,
     `post_gateway_admission`, `transform_llm_output`). Generic bug fixes go upstream as
-    small issues with a repro. Nothing of yours in `gateway/`.
+    small issues with a repro. Nothing of yours in `gateway/`. (Item 79: not achievable;
+    about 15 `gateway/` files still need edits.)
 27. **E. Own the front end.** A small personal Discord bot drives stock Hermes through
     its API. Zero fork forever, but you rebuild threads, attachments and slash commands
     that Hermes already has.
@@ -166,7 +168,7 @@ a hook turns out to be missing.
 | # | Thing | Before | Target |
 |---|---|---|---|
 | 28 | Runtime lines carried | 4,872 | ≤ 1,500 |
-| 29 | Runtime files touched | 104 (37 in `gateway/`) | ≤ 15 (0 in `gateway/`) |
+| 29 | Runtime files touched | 104 (37 in `gateway/`) | ≤ 15 (0 in `gateway/`); see item 79, about 15 in `gateway/` |
 | 30 | Intents | 20 | about 9 |
 | 31 | Private updater | 1,109 lines | 0 (stock `hermes update`) |
 | 32 | `PATCH.md` + archive | 1,223 lines | 0 (`git log upstream/main..live` is the ledger) |
@@ -317,3 +319,22 @@ Astra's items are cited as A-numbers from
 76. Fix item 66 on `live` now (one-word change plus a real-pipeline test), ahead of
     everything else?
 77. Working message: keep one message across the whole queue, or accept one per turn?
+
+## Corrections after the build started (2026-12-11)
+
+78. **The fork's Working message is not instant for photos. PROVEN** by the end-to-end
+    test in [PR #14](https://github.com/ElliotDrel/hermes-agent/pull/14): on a photo,
+    both stock v1.0.0 (👀 at 18.3 ms) and the fork (⏳ at 10.3 ms) acknowledge only after
+    the attachment download starts (7.2 and 7.7 ms). Item 46's "the instant Working
+    message" is true for text only. The Discord overlay rebuild has to close this.
+79. **"0 files in `gateway/`" (items 26, 29) was wrong. PROVEN** by the v1.0.0 design
+    study: a plugin has no message-received hook and no access to admission order, so
+    the Working message and queue need edits to about 15 `gateway/` files, kept behind
+    one small typed interface. The rebuild is still a fork, just a much smaller one.
+80. **The busy-queue contract in the first test brief was wrong.** It expected busy
+    messages to get separate turns; Elliot asked for them to be batched into one turn
+    (intent 018). Corrected in PR #14.
+81. **Stock v1.0.0 already covers more than this audit assumed. PROVEN** by the design
+    study: command sync (003) is fixed upstream; the response footer, queue timings and
+    missed-message backfill are stock config. Four bugs remain on v1.0.0: 004, 023,
+    029, 032.
