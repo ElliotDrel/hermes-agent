@@ -157,7 +157,7 @@ def test_manual_thread_lane_requires_opt_in_and_captured_name():
 
         def __init__(self, enabled):
             self.adapter = types.SimpleNamespace(
-                config=types.SimpleNamespace(extra={"rename_manual_threads": enabled})
+                config=types.SimpleNamespace(extra={"auto_title_manual_threads": enabled})
             )
 
         def _delivery_adapter_for(self, source):
@@ -183,8 +183,8 @@ def test_manual_thread_initial_name_uses_current_discord_name_only_when_enabled(
     from plugins.platforms.discord.adapter import DiscordAdapter
 
     channel = types.SimpleNamespace(name="Cronjob Response: daily-report")
-    enabled = DiscordAdapter(PlatformConfig(enabled=True, extra={"rename_manual_threads": True}))
-    disabled = DiscordAdapter(PlatformConfig(enabled=True, extra={"rename_manual_threads": False}))
+    enabled = DiscordAdapter(PlatformConfig(enabled=True, extra={"auto_title_manual_threads": True}))
+    disabled = DiscordAdapter(PlatformConfig(enabled=True, extra={"auto_title_manual_threads": False}))
 
     assert enabled._semantic_thread_initial_name(channel) == channel.name
     assert disabled._semantic_thread_initial_name(channel) is None
@@ -197,7 +197,7 @@ async def test_native_thread_rename_passes_only_the_initial_name_guard(auto_crea
     calls: list[tuple[str, str, str | None]] = []
 
     class StrictNativeAdapter:
-        config = types.SimpleNamespace(extra={"rename_manual_threads": True})
+        config = types.SimpleNamespace(extra={"auto_title_manual_threads": True})
 
         async def rename_thread(
             self,

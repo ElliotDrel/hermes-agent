@@ -340,12 +340,18 @@ class TestLoadGatewayConfig:
             == "${WEBHOOK_SECRET_UNSET_FOR_TEST}"
         )
 
-    def test_discord_manual_thread_rename_from_top_level_yaml_reaches_platform_extra(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("settings,title,minutes", [
+        ("auto_title_manual_threads: true\n  thread_auto_archive_duration: 4320", True, 4320),
+        ("rename_manual_threads: true\n  auto_thread_archive_duration: 10080", True, 10080),
+        ("rename_manual_threads: true\n  auto_thread_archive_duration: 10080\n"
+         "  auto_title_manual_threads: false\n  thread_auto_archive_duration: 60", False, 60),
+    ])
+    def test_discord_manual_thread_settings_reach_adapter(self, tmp_path, monkeypatch, settings, title, minutes):
         """The public opt-in must reach the adapter that stamps the no-clobber guard."""
         hermes_home = tmp_path / ".hermes"
         hermes_home.mkdir()
         (hermes_home / "config.yaml").write_text(
-            "discord:\n  rename_manual_threads: true\n",
+            f"discord:\n  {settings}\n",
             encoding="utf-8",
         )
         monkeypatch.setenv("HERMES_HOME", str(hermes_home))
@@ -354,7 +360,11 @@ class TestLoadGatewayConfig:
 
         config = load_gateway_config()
 
-        assert config.platforms[Platform.DISCORD].extra["rename_manual_threads"] is True
+        from plugins.platforms.discord.adapter import DiscordAdapter
+
+        adapter = DiscordAdapter(config.platforms[Platform.DISCORD])
+        assert adapter._manual_thread_rename_enabled() is title
+        assert adapter._auto_thread_archive_duration() == minutes
 
 
 
