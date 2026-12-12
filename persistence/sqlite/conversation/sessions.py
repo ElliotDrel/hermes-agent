@@ -61,7 +61,7 @@ from ._store.telegram import list_unlinked_telegram_sessions_for_user
 from ._store.titles import (
     _resolve_title_conflict, get_next_title_in_lineage, get_session_by_title, get_session_title,
     get_session_title_source, resolve_session_by_title, sanitize_title, set_auto_title, set_session_title,
-    set_session_title_source,
+    set_session_title_source, rename_if_current,
 )
 from ._errors import refusals
 from ._store.retirement import create_conflict
@@ -390,6 +390,11 @@ class SQLiteSessionRepository:
         holder = self._store.holder()
         with refusals(holder, session_id):
             end_session(holder, session_id, reason)
+
+    def rename_if_current(self, expected: SessionRecord, title: str) -> bool:
+        holder = self._store.holder()
+        with refusals(holder, expected.session_id), _title_refusals(expected.session_id):
+            return rename_if_current(holder, expected, title)
 
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:
         holder = self._store.holder()

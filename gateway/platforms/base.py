@@ -2423,6 +2423,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), group_sessions_per_user=extra.get("group_sessions_per_user", True),
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
 
+    def conversation_store(self, source: SessionSource):
+        """Resolve session data for the routed conversation, including a satellite profile."""
+        return session_db_for_source(self._session_store, source)
+
+    def suggest_session_title(self, source: SessionSource, session_id: str):
+        from agent.title_generator import generate_from_history
+        return generate_from_history(self.conversation_store(source).messages.read_transcript(session_id))
+
     def pending_input_ids(self) -> set[str]:
         from gateway.session_ingress_burst import pending_input_ids
         return pending_input_ids(self)

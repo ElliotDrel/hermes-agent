@@ -456,7 +456,7 @@ async def test_rename_thread_edits_only_when_current_name_matches(adapter):
     thread = SimpleNamespace(
         id=999,
         name="raw user prompt",
-        edit=AsyncMock(),
+        edit=AsyncMock(return_value=SimpleNamespace(name="Semantic Session Title")),
     )
     adapter._client.get_channel = lambda _id: thread
 

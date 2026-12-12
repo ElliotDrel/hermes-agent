@@ -156,6 +156,21 @@ def _resolve_title_conflict(holder: StoreHolder, conn, session_id: str, title: s
     raise ValueError(f"Title '{title}' is already in use by session {conflict_id}")
 
 
+def rename_if_current(holder: StoreHolder, expected, title: str) -> bool:
+    def commit(conn):
+        row = conn.execute("SELECT title, title_source FROM sessions WHERE id=? AND ended_at IS NULL",
+                           (expected.session_id,)).fetchone()
+        if row is None or sanitize_title(title) != title:
+            return False
+        # A derived -> model upgrade may race the Discord request. Manual choices always win.
+        previous = expected.title_source.value if expected.title_source else None
+        if TITLE_SOURCE_USER in (previous, row["title_source"]) and tuple(row) != (expected.title, previous):
+            return False
+        return bool(_set_session_title_in_transaction(holder, conn, expected.session_id, title, source=TITLE_SOURCE_USER))
+
+    return holder._execute_write(commit)
+
+
 def set_session_title(holder: StoreHolder, session_id: str, title: Optional[str]) -> bool:
     """Set a title on the user's behalf (``user`` provenance). Empty clears it. Raises
     ValueError on conflict or validation failure."""

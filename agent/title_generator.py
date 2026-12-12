@@ -46,8 +46,7 @@ TitleCallback = Callable[[str, str], None]
 # Validation callback: () -> bool. See #19027.
 RuntimeValidator = Callable[[], bool]
 
-# Text budget handed to the model (Claude Code / OpenClaw converged on 1000).
-MAX_TITLE_INPUT_CHARS = 1000
+MAX_TITLE_INPUT_CHARS = 5000
 _PASTE_PREVIEW_LABEL = "\n\nPasted content:\n"
 _ATTACHMENT_REF_RE = re.compile(r"@(?:file|folder):\S+")
 # Footers the @-reference expander appends below the typed text (agent/context_references.py).
@@ -95,9 +94,9 @@ TITLE_MAX_TOKENS = 512
 # rendered from these constants so the guard set and the prompt cannot drift
 # apart. Port of QwenLM/qwen-code#9709.
 _PROMPT_GOOD_EXAMPLES = (
-    "Fix login button on mobile",
-    "Postgres connection pool exhaustion",
-    "Friendly greeting",
+    "Fix Login Button on Mobile",
+    "Postgres Connection Pool Exhaustion",
+    "Friendly Greeting",
 )
 _PROMPT_VAGUE_EXAMPLE = "Code changes"
 
@@ -107,7 +106,7 @@ _PROMPT_VAGUE_EXAMPLE = "Code changes"
 # repeating the counter-example says nothing about the session, and the
 # derived title the guard falls back to is strictly more informative.
 _EXAMPLE_ECHO_REJECT = frozenset(
-    t.lower() for t in _PROMPT_GOOD_EXAMPLES if t != "Friendly greeting"
+    t.lower() for t in _PROMPT_GOOD_EXAMPLES if t != "Friendly Greeting"
 ) | {_PROMPT_VAGUE_EXAMPLE.lower()}
 
 # "Friendly greeting" is what the prompt asks for when the opener has no topic yet, so
@@ -122,7 +121,7 @@ _TITLE_PROMPT_TEMPLATE = (
     "You name chat sessions. Given the user's opening message, write a title "
     "that lets them find this conversation again in a list.\n\n"
     "Rules:\n"
-    "- 3 to 7 words, sentence case (capitalize only the first word and proper nouns).\n"
+    "- 3 to 7 words in Title Case. Preserve product names and acronyms.\n"
     "- Name what the user wants DONE, not that they asked a question.\n"
     "- Keep technical terms, filenames, numbers, and error codes exact.\n"
     "- Drop filler words: the, this, my, a, an.\n"
@@ -606,6 +605,20 @@ def _is_answer_shaped(title: str) -> bool:
         cjk > _MAX_TITLE_CJK_CHARS and _SENTENCE_PUNCTUATION.search(text) is not None)
 
 
+def generate_from_history(rows) -> Optional[str]:
+    """Use only visible conversation text. Never replay API sidecars, tool results or bound prompts."""
+    lines = []
+    for row in rows:
+        if (row.role not in {"user", "assistant"} or row.tool_calls or row.compressed_summary
+                or row.display_kind or not isinstance(row.content, str)):
+            continue
+        text = row.content.strip()
+        if not text or text.startswith(("/", "[Triggering message id:", "<", "[SYSTEM", "[Skill", "# Skill")):
+            continue
+        lines.append(f"{row.role}: {text}")
+    return generate_title("", history="\n".join(lines)) if lines else None
+
+
 def generate_title(
     user_message: str,
     timeout: Optional[float] = None,
@@ -613,6 +626,7 @@ def generate_title(
     main_runtime: dict | None = None,
     runtime_validator: Optional[RuntimeValidator] = None,
     title_preview: str | None = None,
+    *, history: str | None = None,
 ) -> Optional[str]:
     """Title from the opening message alone (waiting for the assistant made this slow and bought
     nothing). ``runtime_validator`` runs right before the request; False skips silently.
@@ -630,7 +644,7 @@ def generate_title(
             return None
     except Exception:  # fail open: a broken validator must not disable titling
         logger.debug("Title runtime validator raised; proceeding", exc_info=True)
-    user_snippet = build_title_input(user_message, title_preview)
+    user_snippet = history[-10000:] if history is not None else build_title_input(user_message, title_preview)
     if not user_snippet.strip() or (
         # An attachment-only opener (manual attach, no paste preview) reaches
         # here via auto_title_session, which lacks the instant-title guard:
@@ -643,6 +657,8 @@ def generate_title(
     prompt = _TITLE_PROMPT_TEMPLATE.replace(
         "__LANGUAGE_RULE__", _LANGUAGE_RULE_PINNED.format(language=language) if language else _LANGUAGE_RULE_MATCH_USER,
     )
+    if history is not None:
+        prompt = prompt.replace("the user's opening message", "the conversation below")
     try:
         # Use the provider's default temperature instead of forcing 0.3.
         # Some models (e.g. GPT-5.6) only accept their server-side default

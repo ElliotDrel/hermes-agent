@@ -26,7 +26,7 @@ import threading
 import time
 import traceback
 from collections import defaultdict
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from typing import Callable, Dict, List, Optional, Any, Tuple
 from urllib.parse import quote, urljoin
 
@@ -1182,6 +1182,7 @@ from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesM
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
 from plugins.platforms.discord.receipt_progress import Displays, preview
+from plugins.platforms.discord.thread_rename import ThreadTitles, rename
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
@@ -1214,6 +1215,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
         self._working = Displays(self)
+        self._titles = ThreadTitles(self)
         # Last successful application_info() for self._client; cleared whenever the client is replaced.
         self._app_info: Any = None
         self._ready_event = asyncio.Event()
@@ -5272,41 +5274,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         from gateway.platforms.base import utf16_len, _prefix_within_utf16_limit
         if utf16_len(cleaned) > 80:
             cleaned = _prefix_within_utf16_limit(cleaned, 77).rstrip() + "..."
-        try:
-            thread = self._client.get_channel(thread_id_int)
-            if thread is None:
-                thread = await self._client.fetch_channel(thread_id_int)
-        except Exception:
-            logger.debug("[%s] Failed to resolve Discord thread %s for rename", self.name, thread_id, exc_info=True)
-            return False
-        current_name = getattr(thread, "name", None)
-        if only_if_current_name is not None and current_name != only_if_current_name:
-            logger.info(
-                "[%s] Discord semantic thread rename skipped for %s: current name %r != expected %r",
-                self.name, thread_id, current_name, only_if_current_name,
-            )
-            return False
-        if current_name == cleaned:
-            return True
-        edit = getattr(thread, "edit", None)
-        if edit is None:
-            return False
-        # Only the title lane's guarded rename is Hermes's own title (see adapter_thread_titles).
-        attempt = (
-            self._semantic_thread_renames.attempt(str(thread_id_int), only_if_current_name, cleaned)
-            if only_if_current_name is not None else nullcontext()
-        )
-        try:
-            with attempt:
-                await edit(name=cleaned, reason="Hermes semantic session title")
-            logger.info(
-                "[%s] Renamed Discord thread %s from %r to %r",
-                self.name, thread_id, current_name, cleaned,
-            )
-            return True
-        except Exception:
-            logger.debug("[%s] Failed to rename Discord thread %s", self.name, thread_id, exc_info=True)
-            return False
+        return await self._titles.automatic(thread_id_int, cleaned, only_if_current_name)
 
     async def create_handoff_thread(self, parent_chat_id: str, name: str) -> Optional[str]:
         """Create a handoff thread under a text channel; thread id or ``None`` (DMs/voice/threads can't host one).
@@ -6021,7 +5989,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             auto_thread_initial_name=(
                 getattr(auto_threaded_channel, "_hermes_auto_thread_initial_name", None)
                 or self._derive_auto_thread_name(message.content or "")
-            ) if auto_threaded_channel is not None else None,
+            ) if auto_threaded_channel is not None else (
+                effective_channel.name if is_thread and self.config.extra.get("auto_title_manual_threads") is True else None),
         )
         event = MessageEvent(text=normalized_content, message_type=msg_type, source=source,
                              raw_message=message, message_id=str(message.id), timestamp=message.created_at)
@@ -6977,6 +6946,10 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]
             _env_default(env_key, str(discord_cfg[key]).lower())
+    for key, alias in (("auto_title_manual_threads", "rename_manual_threads"),
+                       ("thread_auto_archive_duration", "auto_thread_archive_duration")):
+        if key in discord_cfg or alias in discord_cfg:
+            seeded_extra[key] = discord_cfg.get(key, discord_cfg.get(alias))
     backfill_cfg = discord_cfg.get("missed_message_backfill")
     if isinstance(backfill_cfg, dict):
         seeded_extra["missed_message_backfill"] = dict(backfill_cfg)
@@ -7028,6 +7001,8 @@ def register(ctx) -> None:
 
     from .dashboard_card import DASHBOARD_CARD
     from . import gateway_env  # env -> GatewayConfig bridge (gateway.config_env)
+    ctx.register_command("rename", rename, description="Rename this Discord thread or generate a title",
+                         args_hint="[name]", busy_policy="dispatch")
     ctx.register_platform(
         **SEND_ENTRY_KWARGS,  # send_message target syntax + routing
         name="discord",

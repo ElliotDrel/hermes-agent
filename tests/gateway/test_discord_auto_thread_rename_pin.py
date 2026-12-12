@@ -28,8 +28,9 @@ class _Thread:
         self.id, self.name, self.parent, self.parent_id = 800, OPENING, parent, parent.id
         self.guild, self.owner_id, self.archived = parent.guild, 42, False
 
-    async def edit(self, *, name: str, reason: str | None = None) -> None:
+    async def edit(self, *, name: str, reason: str | None = None):
         self.name = name
+        return self
 
 
 Turn = Callable[[object, int], Awaitable[str]]
@@ -94,11 +95,12 @@ async def test_a_moderator_round_trip_during_the_edit_retires_the_record(convers
     adapter, parent, thread, turn = conversation
     await turn(parent, 100)
 
-    async def edit(*, name: str, reason: str | None = None) -> None:
+    async def edit(*, name: str, reason: str | None = None):
         # Gateway events overtake the REST response: Hermes's own, then a moderator's round trip.
         for event_name in (name, OPENING, name):
             await _raw_rename(adapter, event_name)
         thread.name = name
+        return thread
 
     thread.edit = edit
     assert await adapter.rename_thread("800", TITLE, only_if_current_name=OPENING)
@@ -138,3 +140,63 @@ def test_an_unfinished_attempt_keeps_a_newer_attempts_record() -> None:
             pass
         raise RuntimeError("REST edit failed")
     assert renames.display_name("800", TITLE) == OPENING
+
+
+@pytest.mark.asyncio
+async def test_manual_rename_claim_and_confirmation(conversation, tmp_path):
+    import weakref
+    from gateway.session import SessionSource
+    from hermes_cli.plugin_command_dispatch import invoke_plugin_command
+    from persistence.conversation.sessions import NewSession, TitleSource
+    from persistence_assembly import open_persistence, profile_scope
+    from plugins.platforms.discord.thread_rename import rename
+
+    adapter, _, thread, turn = conversation
+    adapter.config.extra["auto_title_manual_threads"] = True
+    await turn(thread, 103)
+    assert adapter.handle_message.await_args.args[0].source.auto_thread_initial_name == OPENING
+    store = open_persistence(profile_scope(home=tmp_path))
+    session = "food"
+    source = SessionSource(platform=Platform.DISCORD, chat_id="800", chat_type="thread", thread_id="800")
+    source._transport_adapter_ref = weakref.ref(adapter)
+    adapter.set_session_store(SimpleNamespace(_scoped_persistence=lambda: store))
+    adapter._client.http = SimpleNamespace(get_channel=AsyncMock(return_value={"name": OPENING, "type": 11}))
+    acknowledged, proceed = asyncio.Event(), asyncio.Event()
+
+    async def notice(chat, text, **kwargs):
+        assert OPENING in text and kwargs["metadata"]["non_conversational"]
+        acknowledged.set()
+        await proceed.wait()
+        return SimpleNamespace(success=True)
+
+    def command(name):
+        return invoke_plugin_command(rename, name, source=source, platform="discord", session_id=session)
+
+    adapter.send = notice
+    try:
+        store.sessions.create(NewSession(session_id=session, source="discord"))
+        request = asyncio.create_task(command(TITLE))
+        await asyncio.wait_for(acknowledged.wait(), 3)
+        assert "already in progress" in await command("Another")
+        assert not await adapter.rename_thread("800", "Automatic", only_if_current_name=OPENING)
+        assert store.sessions.set_auto_title(session, "Automatic", source=TitleSource.LLM)
+        proceed.set()
+        assert "Renamed" in await request
+        assert thread.name == store.sessions.get_title(session) == TITLE
+        assert store.sessions.get_title_source(session) == TitleSource.USER
+        assert not store.sessions.set_auto_title(session, "Late", source=TitleSource.LLM)
+        thread.name = OPENING
+        thread.edit = AsyncMock(return_value=SimpleNamespace(name="Unexpected"))
+        assert "could not confirm" in await command("Changed")
+        assert store.sessions.get_title(session) == TITLE
+
+        async def race(*, name, reason):
+            store.sessions.set_title(session, "Human decision")
+            return SimpleNamespace(name=name)
+
+        thread.edit = race
+        assert "could not update" in await command("New")
+        assert store.sessions.get_title(session) == "Human decision"
+    finally:
+        proceed.set()
+        store.close()
