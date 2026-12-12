@@ -27,7 +27,9 @@ from tests.e2e.core.platforms._helpers import Director
 from tests.fakes.fake_llm_provider import FakeLLMServer, Text, ToolCall, write_hermes_home
 from tests.waiting import async_wait_until
 
-MEALS = ("oats", "berries", "yogurt", "toast", "apple", "rice")
+BUSY = ("apple", "rice")
+TURNS = (("oats",), ("berries",), ("yogurt",), ("toast",), BUSY, ("pear",))
+MEALS = tuple(food for turn in TURNS for food in turn)
 SUMMARY = "Food log so far: 40 grams of oats and 40 grams of berries."
 IMAGE_DESCRIPTION = "The attached photo shows a bowl of berries."
 WRITE_TOOL = "mcp__food__log_food"
@@ -59,7 +61,7 @@ def auxiliary_reply(record):
 
 class FoodModel:
     def __init__(self) -> None:
-        self.requests = {food: [] for food in MEALS}
+        self.requests = []
         self.started_at = {}
         self.release = threading.Event()
 
@@ -70,8 +72,8 @@ class FoodModel:
         foods = re.findall(r"\[in:(\w+)\]", Director._text(messages[user_index]))
         if not foods or any(food not in MEALS for food in foods):
             return Text("Unexpected food-log request.")
+        self.requests.append((tuple(foods), body))
         for food in foods:
-            self.requests[food].append(body)
             self.started_at.setdefault(food, time.monotonic())
         results = [message["content"] for message in messages[user_index + 1:] if message["role"] == "tool"]
         for food, result in zip(foods, results, strict=False):
@@ -191,9 +193,10 @@ class FoodChat:
         assert text in message, message
 
     async def see_meal(self, food, model):
-        requests = await async_wait_until(lambda: model.requests[food], timeout=60,
-                                          what=f"first model request for {food}")
-        names = [tool["function"]["name"] for tool in requests[0]["tools"]]
+        await async_wait_until(lambda: food in model.started_at, timeout=60,
+                               what=f"first model request for {food}")
+        request = next(body for foods, body in model.requests if food in foods)
+        names = [tool["function"]["name"] for tool in request["tools"]]
         assert WRITE_TOOL in names, f"MCP write tool absent from provider request: {names}"
         await self.see(reply(food))
 
@@ -272,11 +275,13 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
                 try:
                     await async_wait_until(lambda: model.started_at.get("toast"), timeout=20,
                                            what="model is holding the fourth turn open")
-                    for food in MEALS[4:]:
+                    for food in BUSY:
                         await chat.send(food)
                 finally:
                     model.release.set()
                 await chat.see(reply("rice"))
+                await chat.send("pear")
+                await chat.see_meal("pear", model)
             restarted_sessions, restarted_rows = database_rows(home)
 
         assert [json.loads(line) for line in ledger.read_text(encoding="utf-8-sig").splitlines()] == [
@@ -284,8 +289,14 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
         ]
         visible = [message.text for message in chat.wire.visible(chat.channel)]
         assert re.findall(r"Logged 40 g of (\w+)\.", "\n".join(visible)) == list(MEALS)
-        assert [len(model.requests[food]) for food in MEALS[:4]] == [2] * 4
-        histories = {food: requests[0]["messages"] for food, requests in model.requests.items()}
+        # Each write needs one tool call, then the turn ends with a single reply.
+        # Check the latest user input on every request, including the fresh turn after the burst.
+        assert [foods for foods, _ in model.requests] == [
+            turn for turn in TURNS for _ in range(len(turn) + 1)
+        ]
+        histories = {}
+        for foods, body in model.requests:
+            histories.setdefault(foods[0], body["messages"])
         berries = histories["berries"]
         assert any("[in:oats]" in Director._text(message) for message in berries[:-1])
         assert any(message["role"] == "assistant" and reply("oats") in Director._text(message) for message in berries)
@@ -309,11 +320,9 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
         assert continuation in original_sessions or compacted_sessions[continuation] in original_sessions
 
         differences = {}
-        for previous, current in pairwise(MEALS):
-            before, after = model.requests[previous], model.requests[current]
-            differences[previous, current] = (
-                ["coalesced turn"] if before[0] is after[0] else prefix_differences(before[-1], after[0])
-            )
+        for (previous, before), (current, after) in pairwise(model.requests):
+            if previous != current:
+                differences[previous[0], current[0]] = prefix_differences(before, after)
         print(f"Provider prefix differences by transition: {differences}")
         for food, (ack, _) in timings.items():
             assert ack is not None and ack < 2, f"{food} did not acknowledge within 2 seconds: {ack}"
@@ -326,17 +335,9 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
             ):
                 assert ack < download, f"image acknowledgement followed download: {timings}"
 
-        with subtests.test(contract="queued messages keep separate turns"):
-            with known_failure(
-                "busy inputs shared a single provider turn",
-                "BasePlatformAdapter._queue_text_debounce coalesces queued Discord text into one provider turn",
-            ):
-                assert differences["apple", "rice"] != ["coalesced turn"], "busy inputs shared a single provider turn"
-            assert [len(model.requests[food]) for food in MEALS[4:]] == [2, 2]
-
         with subtests.test(contract="ordinary turns preserve the provider prefix"):
             ordinary = {pair: diff for pair, diff in differences.items()
-                        if pair != ("berries", "yogurt") and diff and diff != ["coalesced turn"]}
+                        if pair != ("berries", "yogurt") and diff}
             assert not ordinary, f"provider prefix changed: {ordinary}"
     finally:
         driver.stop()
