@@ -71,8 +71,9 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "to finish: running turns are interrupted, background subagents and tool/background processes "
             "are stopped (anything still alive after ~12s is killed), then the update runs and the gateways "
             "restart on the new code. Choose it when starting the update; it cannot interrupt another update "
-            "that is already waiting. Windows: proceed when another hermes.exe is detected (the Windows "
-            "pause keeps its drain). Does NOT bypass the Windows venv-process guard (see --force-venv).",
+            "that is already waiting. Windows: interrupt active gateway work, kill remaining paused "
+            "gateways after ~12s and proceed even if another hermes.exe is detected. The Windows "
+            "venv-process guard still applies (see --force-venv).",
     )
     update_parser.add_argument(
         "--force-venv", action="store_true", default=False,

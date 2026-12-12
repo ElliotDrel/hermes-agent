@@ -101,7 +101,7 @@ class TestRunBashCwdRecovery:
         fds: list = []
         try:
             with patch("terminal_backends.local._find_bash", return_value="/bin/bash"), \
-                 patch("subprocess.Popen", side_effect=_make_fake_popen(captured, fds)), \
+                 patch("terminal_backends.local.spawn_foreground", side_effect=_make_fake_popen(captured, fds)), \
                  caplog.at_level("WARNING", logger="terminal_backends.local"):
                 env.execute("echo hello")
         finally:
@@ -123,7 +123,7 @@ class TestRunBashCwdRecovery:
         fds: list = []
         try:
             with patch("terminal_backends.local._find_bash", return_value="/bin/bash"), \
-                 patch("subprocess.Popen", side_effect=_make_fake_popen(captured, fds)), \
+                 patch("terminal_backends.local.spawn_foreground", side_effect=_make_fake_popen(captured, fds)), \
                  caplog.at_level("WARNING", logger="terminal_backends.local"):
                 env.execute("echo hello")
         finally:

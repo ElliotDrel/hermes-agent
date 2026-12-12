@@ -22,6 +22,7 @@ _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.local_runtime.processes import foreground_job
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -1156,6 +1157,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return was_running
 
     def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
+        if (job := foreground_job(session.process)) is not None:
+            job.release()
         self._release_finished_handles(session)
         self._write_checkpoint()
         if was_running and session.notify_on_complete:
@@ -1496,18 +1499,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return next(iter(matches.values())) if len(matches) == 1 else None
 
     def _reconcile_local_exit(self, session: ProcessSession) -> None:
-        """Reconcile ``session.exited`` against the real child state.
-        The reader flips ``exited`` only at EOF; when the direct child has exited but a
-        descendant (e.g. a daemon from ``hermes update``) holds the pipe open, poll()
-        would report "running" forever. If ``Popen.poll()`` has an exit code, drain
-        readable bytes non-blocking and flip ``exited``. No-op for env/PTY, exited and
-        detached sessions.
+        """Record a direct child's exit even if its descendant still holds stdout open (#17327).
 
-        The reader thread (`_reader_loop`) sets `session.exited = True` only in its `finally` block, which
-        runs when `stdout.read()` returns EOF. If the direct `Popen` child has exited but a descendant
-        process (e.g. a daemon spawned by `hermes update` restarting the gateway) is still holding the
-        stdout pipe open, the reader blocks forever and poll() keeps returning "running" indefinitely (issue
-        #17327 — 74 polls over 7 minutes on Feishu).
+        Reconcile without blocking on EOF so poll/wait can finish before the last pipe writer exits.
         """
         if session is None or session.exited:
             return
@@ -1821,6 +1815,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             except Exception:
                 if session.pid:
                     os.kill(session.pid, signal.SIGTERM)
+        elif (job := foreground_job(session.process)) is not None:
+            if not job.close():
+                # The reader can finish between kill_process's exit check and this signal.
+                with session._lock:
+                    return self._exit_snapshot(session, "already_exited")
         elif session.process:
             # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
             # leaves Git Bash descendants behind.

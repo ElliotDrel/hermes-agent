@@ -306,7 +306,7 @@ def _never_asked(machine, out: dict) -> None:
 def _asked(machine, out: dict) -> None:
     live = _fresh_gateway(machine)
     out["asked_kill"] = _run_driver(machine, "asked-update", _PAUSE, "_request_socket_pauses",
-                                    "ack = pause_gateway_for_update(Path(proc.path))")
+                                    "ack = pause_gateway_for_update(")
     out["asked_owed_at_death"] = _owed(machine)
     out["asked_gone"] = _gone(live, 120)  # the gateway acts on the request on disk by itself
     out["asked_launch"] = _launch(machine, "asked-after-exit")
