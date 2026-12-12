@@ -63,7 +63,7 @@ class DiscordReactionsMixin:
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Add an in-progress reaction and record durable handling state."""
         acked = False
-        if self._reactions_enabled():
+        if not event.presentation and self._reactions_enabled():
             message = await self._reaction_target(event)
             if hasattr(message, "add_reaction"):
                 acked = await self._add_reaction(message, "👀")
@@ -71,8 +71,10 @@ class DiscordReactionsMixin:
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""
+        if event.presentation:
+            event.presentation.finish(event.presentation.verdict)
         await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
-        if not self._reactions_enabled():
+        if event.presentation or not self._reactions_enabled():
             return
         message = await self._reaction_target(event)
         if hasattr(message, "add_reaction"):

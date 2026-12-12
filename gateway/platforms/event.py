@@ -66,6 +66,22 @@ class MessageType(Enum):
     COMMAND = "command"  # /command style
 
 
+class DeliveryVerdict(Enum):
+    NO_REPLY = "no_reply"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class TurnPresentation:
+    """One input's optional display, shared by its executing copy and delivery owner."""
+
+    verdict = DeliveryVerdict.NO_REPLY
+
+    def finish(self, verdict: DeliveryVerdict) -> None:
+        """Release this turn's display after its final send has settled."""
+
+
 class ProcessingOutcome(Enum):
     """Result classification for message-processing lifecycle hooks."""
     SUCCESS = "success"
@@ -174,6 +190,7 @@ class MessageEvent:
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
+    presentation: Optional[TurnPresentation] = field(default=None, kw_only=True, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
