@@ -1,12 +1,15 @@
 """The admission media rules the store applies when it releases settled admissions: the native references a payload holds and the retained documents a hosted prompt names; and the archive (spillover and prune-original) references a transcript row points at, which a delete records as retirement candidates.
 
-``hosted_document_references`` takes the profile's retained media root as ``media_root``. Standard library only.
+``hosted_document_references`` takes the profile's retained media root as ``media_root`` and
+uses ``session_rules.api_payloads`` to exclude retained images from document cleanup.
 """
 
 from __future__ import annotations
 
 import re
 from pathlib import Path
+
+from session_rules.api_payloads import is_normalized_image_name
 
 
 _API_IMAGE_NAME = re.compile(r'api_[0-9a-f]{32}\.(png|jpg|gif|webp)')
@@ -23,9 +26,8 @@ _HOSTED_DOCUMENT_RE = re.compile(re.escape(HOSTED_DOCUMENT_LINE) + r'([^\n]+)\n'
 def hosted_document_references(request_id, payload, media_root):
     """Retained document references a hosted admission's prompt names (``[]`` for other rows).
 
-    Only content-addressed names under this profile's retained root count, and never an API
-    image name: those are held by ``api_turn_v1`` in every status, so a member's prompt text
-    can name one without gaining deletion authority over it."""
+    A hosted prompt cannot release API or normalized native images. Those have their
+    own retention rules, even when a member names their paths in the prompt."""
     if not str(request_id).startswith('hosted:') or not isinstance(payload.get('text'), str):
         return []
     root = Path(media_root)
@@ -33,7 +35,8 @@ def hosted_document_references(request_id, payload, media_root):
     for value in _HOSTED_DOCUMENT_RE.findall(payload['text']):
         path = Path(value)
         if (path.is_absolute() and path.parent.parent == root and _SHA256_NAME.fullmatch(path.parent.name)
-                and not _API_IMAGE_NAME.fullmatch(path.name)):
+                and not _API_IMAGE_NAME.fullmatch(path.name)
+                and not is_normalized_image_name(path.name, path.parent.name)):
             references.append({'path': value, 'sha256': path.parent.name})
     return references
 

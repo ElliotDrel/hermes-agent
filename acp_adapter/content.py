@@ -8,6 +8,9 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urlparse
 
+from agent.file_safety import raise_if_read_blocked
+from agent.image_routing import normalize_image
+
 from acp.schema import (
     AudioContentBlock, BlobResourceContents, EmbeddedResourceContentBlock, ImageContentBlock,
     ResourceContentBlock, TextContentBlock, TextResourceContents,
@@ -133,9 +136,13 @@ def _text_parts(**kwargs: Any) -> list[dict[str, Any]]:
 
 def _image_parts(uri: str, display: str, data: bytes, mime: str) -> list[dict[str, Any]]:
     """Text header + image_url data URL so vision models can see the attachment."""
+    image = normalize_image(data, mime)
+    label = f"[Attached image: {display}]" + (f"\nURI: {uri}" if uri else "")
+    if image is None:
+        return [{"type": "text", "text": f"{label}\n[Image omitted: could not decode attachment]"}]
     return [
-        {"type": "text", "text": f"[Attached image: {display}]" + (f"\nURI: {uri}" if uri else "")},
-        {"type": "image_url", "image_url": {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}},
+        {"type": "text", "text": label},
+        {"type": "image_url", "image_url": {"url": image.data_url()}},
     ]
 
 
@@ -235,15 +242,40 @@ def _extract_text(prompt: list[PromptBlock]) -> str:
 
 def _image_block_to_openai_part(block: ImageContentBlock) -> dict[str, Any] | None:
     """Convert an ACP image content block to OpenAI-style multimodal content."""
+    from gateway.platforms.base import get_inbound_media_max_bytes  # health: allow PLC0415 -- importing the gateway binds profile paths
+
+    limit = get_inbound_media_max_bytes()
     data, uri = _attr(block, "data"), _attr(block, "uri")
-    mime_type = _attr(block, "mime_type") or "image/png"
+    mime = _attr(block, "mime_type") or "image/png"
     if data:
-        url = data if data.startswith("data:") else f"data:{mime_type};base64,{data}"
+        if data.startswith("data:"):
+            header, _, data = data.partition(",")
+            mime = header.removeprefix("data:").split(";", 1)[0]
+        if limit > 0 and len(data) > 4 * ((limit + 2) // 3):
+            return None
+        try:
+            raw = base64.b64decode(data, validate=True)
+        except ValueError:
+            return None
     elif uri:
-        url = uri
+        path = _path_from_file_uri(uri)
+        if path is None:
+            return {"type": "image_url", "image_url": {"url": uri}}
+        try:
+            raise_if_read_blocked(str(path))
+            if not path.is_file():
+                return None
+            with path.open("rb") as source:
+                raw = source.read(limit + 1) if limit > 0 else source.read()
+        except (OSError, ValueError) as exc:
+            logger.warning("ACP image resource read failed: %s", exc)
+            return None
     else:
         return None
-    return {"type": "image_url", "image_url": {"url": url}}
+    if limit > 0 and len(raw) > limit:
+        return None
+    image = normalize_image(raw, mime)
+    return {"type": "image_url", "image_url": {"url": image.data_url()}} if image else None
 
 
 def _append_parts(parts: list, text_parts: list[str], new_parts: list[dict[str, Any]]) -> None:
@@ -265,8 +297,9 @@ def _content_blocks_to_openai_user_content(prompt: list[PromptBlock]) -> str | l
                 text_parts.append(block.text)
         elif isinstance(block, ImageContentBlock):
             image_part = _image_block_to_openai_part(block)
-            if image_part is not None:
-                parts.append(image_part)
+            if image_part is None:
+                image_part = {"type": "text", "text": "[Image omitted: unreadable or over the inbound size limit]"}
+            _append_parts(parts, text_parts, [image_part])
         elif isinstance(block, ResourceContentBlock):
             _append_parts(parts, text_parts, _resource_link_to_parts(block))
         elif isinstance(block, EmbeddedResourceContentBlock):

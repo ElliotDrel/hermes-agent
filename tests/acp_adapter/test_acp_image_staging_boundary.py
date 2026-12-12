@@ -7,7 +7,7 @@ import pytest
 
 from persistence.core.errors import AuthorityRefusal
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII=")
 
 
 def test_hardlink_in_staging_to_outside_file_is_refused(tmp_path, monkeypatch):

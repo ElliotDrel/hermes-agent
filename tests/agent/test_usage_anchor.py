@@ -127,6 +127,31 @@ class TestAnchorArithmetic:
 
 
 class TestAnchorInvalidation:
+    def test_wire_content_matches_sqlite_round_trip(self, tmp_path):
+        from session_rules.turns import substitute_api_content
+        from persistence_assembly import open_persistence, profile_scope
+        from tests.fixtures.storage_read import conversation
+        from tests.fixtures.storage_seed import seed_messages, seed_session
+
+        stored = [
+            _msg("user", "earlier question"),
+            {"role": "assistant", "content": "display answer", "api_content": "wire answer"},
+            {"role": "user", "content": "display question", "api_content": "wire question"},
+        ]
+        priced = [dict(message) for message in stored]
+        for message in priced:
+            substitute_api_content(message)
+        anchor = capture_usage_anchor(10_000, 20, priced)
+
+        with open_persistence(profile_scope(home=tmp_path)) as db:
+            seed_session(db, "canonical", "cli")
+            seed_messages(db, "canonical", *stored)
+            history = conversation(db, "canonical")
+            assert history[-1]["content"] == "display question"
+            assert anchored_context_tokens(history, anchor) == 10_020
+            history[0]["content"] = "rewritten question"
+            assert anchored_context_tokens(history, anchor) is None
+
     def test_compaction_rewrite_fails_closed(self):
         messages = _history_with_images(4)
         anchor = capture_usage_anchor(30_000, 50, messages)

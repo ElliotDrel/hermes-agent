@@ -321,30 +321,9 @@ class TestBuildNativeContentParts:
 # ─── Oversize handling ───────────────────────────────────────────────────────
 
 
-class TestLargeImageHandling:
-    """Large images attach at native size; shrink is handled reactively at
-    retry time in ``run_agent._try_shrink_image_parts_in_messages`` rather
-    than proactively here.
-    """
-
-    def test_large_image_passes_through_unchanged(self, tmp_path: Path):
-        """A multi-MB image is attached as-is — no resize, no skip."""
-        from agent import image_routing as _ir
-
-        img = tmp_path / "medium.png"
-        # 200 KB of real bytes; not huge but enough to verify no size gate fires.
-        img.write_bytes(b"\x89PNG\r\n\x1a\n" + b"X" * 200_000)
-        url = _ir._file_to_data_url(img)
-        assert url is not None
-        assert url.startswith("data:image/png;base64,")
-        # Base64 expansion means output is ~4/3 of input, plus header.
-        assert len(url) > 200_000
-
-    def test_missing_file_returns_none(self, tmp_path: Path):
-        from agent import image_routing as _ir
-        missing = tmp_path / "does_not_exist.png"
-        assert _ir._file_to_data_url(missing) is None
-
+def test_missing_file_is_skipped(tmp_path: Path):
+    missing = str(tmp_path / "does_not_exist.png")
+    assert build_native_content_parts("caption", [missing]) == ([{"type": "text", "text": "caption"}], [missing])
 
 
 # ─── extract_image_refs ──────────────────────────────────────────────────────
@@ -470,12 +449,12 @@ class TestFormatCompatibility:
         because not every provider (Anthropic) accepts BMP."""
         import pytest
         Image = pytest.importorskip("PIL.Image", reason="Pillow not installed; transcode is best-effort")
-        from agent.image_routing import _file_to_data_url
 
         img_path = tmp_path / "scan.bmp"
         Image.new("RGB", (4, 4), (255, 0, 0)).save(img_path, format="BMP")
-        url = _file_to_data_url(img_path)
-        assert url is not None
+        parts, skipped = build_native_content_parts("caption", [str(img_path)])
+        assert not skipped
+        url = parts[1]["image_url"]["url"]
         assert url.startswith("data:image/png;base64,"), (
             f"BMP must be transcoded to PNG for cross-provider compatibility, got: {url[:60]}"
         )
@@ -483,24 +462,24 @@ class TestFormatCompatibility:
 
     def test_png_passes_through_no_transcode(self, tmp_path: Path):
         """Universal-safe formats must NOT be re-encoded — preserves bytes."""
-        from agent.image_routing import _file_to_data_url
 
         img_path = tmp_path / "ok.png"
         img_path.write_bytes(_png_bytes())
-        url = _file_to_data_url(img_path)
-        assert url is not None
+        parts, skipped = build_native_content_parts("caption", [str(img_path)])
+        assert not skipped
+        url = parts[1]["image_url"]["url"]
         assert url.startswith("data:image/png;base64,")
         b64 = url.split(",", 1)[1]
         assert base64.b64decode(b64) == _png_bytes()
 
     def test_file_to_data_url_blocks_read_denied_image_path(self, tmp_path: Path):
         """Native image routing must honor the shared credential read guard."""
-        from agent.image_routing import _file_to_data_url
 
         img_path = tmp_path / ".env"
         img_path.write_bytes(_png_bytes())
 
-        assert _file_to_data_url(img_path) is None
+        parts, skipped = build_native_content_parts("caption", [str(img_path)])
+        assert skipped == [str(img_path)] and len(parts) == 1
 
 
     def test_native_content_parts_blocks_image_symlink_to_read_denied_file(self, tmp_path: Path):

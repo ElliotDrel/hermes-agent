@@ -108,3 +108,37 @@ async def test_refused_and_deleted_api_images_are_collected_once_nothing_owns_th
         deleted = await client.delete('/api/sessions/chat')
         assert deleted.status == 200 and (await deleted.json())['deleted'] is True
     assert len(_retained(None)) == 1 and Path(restore_native_media([kept])[0]).exists()
+
+
+def test_normalized_native_copy_survives_api_sweep_and_ages_out(owner, monkeypatch, tmp_path):
+    from agent.image_routing import build_native_content_parts, split_image_notes
+    from gateway import session_ingress_media as media
+    from PIL import Image
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    photo = tmp_path / "meal.png"
+    Image.new("RGB", (2000, 300)).save(photo)
+    parts, skipped = build_native_content_parts("meal", [str(photo)])
+    assert not skipped
+    path = Path(split_image_notes(parts[0]["text"])[1][0])
+    assert path != photo
+    store = authority_persistence(owner)
+    media.collect_unheld_api_images(store)
+    assert path.is_file()
+    monkeypatch.setattr(media, "_last_sweep", {})
+    media.sweep_settled_media(store, now=path.stat().st_mtime + 25 * 3600)
+    assert not path.exists() and photo.is_file()
+
+
+def test_hosted_text_can_release_a_document_but_not_a_retained_photo(tmp_path):
+    from session_rules.api_payloads import normalized_image_name
+    from session_rules.media import HOSTED_DOCUMENT_LINE, hosted_document_references
+
+    digest = "a" * 64
+    folder = tmp_path / digest
+    document = folder / "menu.pdf"
+    paths = [folder / normalized_image_name("b" * 64, digest, "image/jpeg"),
+             folder / f"native_{digest[:32]}.jpg", document]
+    payload = {"text": "".join(f"{HOSTED_DOCUMENT_LINE}{path}\n" for path in paths)}
+    assert hosted_document_references("hosted:meal", payload, tmp_path) == [
+        {"path": str(document), "sha256": digest}]

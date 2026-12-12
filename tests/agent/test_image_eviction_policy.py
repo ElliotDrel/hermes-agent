@@ -10,6 +10,10 @@ covers the numbers once.
 from __future__ import annotations
 
 import base64
+import itertools
+import json
+import logging
+from copy import deepcopy
 
 import pytest
 
@@ -22,7 +26,6 @@ from agent.image_eviction_policy import (
     OUTBOUND_IMAGE_LIMIT,
     outbound_image_retire_count,
 )
-import itertools
 
 MB = 1_000_000
 
@@ -117,8 +120,8 @@ def _wire_image_blocks(result: list[dict]) -> int:
         ([1, 1], OUTBOUND_IMAGE_LIMIT + 5, None, 0, 0),
         # byte pressure from uploads: floor never shelters a 413
         ([1, 1, 1], 5, [3 * MB] * 3, 25 * MB, 3),
-        # bytes bind before blocks: 2 MB frames, 13 of them
-        ([1] * 13, 0, [2 * MB] * 13, 0, IMAGE_EVICTION_BATCH),
+        # bytes bind before blocks: 1 MB frames, nine of them
+        ([1] * 9, 0, [MB] * 9, 0, 5),
         # empty
         ([], 0, None, 0, 0),
     ],
@@ -166,7 +169,7 @@ def test_one_oversized_image_keeps_the_strict_trigger(odd):
     shrunk = _png_data_url(1568, 882)
     url = {"oversized": _png_data_url(MANY_IMAGE_CAP_PX + 1, 8), "unreadable": _UNREADABLE, "remote": _REMOTE}[odd]
 
-    upload = {
+    upload: dict = {
         "role": "user",
         "content": [
             {"type": "text", "text": "look at this"},
@@ -175,10 +178,10 @@ def test_one_oversized_image_keeps_the_strict_trigger(odd):
     }
     outbound = [upload, *_screenshot_tool_messages(OUTBOUND_IMAGE_LIMIT, shrunk)]
     assert evict_stale_outbound_tool_images(outbound) == IMAGE_EVICTION_BATCH
-    # The upload itself is reserved and never rewritten.
-    assert upload["content"][1]["image_url"]["url"] == url
+    # The oldest carrier is the upload.
+    assert outbound[0]["content"][1]["text"] == "[image removed to save context]"
 
-    # Same request on the wire shape: 20 pre-shrunk carriers plus the odd reserved upload.
+    # Same request on the wire shape: 20 pre-shrunk carriers plus the odd upload.
     wire = _wire_tool_results(OUTBOUND_IMAGE_LIMIT, shrunk)
     source = ({"type": "url", "url": url} if odd == "remote"
               else {"type": "base64", "media_type": "image/png", "data": url.split(",", 1)[1]})
@@ -257,16 +260,16 @@ def test_unfixable_upload_breach_under_byte_pressure_fits_and_still_steps():
     span = range(1, 31)
     counts = [
         outbound_image_retire_count(
-            [1] * n, OUTBOUND_IMAGE_LIMIT + 1, carrier_bytes_newest_first=[3 * MB] * n, reserved_bytes=6 * MB
+            [1] * n, OUTBOUND_IMAGE_LIMIT + 1, carrier_bytes_newest_first=[MB] * n, reserved_bytes=MB
         )
         for n in span
     ]
     kept = [n - c for n, c in zip(span, counts)]
-    assert all(6 * MB + 3 * MB * k <= 24 * MB for k in kept)
+    assert all(MB + MB * k <= OUTBOUND_IMAGE_BUDGET_BYTES for k in kept)
     assert all(k >= min(n, OUTBOUND_IMAGE_FLOOR) for n, k in zip(span, kept))
-    # bytes allow 6 carriers, floor is 3 -> a 4-carrier quantum, so at most one move per 4 images
+    # bytes allow 7 carriers, floor is 3 -> a 5-carrier quantum, so at most one move per 5 images
     moves = sum(a != b for a, b in itertools.pairwise(counts))
-    assert moves <= -(-(len(span) - OUTBOUND_IMAGE_FLOOR) // 4)
+    assert moves <= -(-(len(span) - OUTBOUND_IMAGE_FLOOR) // 5)
 
 
 def _mixed_tool_history(sizes: list[int], uploads: int) -> list[dict]:
@@ -339,5 +342,106 @@ def test_retirement_is_latched_when_an_upload_leaves_the_request(tmp_path, monke
                 if m.get("role") == "tool" and any(p.get("type") == "image_url" for p in m["content"])]
 
     before = kept(oversized)
-    assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH
+    assert len(before) == OUTBOUND_IMAGE_LIMIT - IMAGE_EVICTION_BATCH + 1
     assert kept(None) == before
+
+
+@pytest.fixture
+def photo_agent(monkeypatch):
+    from run_agent import AIAgent
+
+    agent = AIAgent(api_key="k", base_url="https://api.anthropic.com", provider="anthropic",
+                    model="claude-sonnet-4-5", quiet_mode=True, skip_context_files=True, skip_memory=True)
+    monkeypatch.setattr(agent, "_cached_system_prompt", "")
+    monkeypatch.setattr(agent, "_current_turn_timestamp", 10_000.0, raising=False)
+    monkeypatch.setattr(agent, "_use_prompt_caching", False)
+    return agent
+
+
+def _meal(uid, count=1):
+    image = {"type": "image_url", "image_url": {"url": _png_data_url(2400, 8)}}
+    return {"role": "user", "message_uid": uid,
+            "content": [{"type": "text", "text": "meal"}, *[image.copy() for _ in range(count)]]}
+
+
+def _send_photos(agent, rows, route):
+    from agent.chat_completion_helpers import _build_anthropic_kwargs, _iteration_summary_api_messages
+    from agent.turn_request_assembly import assemble_api_request
+
+    rows = deepcopy(rows)
+    if route == "summary":
+        rows = _iteration_summary_api_messages(agent, rows)
+    elif route != "direct":
+        rows = assemble_api_request(
+            agent, messages=rows, current_turn_user_idx=len(rows) - 1,
+            _ext_prefetch_cache="", _plugin_user_context="", moa_config=None,
+            active_system_prompt="", original_user_message=rows[-1]["content"],
+            pending_moa_prepared_request=None, request_logger=logging.getLogger(__name__),
+        ).api_messages
+    if route in {"direct", "anthropic"}:
+        rows = _build_anthropic_kwargs(agent, rows, None, None, {})["messages"]
+    encoded = json.dumps(rows)
+    assert "message_uid" not in encoded and "photo-id-" not in encoded
+    return rows
+
+
+@pytest.mark.parametrize("route", ["assembly", "anthropic", "direct", "summary"])
+def test_photo_retirement_follows_the_message_across_context_replacement(photo_agent, route):
+    """Two identical sends, then the budget relaxes and both move to different positions."""
+    reply = {"role": "assistant", "content": "logged"}
+    intro = [{"role": "user", "content": "start"}, reply]
+    photos = [_meal("photo-id-old"), reply, _meal("photo-id-new"), reply]
+    full = [*intro, *photos, _meal("photo-id-burst", OUTBOUND_IMAGE_LIMIT - 1)]
+    before = _send_photos(photo_agent, full, route)
+    assert before[2]["content"][1]["text"] == "[image removed to save context]"
+    assert before[4]["content"][1]["type"] in {"image", "image_url"}
+    prefix = json.dumps(before[2:-1]).encode()
+
+    # A selector can return the canonical clones instead of the initial request copy.
+    if route == "anthropic":
+        photo_agent.context_compressor.select_context = lambda api, **kw: kw["conversation_messages"][2:]
+    for earlier in ([], intro * 2):
+        selected = [*earlier, *photos, {"role": "user", "content": "total?"}]
+        history = intro + selected if route == "anthropic" else selected
+        after = _send_photos(photo_agent, history, route)
+        assert json.dumps(after[len(earlier):-1]).encode() == prefix
+        following = _send_photos(photo_agent, [*history, reply, _meal("photo-id-resend")], route)
+        assert json.dumps(following[:-2]).encode() == json.dumps(after).encode()
+        assert following[-1]["content"][1]["type"] in {"image", "image_url"}
+
+
+@pytest.mark.parametrize(("first", "second"), [("direct", "assembly"), ("assembly", "direct")])
+def test_both_send_passes_share_retirements_but_a_new_send_can_reuse_the_slot(photo_agent, first, second):
+    reply = {"role": "assistant", "content": "logged"}
+    old = _meal("photo-id-old")
+    _send_photos(photo_agent, [old, reply, _meal("photo-id-burst", OUTBOUND_IMAGE_LIMIT)], first)
+    fresh = _send_photos(photo_agent, [_meal("photo-id-new")], first)
+    assert fresh[0]["content"][1]["type"] in {"image", "image_url"}
+    shifted = _send_photos(photo_agent, [{"role": "user", "content": "start"}, reply, old], second)
+    assert shifted[-1]["content"][1] == {"type": "text", "text": "[image removed to save context]"}
+
+
+def test_anthropic_retirement_uses_the_original_tool_id_even_when_wire_ids_collide():
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+
+    def screenshot(call_id):
+        result = _screenshot_tool_messages(1, _png_data_url(2400, 8))[0]
+        result["tool_call_id"] = call_id
+        call = {"id": call_id, "type": "function", "function": {"name": "capture", "arguments": "{}"}}
+        return [{"role": "assistant", "content": "shot", "tool_calls": [call]}, result]
+
+    retired = set()
+    history = [{"role": "user", "content": "start"}, *screenshot("meal:1"),
+               _meal("photo-id-burst", OUTBOUND_IMAGE_LIMIT)]
+    _, wire = convert_messages_to_anthropic(history, retired_image_ids=retired)
+    assert "meal:1" not in json.dumps(wire)
+    assert evict_stale_outbound_tool_images(screenshot("meal:1"), retired) == 1
+    assert evict_stale_outbound_tool_images(screenshot("meal_1"), retired) == 0
+
+    retired.clear()
+    evict_stale_outbound_tool_images(deepcopy(history), retired)
+    for call_id, expected in (("meal:1", "text"), ("meal_1", "image")):
+        _, wire = convert_messages_to_anthropic([history[0], *screenshot(call_id)], retired_image_ids=retired)
+        result = wire[-1]["content"][0]
+        assert result["tool_use_id"] == "meal_1"
+        assert result["content"][-1]["type"] == expected

@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
 import json
+from itertools import chain
 import logging
 import os
 from pathlib import Path
@@ -22,12 +23,14 @@ from hermes_dir_acl import make_user_dir
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from hermes_constants import get_hermes_home
+from session_rules.api_payloads import is_native_image_name, is_normalized_image_name
+from session_rules.media import admission_media_references, hosted_document_references
 from utils import fsync_directory
 
 logger = logging.getLogger(__name__)
 
 _API_IMAGE_NAME = re.compile(r'api_[0-9a-f]{32}\.(png|jpg|gif|webp)')
-_SHA256_NAME = re.compile(r'[0-9a-f]{64}')
 
 
 # Retained paths a capture published or reused whose admission has not committed or been refused
@@ -404,37 +407,6 @@ def validate_media_batch_size(sizes):
         raise AuthorityRefusal('invalid_params') from exc
 
 
-# A hosted room's non-image document is retained under ``native-inputs/<sha256>/<name>`` like any
-# other input, but rides in the committed prompt as a path line (``session_hosted_attachments``),
-# not as a structured reference. Same literal the hosted payload builders append.
-HOSTED_DOCUMENT_LINE = '\n[Shared attachment] file: '
-_HOSTED_DOCUMENT_RE = re.compile(re.escape(HOSTED_DOCUMENT_LINE) + r'([^\n]+)\n')
-
-
-def hosted_document_references(request_id, payload):
-    """Retained document references a hosted admission's prompt names (``[]`` for other rows).
-
-    Only content-addressed names under this profile's retained root count, and never an API
-    image name: those are held by ``api_turn_v1`` in every status, so a member's prompt text
-    can name one without gaining deletion authority over it."""
-    if not str(request_id).startswith('hosted:') or not isinstance(payload.get('text'), str):
-        return []
-    root = _media_root()
-    references = []
-    for value in _HOSTED_DOCUMENT_RE.findall(payload['text']):
-        path = Path(value)
-        if (path.is_absolute() and path.parent.parent == root and _SHA256_NAME.fullmatch(path.parent.name)
-                and not _API_IMAGE_NAME.fullmatch(path.name)):
-            references.append({'path': value, 'sha256': path.parent.name})
-    return references
-
-
-def admission_media_references(payload):
-    """Native references eligible as deletion candidates after terminal settlement."""
-    return list(payload.get('attachments_v1', {}).get('media', ())) + list(
-        payload.get('native_text_v1', {}).get('media', ()))
-
-
 def _file_identity(path):
     saved = path.stat(follow_symlinks=False)
     if not stat.S_ISREG(saved.st_mode) or not saved.st_ino:
@@ -480,7 +452,7 @@ def release_admission_media(store, admission_id):
     # names them, never while a follow-up turn can still be told to read them. Session deletion
     # collects them through ``retire_media``; ``sweep_settled_media`` bounds the rest at main's 24 h.
     released = release_unheld_media(store, admission_media_references(row.payload))
-    released += release_unheld_media(store, hosted_document_references(row.request_id, row.payload))
+    released += release_unheld_media(store, hosted_document_references(row.request_id, row.payload, _media_root()))
     return released + sweep_settled_media(store)
 
 
@@ -502,13 +474,17 @@ def sweep_settled_media(store, *, now=None):
     _last_sweep[key] = now
     cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
     stale = {}
-    for media in store.admissions.settled_media():
-        for reference in media:
-            try:
-                if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
-                    stale[reference['path']] = reference
-            except OSError:
-                continue
+    # Normalized native copies are named by transcript hints, outside the API admission lifecycle.
+    root = _media_root()
+    copies = ({"path": str(path), "sha256": path.parent.name}
+              for path in root.glob("*/native_*") if is_native_image_name(path.name, path.parent.name))
+    settled = chain.from_iterable(store.admissions.settled_media())
+    for reference in chain(settled, copies if store.scope.profile_dir == get_hermes_home().resolve() else ()):
+        try:
+            if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
+                stale[reference['path']] = reference
+        except OSError:
+            continue
     return release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
 
 
@@ -521,7 +497,6 @@ def collect_unheld_api_images(store):
     Candidates are enumerated from the ACTIVE home's media root while ownership is decided by
     *store*, a storage interface handle: a sweep whose store belongs to another profile would see
     every image here as unowned, so it collects nothing."""
-    from hermes_constants import get_hermes_home
     from persistence.core.errors import STORE_FAILURES
     from persistence_assembly import store_location
     if store.scope.profile_dir != get_hermes_home().resolve():
@@ -532,7 +507,8 @@ def collect_unheld_api_images(store):
     try:
         return release_unheld_media(store, [
             {'path': str(path), 'sha256': path.parent.name} for path in (root.glob('*/api_*') if root.is_dir() else ())
-            if _API_IMAGE_NAME.fullmatch(path.name) and path.name[4:36] == path.parent.name[:32]])
+            if is_normalized_image_name(path.name, path.parent.name)
+            or (_API_IMAGE_NAME.fullmatch(path.name) and path.name[4:36] == path.parent.name[:32])])
     except (sqlite3.DatabaseError, *STORE_FAILURES):
         # Callers run after a committed delete or during startup recovery: neither may fail on it.
         # ``DatabaseError`` also covers a corrupt store, not only ``OperationalError`` (locked, limits).

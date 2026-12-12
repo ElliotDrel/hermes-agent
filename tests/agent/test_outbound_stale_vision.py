@@ -17,6 +17,7 @@ from agent.context_compressor import (
 )
 from agent.image_eviction_policy import (
     IMAGE_EVICTION_BATCH,
+    OUTBOUND_IMAGE_BUDGET_BYTES,
     OUTBOUND_IMAGE_FLOOR,
     OUTBOUND_IMAGE_LIMIT,
 )
@@ -247,11 +248,7 @@ class TestOutboundStaleVisionEviction:
         assert _outbound_image_blocks(outbound) <= OUTBOUND_IMAGE_LIMIT
 
     def test_user_uploads_count_against_the_ceiling(self):
-        """Uploads occupy the provider's budget, so they must force tool eviction.
-
-        Holding the tool-screenshot count fixed and adding uploads must increase the
-        number of retired screenshots; ignoring uploads leaves the request over the limit.
-        """
+        """A multi-photo user turn counts each block and retires as one carrier."""
         def outbound_for(n_uploads: int) -> list[dict]:
             history: list[dict] = [
                 {
@@ -285,18 +282,12 @@ class TestOutboundStaleVisionEviction:
                 f"{n_uploads} uploads + 16 screenshots left the request over the ceiling"
             )
             user = next(m for m in outbound if m.get("role") == "user")
-            intact = sum(
-                1 for p in user["content"]
-                if isinstance(p, dict) and p.get("type") == "image_url"
-            )
-            assert intact == n_uploads, "user uploads must never be rewritten"
+            assert user["content"][0] == {"type": "text", "text": "look"}
+            assert user["content"][1:] == [{"type": "text", "text": "[image removed to save context]"}] * n_uploads
+            assert _image_bearing_tool_ids(outbound)[-1] == "call_15"
 
     def test_keep_newest_is_a_floor_when_uploads_fill_the_ceiling(self):
-        """Reserved uploads alone over the limit must not blind the model.
-
-        Retiring every screenshot cannot bring the request under the ceiling here, so
-        the newest frames have to survive rather than be stripped for no benefit.
-        """
+        """An oversized earlier upload must leave room for recent screenshots."""
         history: list[dict] = [
             {
                 "role": "user",
@@ -323,9 +314,8 @@ class TestOutboundStaleVisionEviction:
     def test_a_batch_that_would_blind_the_model_stops_at_the_floor(self):
         """A whole-batch retire must not take the newest frames when the floor already fits.
 
-        Fifteen reserved uploads leave five block slots; the sixth screenshot breaches, and
-        one eight-wide batch would retire all six tool frames -- including the one the model
-        was just asked about -- although keeping the newest three already clears the limit.
+        Fifteen uploads plus six screenshots breach the limit. Retiring a full batch
+        would discard even the newest screenshot, though a smaller batch fits.
         """
         uploads = OUTBOUND_IMAGE_LIMIT - 5
         history: list[dict] = [
@@ -349,14 +339,7 @@ class TestOutboundStaleVisionEviction:
         assert kept[-OUTBOUND_IMAGE_FLOOR:] == [f"call_{i}" for i in range(6 - OUTBOUND_IMAGE_FLOOR, 6)]
 
     def test_byte_pressure_overrides_the_keep_newest_floor(self):
-        """A hard request-size breach must not be preserved by the floor.
-
-        Five 5 MB uploads plus three 3 MB tool images serialize to ~34 MB against
-        Anthropic's 32 MB Messages limit
-        (https://platform.claude.com/docs/en/api/overview#request-size-limits).
-        Uploads are never rewritten, so the only way under the ceiling is to retire
-        every removable tool image — the floor may cost a frame, never a 413.
-        """
+        """Even after retiring the upload, three 3 MiB screenshots exceed the byte budget."""
         mb = 1024 * 1024
         hard_limit = 32 * mb
 
@@ -407,15 +390,10 @@ class TestOutboundStaleVisionEviction:
 
         evict_stale_outbound_tool_images(outbound)
 
-        assert len(json.dumps(outbound, ensure_ascii=False)) < hard_limit, (
-            "the floor kept tool images that push the request past the 32 MB limit"
-        )
-        assert _image_bearing_tool_ids(outbound) == []
+        assert len(json.dumps(outbound, ensure_ascii=False)) < OUTBOUND_IMAGE_BUDGET_BYTES
+        assert _image_bearing_tool_ids(outbound) == ["call_1", "call_2"]
         user = next(m for m in outbound if m.get("role") == "user")
-        assert sum(
-            1 for p in user["content"]
-            if isinstance(p, dict) and p.get("type") == "image_url"
-        ) == 5, "user uploads must survive byte-driven eviction untouched"
+        assert user["content"][1:] == [{"type": "text", "text": "[image removed to save context]"}] * 5
 
     def test_floor_yields_when_eviction_can_fix_the_breach(self):
         """The floor shelters only violations that retiring tool content cannot fix.
@@ -473,7 +451,7 @@ class TestOutboundStaleVisionEviction:
             f"call_{i}" for i in range(IMAGE_EVICTION_BATCH, n)
         ]
 
-    def test_user_uploads_are_not_evicted(self):
+    def test_old_user_upload_retires_before_newer_tool_results(self):
         history = [
             {
                 "role": "user",
@@ -491,4 +469,8 @@ class TestOutboundStaleVisionEviction:
         outbound = sanitize_api_messages(history)
         assert evict_stale_outbound_tool_images(outbound) > 0
         user = next(m for m in outbound if m.get("role") == "user")
-        assert user["content"][1]["image_url"]["url"].endswith("USERUPLOAD")
+        assert user["content"] == [
+            {"type": "text", "text": "look"},
+            {"type": "text", "text": "[image removed to save context]"},
+        ]
+        assert _image_bearing_tool_ids(outbound)[0] == f"call_{IMAGE_EVICTION_BATCH - 1}"

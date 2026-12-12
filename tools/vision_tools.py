@@ -15,7 +15,7 @@ import logging
 import os
 import uuid
 from pathlib import Path
-from typing import Any, Awaitable, Callable, Dict, NamedTuple, Optional
+from typing import Any, Awaitable, Callable, Dict, Literal, NamedTuple, Optional
 from urllib.parse import urlparse
 import httpx
 from hermes_dir_acl import make_user_dir
@@ -460,21 +460,39 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
     logger.info("Image file is %.1f MB (estimated base64 %.1f MB, limit %.1f MB, max_dimension=%s), auto-resizing...",
                 file_size / (1024 * 1024), estimated_b64 / (1024 * 1024),
                 max_base64_bytes / (1024 * 1024), max_dimension)
-    # JPEG for photos (smaller), PNG for transparency — unless force_jpeg.
-    is_png = (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg
-    pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
-    try:
-        img = Image.open(image_path)
-    except Exception as exc:
-        logger.info("Pillow cannot open image for resizing: %s", exc)
-        return _raw()
+    from PIL import ImageOps  # health: allow PLC0415 -- Pillow is an optional vision extra
 
-    # JPEG cannot encode alpha/palette modes (force_jpeg routes PNGs here).
-    if not is_png and img.mode not in {"RGB", "L"}:
+    try:
+        with Image.open(image_path) as source:
+            img = ImageOps.exif_transpose(source)
+        preferred = "PNG" if (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg else "JPEG"
+        raw, out_mime = _resize_vision_pixels(img, preferred, max_base64_bytes, max_dimension, scale_out)
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+        logger.info("Pillow could not decode, resize or encode the image: %s", exc)
+        return _raw()
+    return f"data:{out_mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _resize_vision_pixels(
+    img, preferred_format: Literal["PNG", "JPEG"], max_base64_bytes: int,
+    max_dimension: Optional[int], scale_out: Optional[dict] = None,
+) -> tuple[bytes, str]:
+    from PIL import Image  # health: allow PLC0415 -- Pillow is an optional vision extra
+
+    if "transparency" in img.info:
+        alpha = img.convert("RGBA")
+    else:
+        alpha = img
+    transparent = "A" in alpha.getbands() and alpha.getchannel("A").getextrema()[0] < 255
+    is_png = transparent or preferred_format == "PNG"
+    pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
+    if transparent:
+        img = alpha.convert("RGBA")
+    elif img.mode not in {"RGB", "L"} and not (is_png and img.mode in {"RGBA", "LA", "P"}):
         img = img.convert("RGB")
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)
-    candidate = None
+    candidate = b""
 
     def _record_scale(w: int, h: int) -> None:
         if scale_out is not None and (w, h) != orig_dims:
@@ -489,25 +507,24 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                 new_w = max(int(img.width * (64 / img.height)), 64)
             if (new_w, new_h) == prev_dims:
                 break
-            img = img.resize((new_w, new_h), Image.LANCZOS)
+            img = img.resize((new_w, new_h), Image.Resampling.LANCZOS)
             prev_dims = (new_w, new_h)
             logger.info("Resized to %dx%d (attempt %d)", new_w, new_h, attempt)
         dims_ok = max_dimension is None or max(img.width, img.height) <= max_dimension
         for q in quality_steps:
             buf = BytesIO()
             img.save(buf, format=pil_format, **({} if q is None else {"quality": q}))
-            candidate = f"data:{out_mime};base64,{base64.b64encode(buf.getvalue()).decode('ascii')}"
-            if len(candidate) <= max_base64_bytes and dims_ok:
+            candidate = buf.getvalue()
+            encoded_size = 4 * ((len(candidate) + 2) // 3) + len(out_mime) + len("data:;base64,")
+            if encoded_size <= max_base64_bytes and dims_ok:
                 logger.info("Auto-resized image fits: %.1f MB (quality=%s, %dx%d)",
-                            len(candidate) / (1024 * 1024), q, img.width, img.height)
+                            encoded_size / (1024 * 1024), q, img.width, img.height)
                 _record_scale(img.width, img.height)
-                return candidate
-    if candidate is None:
-        return _raw()
+                return candidate, out_mime
     logger.warning("Auto-resize could not fit image under %.1f MB (best: %.1f MB)",
-                   max_base64_bytes / (1024 * 1024), len(candidate) / (1024 * 1024))
+                   max_base64_bytes / (1024 * 1024), encoded_size / (1024 * 1024))
     _record_scale(img.width, img.height)
-    return candidate
+    return candidate, out_mime
 
 
 # Native fast path: a vision-capable main model gets the image bytes as a multimodal

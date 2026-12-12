@@ -12,14 +12,23 @@ main models (``native`` is the absolute override); else ``supports_vision``
 from __future__ import annotations
 
 import base64
+import hashlib
 import logging
 import mimetypes
 import os
 import re
+import struct
 from contextlib import suppress
+from dataclasses import dataclass
+from importlib import import_module
 from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
+
+from agent.file_safety import raise_if_read_blocked
+from hermes_dir_acl import make_user_dir
+from session_rules.api_payloads import MIME_EXT, is_normalized_image_name
+from utils import atomic_write_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -511,38 +520,6 @@ def _sniff_mime_from_bytes(raw: bytes) -> Optional[str]:
 _UNIVERSALLY_SUPPORTED_MIMES = frozenset({"image/png", "image/jpeg", "image/gif", "image/webp"})
 
 
-def _transcode_to_png(raw: bytes) -> Optional[bytes]:
-    """Decode with Pillow and re-encode as PNG; None when impossible. HEIC/HEIF and
-    AVIF need optional Pillow plugins, registered on demand; a missing plugin just
-    looks like "can't decode" so the caller skips the image and the turn proceeds."""
-    try:
-        from PIL import Image
-    except ImportError:
-        logger.info(
-            "image_routing: Pillow not installed; cannot transcode "
-            "non-standard image format to PNG. Run `hermes pm repair` to restore Pillow, "
-            "or convert the image to PNG before sending it."
-        )
-        return None
-    with suppress(Exception):
-        import pillow_heif  # type: ignore
-
-        pillow_heif.register_heif_opener()
-    with suppress(Exception):
-        import pillow_avif  # type: ignore
-    try:
-        with Image.open(BytesIO(raw)) as im:
-            # Normalise exotic modes to RGBA so PNG can serialise and transparency survives.
-            if im.mode not in {"RGB", "RGBA", "L", "LA", "P"}:
-                im = im.convert("RGBA")
-            buf = BytesIO()
-            im.save(buf, format="PNG", optimize=False)
-            return buf.getvalue()
-    except Exception as exc:
-        logger.info("image_routing: Pillow could not transcode image to PNG -- %s", exc)
-        return None
-
-
 _SUFFIX_MIMES = {
     ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
     ".gif": "image/gif", ".webp": "image/webp", ".bmp": "image/bmp",
@@ -574,36 +551,92 @@ def _accepted_mimes() -> frozenset:
     return _UNIVERSALLY_SUPPORTED_MIMES
 
 
-def _file_to_data_url(path: Path) -> Optional[str]:
-    """Encode a local image as a base64 data URL at native size (the agent retry
-    loop shrinks on rejection, so lenient providers pay no silent quality tax);
-    MIMEs outside the accepted set are transcoded to PNG. None when unreadable,
-    blocked by the read guard, or untranscodable — the caller reports ``skipped``."""
-    try:
-        from agent.file_safety import raise_if_read_blocked
+@dataclass(frozen=True)
+class NativeImage:
+    data: bytes
+    mime: str
 
-        raise_if_read_blocked(str(path))
-    except ValueError as exc:
-        logger.warning("image_routing: blocked local image attachment %s -- %s", path, exc)
-        return None
-    except Exception:
-        pass  # Keep attachment routing best-effort if the guard itself is unavailable.
+    def data_url(self) -> str:
+        return f"data:{self.mime};base64,{base64.b64encode(self.data).decode('ascii')}"
+
+
+def normalize_image(raw: bytes, mime: str) -> Optional[NativeImage]:
+    """Normalize native pixels from the caller's single read, with the vision embed size policy."""
+    from tools.vision_tools import _EMBED_MAX_DIMENSION, _RESIZE_TARGET_BYTES, _resize_vision_pixels
+
+    mime = _sniff_mime_from_bytes(raw) or mime
+    accepted = mime in _accepted_mimes()
+    original = NativeImage(raw, mime)
     try:
-        raw = path.read_bytes()
-    except Exception as exc:
-        logger.warning("image_routing: failed to read %s — %s", path, exc)
+        from PIL import Image, ImageOps
+    except ImportError:
+        logger.warning("Pillow unavailable for native image normalization")
         return None
-    mime = _guess_mime(path, raw=raw)
-    if mime not in _accepted_mimes():
-        if (transcoded := _transcode_to_png(raw)) is None:
-            logger.warning(
-                "image_routing: %s is %s which is not accepted by the active provider "
-                "and could not be transcoded to PNG; skipping this attachment.", path, mime,
-            )
-            return None
-        logger.info("image_routing: transcoded %s (%s) -> image/png for provider compatibility", path.name, mime)
-        raw, mime = transcoded, "image/png"
-    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+    if not accepted:
+        with suppress(ImportError, OSError, RuntimeError):
+            import pillow_heif
+
+            pillow_heif.register_heif_opener()
+        with suppress(ImportError, OSError, RuntimeError):
+            import_module("pillow_avif")  # Registers its Pillow decoder.
+
+    try:
+        with Image.open(BytesIO(raw)) as source:
+            if Image.MAX_IMAGE_PIXELS and source.width * source.height > Image.MAX_IMAGE_PIXELS:
+                logger.warning("Native image exceeds Pillow's safe pixel count")
+                return None
+            oriented = source.getexif().get(274, 1) != 1
+            source.load()
+            if (accepted and not oriented and max(source.size) <= _EMBED_MAX_DIMENSION
+                    and 4 * ((len(raw) + 2) // 3) + 100 <= _RESIZE_TARGET_BYTES):
+                return original
+            pixels = ImageOps.exif_transpose(source)
+    except (OSError, ValueError, SyntaxError, EOFError, struct.error, Image.DecompressionBombError) as exc:
+        logger.warning("Could not decode native image: %s", exc)
+        return None
+
+    try:
+        if max(pixels.size) > _EMBED_MAX_DIMENSION:
+            # Convert palette transparency before resampling so Pillow interpolates the pixels.
+            if pixels.mode == "P" and "transparency" in pixels.info:
+                pixels = pixels.convert("RGBA")
+            pixels.thumbnail((_EMBED_MAX_DIMENSION, _EMBED_MAX_DIMENSION), Image.Resampling.LANCZOS)
+        preferred = "JPEG" if accepted else "PNG"
+        data, out_mime = _resize_vision_pixels(pixels, preferred, _RESIZE_TARGET_BYTES, _EMBED_MAX_DIMENSION)
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not re-encode native image: %s", exc)
+        return None
+    return NativeImage(data, out_mime)
+
+
+def _read_native_image(path: Path) -> Optional[bytes]:
+    try:
+        raise_if_read_blocked(str(path))
+        return path.read_bytes() if path.is_file() else None
+    except (OSError, ValueError) as exc:
+        logger.warning("Could not read native image %s: %s", path, exc)
+        return None
+
+
+def retained_image(path: Path, raw: bytes) -> Optional[NativeImage]:
+    """Use the already verified normalized copy directly, including after a reload."""
+    mime = _guess_mime(path, raw)
+    if is_normalized_image_name(path.name, path.parent.name):
+        return NativeImage(raw, mime)
+    return normalize_image(raw, mime)
+
+
+def _retain_normalized_image(image: NativeImage) -> Path:
+    from gateway.session_ingress_media import native_inputs_store
+
+    directory = native_inputs_store() / hashlib.sha256(image.data).hexdigest()
+    make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
+    target = directory / f"native_{directory.name[:32]}{MIME_EXT[image.mime]}"
+    if directory.is_symlink() or target.is_symlink():
+        raise ValueError("linked normalized image")
+    atomic_write_bytes(target, image.data, mode=0o600)
+    return target.resolve()
 
 
 def build_native_content_parts(
@@ -623,12 +656,19 @@ def build_native_content_parts(
     skipped: list[str] = []
     attached: list[tuple[str, str]] = []  # (url, hint)
     for raw_path in image_paths:
-        p = Path(raw_path)
-        data_url = _file_to_data_url(p) if p.exists() and p.is_file() else None
-        if data_url:
-            attached.append((data_url, f"[Image attached at: {raw_path}]"))
-        else:
-            skipped.append(str(raw_path))
+        path = Path(raw_path)
+        raw = _read_native_image(path)
+        if raw is None or (image := normalize_image(raw, _guess_mime(path, raw))) is None:
+            skipped.append(raw_path)
+            continue
+        if image.data is not raw:
+            try:
+                path = _retain_normalized_image(image)
+            except (OSError, ValueError) as exc:
+                logger.warning("Could not retain normalized image %s: %s", path, exc)
+                skipped.append(raw_path)
+                continue
+        attached.append((image.data_url(), f"[Image attached at: {path}]"))
     attached += [(u, f"[Image attached: {u}]") for u in ((u or "").strip() for u in image_urls or []) if u]
 
     text = (user_text or "").strip()

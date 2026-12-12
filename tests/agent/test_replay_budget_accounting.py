@@ -21,7 +21,7 @@ from agent.context_compressor import (
     _estimate_msg_budget_tokens,
 )
 from agent.model_metadata import estimate_tokens_rough
-from agent.turn_context import substitute_api_content
+from session_rules.turns import substitute_api_content
 
 
 BIG_THINKING = "deliberation " * 400  # ~1.3K tokens of stale thinking text

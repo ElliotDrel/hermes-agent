@@ -55,7 +55,8 @@ async def test_attachment_cap_is_per_admission_not_per_file(tmp_path, monkeypatc
 
 @pytest.mark.asyncio
 async def test_retained_bytes_are_released_after_cancel_and_settlement(tmp_path, monkeypatch):
-    from gateway.session_ingress_media import _media_root, admission_media_references
+    from gateway.session_ingress_media import _media_root
+    from session_rules.media import admission_media_references
     db, authority = _authority(tmp_path, monkeypatch)
     actor = SessionActor('human', 'owned', frozenset({'session:submit', 'session:control'}), 'cli')
     ref = SessionRef('owned', 's')
