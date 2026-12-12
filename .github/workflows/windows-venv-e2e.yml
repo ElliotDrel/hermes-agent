@@ -85,6 +85,14 @@ jobs:
           set -uo pipefail
           bash scripts/run_tests.sh tests/tools/test_process_registry_windows_live.py
 
+      - name: Verify foreground job containment and normal release
+        shell: bash
+        run: |
+          bash scripts/run_tests.sh -j 1 \
+            tests/tools/test_local_env_windows_msys.py \
+            tests/hermes_cli/test_gateway_runtime_ensure.py \
+            -k 'timeout_kills_both_git_bash_pipeline_children or finished_command_leaves_its_background_children_running or unmanaged_spawn_from_terminal_survives_normal_exit'
+
       - name: Turn Windows long paths off for later steps (#130242)
         # The runner image turns LongPathsEnabled on; 0 is the Windows default
         # most users have. A process reads the value when it starts, so only

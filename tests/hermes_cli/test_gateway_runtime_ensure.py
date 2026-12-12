@@ -5,13 +5,16 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from textwrap import dedent
 import threading
 import time
 
+import psutil
 import pytest
 
 import hermes_dir_acl
 from hermes_cli.gateway_runtime_service import remaining
+from tests.waiting import wait_until
 
 _REAL_PROCESS_IS_ELEVATED = hermes_dir_acl.process_is_elevated
 
@@ -333,6 +336,52 @@ def test_native_windows_spawn_never_retries_without_breakaway(tmp_path, monkeypa
         start.spawn_unmanaged_gateway(tmp_path, deadline=time.monotonic()+5)
     assert len(calls) == 1
     assert calls[0]["creationflags"] == windows_detach_flags()
+
+
+@pytest.mark.platforms("windows")
+def test_unmanaged_spawn_from_terminal_survives_normal_exit(tmp_path):
+    from tools.environments.local import LocalEnvironment, _quote_bash_path
+
+    launcher = tmp_path / "launch.py"
+    pid_file = tmp_path / "child.pid"
+    receipt = tmp_path / "breakaway"
+    child_code = (
+        "import os; from pathlib import Path; from threading import Event; "
+        f"Path({str(receipt)!r}).write_text(os.environ['_HERMES_GATEWAY_BREAKAWAY'], encoding='utf-8'); "
+        "Event().wait(90)"
+    )
+    launcher.write_text(dedent(f"""\
+        from pathlib import Path
+        import sys
+        import time
+        from unittest.mock import patch
+
+        sys.path.insert(0, {str(Path(__file__).resolve().parents[2])!r})
+        from hermes_cli.gateway_runtime_start import spawn_unmanaged_gateway
+
+        child_argv = [{sys._base_executable!r}, "-c", {child_code!r}]
+        with patch("hermes_dir_acl.process_is_elevated", return_value=False), \\
+             patch("hermes_cli.gateway_windows.windowless_gateway_restart_spec",
+                   return_value=(child_argv, None, {{"TEST_GATEWAY_CHILD": "1"}})):
+            child = spawn_unmanaged_gateway(Path({str(tmp_path / "profile")!r}),
+                                            deadline=time.monotonic() + 15)
+        Path({str(pid_file)!r}).write_text(str(child.pid), encoding="utf-8")
+        """), encoding="utf-8")
+    env = LocalEnvironment(cwd=str(tmp_path), timeout=20)
+    try:
+        result = env.execute(f"{_quote_bash_path(sys.executable)} launch.py")
+        assert result["returncode"] == 0, result["output"]
+        wait_until(lambda: receipt.exists() and receipt.stat().st_size, what="gateway launch receipt")
+        assert receipt.read_text(encoding="utf-8") == "0"
+        assert psutil.pid_exists(int(pid_file.read_text(encoding="utf-8")))
+    finally:
+        if pid_file.exists():
+            pid = int(pid_file.read_text(encoding="utf-8"))
+            if psutil.pid_exists(pid):
+                child = psutil.Process(pid)
+                child.kill()
+                child.wait(timeout=5)
+        env.cleanup()
 
 
 def _absent_owner_home(tmp_path, monkeypatch):
