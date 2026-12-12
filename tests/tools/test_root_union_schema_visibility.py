@@ -123,16 +123,17 @@ def _references(node):
 def test_mcp_projection_keeps_composed_requirements_and_nested_wire_names(monkeypatch):
     item = {"type": "object", "properties": {"wire key": {"type": "string"}}, "required": ["wire key"]}
     raw = {
-        "type": "object", "required": ["rows", "gone"],
+        "type": "object", "required": ["rows"],
         "$defs": {"base": {"properties": {"from ref": {"type": "string"}}}},
         "oneOf": [
             {"$ref": "#/$defs/base", "properties": {"a b": {"type": "string"}},
              "allOf": [{"properties": {"rows": {"type": "array", "items": item, "minItems": 1}},
-                        "required": ["from ref"]}]},
+                        "required": ["from ref", "a b"]}]},
             {"properties": {"a@b": {"type": "string"}, "rows": {"type": "array", "items": item, "minItems": 2},
                             "from ref": {"type": "string"}}, "required": ["from ref"]},
         ],
     }
+    original = copy.deepcopy(raw)
     converted = _convert_mcp_schema("probe", SimpleNamespace(name="batch", description="Batch.", inputSchema=raw))
     exposed = sanitize_tool_schemas([{"type": "function", "function": converted}])[0]["function"]["parameters"]
     assert exposed["required"] == ["rows", "from_ref"]
@@ -141,9 +142,11 @@ def test_mcp_projection_keeps_composed_requirements_and_nested_wire_names(monkey
     registry.register(name=converted["name"], toolset="probe", schema=converted, handler=lambda args: "{}")
     monkeypatch.setattr(arg_coercion, "registry", registry)
     wire = arg_coercion.coerce_tool_args(converted["name"], {
-        "from_ref": "x", "a_b_2": "y", "rows": [{"wire_key": "value"}],
+        "from_ref": "x", "a_b_2": "y", "rows": [{"wire_key": "value"}, {"wire_key": "second"}],
     })
-    assert wire == {"from ref": "x", "a@b": "y", "rows": [{"wire key": "value"}]}
+    assert wire == {"from ref": "x", "a@b": "y", "rows": [{"wire key": "value"}, {"wire key": "second"}]}
+    Draft202012Validator(raw).validate(wire)
+    assert raw == original
 
 
 def test_projected_objects_coerce_only_unambiguous_nested_values(monkeypatch):
