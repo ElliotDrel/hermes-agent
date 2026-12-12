@@ -656,6 +656,17 @@ def test_sanitize_title_length_is_measured_after_cleaning():
         sanitize_title(" ".join(["ab"] * MAX_TITLE_LENGTH))
 
 
+def test_rename_acknowledgement_cannot_overwrite_a_newer_user_title(backend, scope_a):
+    sessions = backend.open(scope_a).sessions
+    sid = SessionId("rename")
+    sessions.create(NewSession(session_id=sid, source="discord"))
+    original = sessions.get(sid)
+    assert original is not None
+    assert sessions.rename_if_current(original, "First choice")
+    assert not sessions.rename_if_current(original, "Late acknowledgement")
+    assert sessions.get_title(sid) == "First choice"
+
+
 def test_set_title_applies_the_contract_sanitizer(backend, scope_a):
     store_a = backend.open(scope_a)
     store_a.sessions.create(_new("sfc-title"))

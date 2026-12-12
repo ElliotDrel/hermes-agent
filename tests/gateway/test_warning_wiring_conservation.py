@@ -15,9 +15,11 @@ def test_concrete_gateway_sinks_hide_all_freeform_muted_turn_output():
         scheduled = []
         ctx = TurnContext(source=SessionSource(platform=Platform.TELEGRAM, chat_id="offline"),
             user_config={}, mute_notification_reply=muted)
-        holder = NS(_ctx=ctx, _status_live=lambda: True,
-            _schedule=lambda coro, *args: scheduled.append(coro),
-            _runner=NS(_deliver_platform_notice=lambda *args: "notice-send"))
+        holder = object.__new__(TurnRunner)
+        holder._ctx = ctx
+        holder._status_live = lambda: True
+        holder._schedule = lambda coro, *args: scheduled.append(coro)
+        holder._runner = NS(_deliver_platform_notice=lambda *args: "notice-send")
         with patch("gateway.run._prepare_gateway_status_message", lambda *args: "prepared"), \
              patch("gateway.run._send_or_update_status_coro", lambda *args: "status-send"), \
              patch("gateway.run.render_notice_line", lambda notice: notice.text):

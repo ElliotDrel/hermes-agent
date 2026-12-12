@@ -102,7 +102,9 @@ class TestFormatMessageCodeBlocks:
         sc = SimpleNamespace(accepts_tool_progress=True, on_tool_progress=native_lines.append)
         for consumer in (None, sc):
             ctx = SimpleNamespace(last_progress_msg=[None], repeat_count=[0], progress_queue=queue.Queue())
-            runner = SimpleNamespace(_ctx=ctx, _stream_consumer=lambda c=consumer: c)
+            runner = M()
+            runner._ctx = ctx
+            runner._stream_consumer = lambda c=consumer: c
             for _ in range(4):
                 M._progress_emit(runner, progress)
             if consumer is None:
