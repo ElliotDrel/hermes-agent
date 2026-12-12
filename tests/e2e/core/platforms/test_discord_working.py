@@ -1,4 +1,5 @@
 """A real gateway, SQLite and discord.py against loopback HTTP and WebSocket."""
+import asyncio
 import base64
 import json
 import os
@@ -32,6 +33,15 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
     wire, channel = driver.standin, driver.group_chat_id
     home = Path(os.environ["HERMES_HOME"])
     token = set_hermes_home_override(home)
+    release_download = threading.Event()
+    download = wire._attachment
+
+    async def delayed(request):
+        if request.match_info["filename"] == "meal.png":
+            assert await asyncio.to_thread(release_download.wait, 25)
+        return await download(request)
+
+    monkeypatch.setattr(wire, "_attachment", delayed)
     driver.start()
     try:
         monkeypatch.setattr(Route, "BASE", wire.api_base)
@@ -61,7 +71,7 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
             config["platforms"]["discord"]["extra"]["missed_message_backfill"] = {"enabled": True}
             path.write_text(yaml.safe_dump(config), encoding="utf-8")
             runner = GatewayRunner()
-            runner.session_control_server = GatewayControlServer(home)
+            monkeypatch.setattr(runner, "session_control_server", GatewayControlServer(home), raising=False)
             await initialize_session_authority(runner, profile_id="default", instance_id="test-discord")
             assert await runner.start()
             try:
@@ -82,8 +92,9 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
                         lambda: any(c.params["message_id"] == post.response["id"] for c in wire.calls_of("delete_message")),
                         timeout=10, what="confirmed reply retires its receipt")
                 assert not wire.calls_of("add_reaction")
-                await exercise_queue(driver, home, held, release)
+                await exercise_queue(driver, home, held, release, release_download)
             finally:
+                release_download.set()
                 release.set()
                 await runner.stop()
         with closing(sqlite3.connect(home / "state.db")) as db:
@@ -94,7 +105,7 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
         reset_hermes_home_override(token)
 
 
-async def exercise_queue(driver, home, held, release):
+async def exercise_queue(driver, home, held, release, release_download):
     channel, wire = driver.group_chat_id, driver.standin
     start = len(wire.calls_of("create_message"))
     wire.inbound_message(channel, driver.user_id, "hold meal")
@@ -108,7 +119,8 @@ async def exercise_queue(driver, home, held, release):
         return any(c.params["message_id"] == mid and c.params["emoji"] == mark for c in wire.calls_of(method))
 
     photo = wire.inbound_message(channel, driver.user_id, "", attachments=[wire.attachment("meal.png", PNG, "image/png")])
-    caption = wire.inbound_message(channel, driver.user_id, "plus cheese")
+    caption = wire.inbound_message(channel, driver.user_id, "plus cheese",
+                                   attachments=[wire.attachment("side.png", PNG, "image/png")])
     for mid in (photo["id"], caption["id"]):
         await async_wait_until(lambda: reacted("add_reaction", mid, "1️⃣"), timeout=10, what="same batch number")
     await async_wait_until(lambda: visible("Queue - **1**") and visible("meal.png") and visible("+1"),
@@ -117,12 +129,16 @@ async def exercise_queue(driver, home, held, release):
     last = wire.inbound_message(channel, driver.user_id, "dessert")
     await async_wait_until(lambda: reacted("add_reaction", last["id"], "2️⃣"), timeout=10, what="second number")
     await async_wait_until(lambda: visible("Queue - **2**"), timeout=10, what="two batches")
+    assert wire.calls_of("attachment_download")[-1].params["filename"] == "side.png"
+    release_download.set()
     with closing(sqlite3.connect(home / "state.db")) as db:
         def merged():
             rows = db.execute("SELECT payload_json FROM session_admissions WHERE status = 'queued'")
-            return any(json.loads(row[0])["native_text_v1"]["event"].get("member_ids") ==
-                       [photo["id"], caption["id"]] for row in rows)
+            envelopes = (json.loads(row[0])["native_text_v1"] for row in rows)
+            return any(item["event"].get("member_ids") == [photo["id"], caption["id"]]
+                       and len(item["media"]) == 2 for item in envelopes)
         await async_wait_until(merged, timeout=10, what="ordered IDs committed")
+    assert [c.params["filename"] for c in wire.calls_of("attachment_download")][-2:] == ["side.png", "meal.png"]
     release.set()
     await async_wait_until(lambda: any(c.params["message_id"] == receipt for c in wire.calls_of("delete_message")),
                            timeout=60, what="final delivery")

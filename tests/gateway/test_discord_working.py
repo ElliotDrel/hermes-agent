@@ -25,7 +25,7 @@ def test_queue_overflow_links_and_activity_fit():
 
 
 def test_replay_restores_first_id_and_all_members():
-    envelope = dict(source=SessionSource(platform=Platform.DISCORD, chat_id="2", chat_type="group").to_dict(),
+    envelope: dict = dict(source=SessionSource(platform=Platform.DISCORD, chat_id="2", chat_type="group").to_dict(),
                     timestamp="2026-01-01T00:00:00+00:00", event={"message_id": "3"})
     envelope["source"]["is_bot"] = False
     payload = {"text": "soup", "native_text_v1": envelope}

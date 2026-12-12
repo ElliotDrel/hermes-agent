@@ -489,6 +489,7 @@ class _FakeTextChannel:
         self.id = channel_id
         self.name = name
         self.guild = SimpleNamespace(name=guild_name, id=1)
+        self.send = AsyncMock()
         self.topic = None
 
     def history(self, *args, **kwargs):
@@ -673,13 +674,13 @@ def test_build_slash_event_routes_guild_profile_like_messages(adapter, monkeypat
 async def test_thread_limit_and_draft_receipts(adapter, monkeypatch):
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
     monkeypatch.setenv("DISCORD_AUTO_THREAD", "true")
+    class Limited(OSError):
+        response = SimpleNamespace(status=429, headers={"Retry-After": "45"})
+
     channel = _FakeTextChannel()
-    channel.send = AsyncMock()
     message = _fake_message(channel)
     adapter.config.extra.update(auto_thread=True, require_mention=False)
-    limited = OSError("Too Many Requests")
-    limited.response = SimpleNamespace(status=429, headers={"Retry-After": "45"})
-    message.create_thread = AsyncMock(side_effect=limited)
+    message.create_thread = AsyncMock(side_effect=Limited("Too Many Requests"))
     for content in ("draft", "  /Drafts: bread", "DRAFT dinner"):
         message.content = content
         assert not await adapter._handle_message(message)
@@ -690,7 +691,6 @@ async def test_thread_limit_and_draft_receipts(adapter, monkeypatch):
     message.create_thread.assert_awaited_once()
     channel.send.assert_awaited_once()
     message.channel = _FakeTextChannel(channel_id=543)
-    message.channel.send = AsyncMock()
     assert not await adapter._handle_message(message)
     assert message.create_thread.await_count == 2
 
@@ -706,5 +706,6 @@ async def test_reply_cannot_import_draft_photos(adapter, monkeypatch):
     adapter._collect_attachment_media = AsyncMock(return_value=([], [], [], []))
     await adapter._handle_message(message)
     adapter._collect_attachment_media.assert_awaited_once_with([])
+    assert adapter.handle_message.await_args is not None
     event = adapter.handle_message.await_args.args[0]
     assert event.reply_to_text is None and "private" not in event.text

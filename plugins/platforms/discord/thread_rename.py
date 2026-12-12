@@ -6,6 +6,7 @@ import logging
 from contextlib import nullcontext
 
 from gateway.platforms.base import BasePlatformAdapter
+from persistence import PersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,8 @@ class ThreadTitles:
                 if len(name) > 100:
                     return "Thread names must be 1 to 100 characters."
                 return await self._rename(source, session_id, name, tid, current["name"])
+        except PersistenceError:
+            return "Unable to read this session. The thread name was left alone."
         except (DiscordException, OSError, ValueError):
             return "I could not confirm the Discord thread name. The session title was left alone."
         finally:
@@ -95,7 +98,7 @@ class ThreadTitles:
             return "The thread name changed during the request. Please retry."
         try:
             saved = await asyncio.to_thread(store.sessions.rename_if_current, expected, name)
-        except (ValueError, OSError, RuntimeError):
+        except (PersistenceError, ValueError, OSError):
             saved = False
         if not saved:
             return f"Discord confirmed “{name}”, but I could not update the session title."

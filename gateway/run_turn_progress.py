@@ -155,6 +155,8 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
 
 
 class GatewayTurnProgressMixin:
+    _ctx: TurnContext
+
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
     def _schedule(self, coro, log_message: str, loop=None):

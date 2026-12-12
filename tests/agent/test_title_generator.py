@@ -1024,7 +1024,9 @@ class TestTitlesThroughTheStorageInterface:
 
 def test_regeneration_uses_clean_recent_history(fake_llm):
     from types import SimpleNamespace
-    from agent.title_generator import generate_from_history
+    from agent.title_generator import build_title_input, generate_from_history
+
+    assert build_title_input("oats " * 1200) == "oats " * 1000
 
     def row(role, content):
         return SimpleNamespace(role=role, content=content, tool_calls=None, compressed_summary=False, display_kind=None)

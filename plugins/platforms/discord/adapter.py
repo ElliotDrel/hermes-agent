@@ -28,7 +28,7 @@ import traceback
 from collections import defaultdict
 from contextlib import suppress
 from enum import Enum
-from typing import Callable, Dict, List, Optional, Any, Tuple
+from typing import TYPE_CHECKING, Callable, Dict, List, Literal, Optional, Any, Tuple, cast
 from urllib.parse import quote, urljoin
 
 from agent.async_utils import (consume_detached_task_result as _consume_background_task_result)
@@ -82,7 +82,11 @@ class _Snowflake:
         self.id = id
 
 
-VALID_THREAD_AUTO_ARCHIVE_MINUTES = {60, 1440, 4320, 10080}
+if TYPE_CHECKING:
+    from discord import Thread as DiscordThread
+
+ArchiveMinutes = Literal[60, 1440, 4320, 10080]
+VALID_THREAD_AUTO_ARCHIVE_MINUTES: set[ArchiveMinutes] = {60, 1440, 4320, 10080}
 _DISCORD_COMMAND_SYNC_POLICIES = {"safe", "bulk", "off"}
 _DISCORD_COMMAND_SYNC_STATE_SUBDIR = "gateway"
 _DISCORD_COMMAND_SYNC_STATE_FILENAME = "discord_command_sync_state.json"
@@ -1231,7 +1235,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._working = Displays(self)
         self._thread_retry: dict[int, float] = {}
         archive = str(self.config.extra.get("thread_auto_archive_duration", 10080))
-        self._auto_thread_archive_duration = int(archive) if archive in {"60", "1440", "4320", "10080"} else 10080
+        self._auto_thread_archive_duration: ArchiveMinutes = next(
+            (value for value in VALID_THREAD_AUTO_ARCHIVE_MINUTES if str(value) == archive), 10080)
         self._titles = ThreadTitles(self)
         # Last successful application_info() for self._client; cleared whenever the client is replaced.
         self._app_info: Any = None
@@ -5249,7 +5254,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._thread_retry[parent] = max(deadline, now + (self._extract_discord_retry_after(error) or 60))
         return ThreadFailure.COOLING_DOWN if deadline > now else ThreadFailure.LIMITED
 
-    async def _auto_create_thread(self, message: DiscordMessage) -> discord.Thread | ThreadFailure:
+    async def _auto_create_thread(self, message: DiscordMessage) -> DiscordThread | ThreadFailure:
         parent = message.channel.id
         if self._thread_retry.get(parent, 0) > time.monotonic():
             return ThreadFailure.COOLING_DOWN
@@ -6024,7 +6029,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 getattr(auto_threaded_channel, "_hermes_auto_thread_initial_name", None)
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else (
-                effective_channel.name if is_thread and self.config.extra.get("auto_title_manual_threads") is True else None),
+                cast("DiscordThread", effective_channel).name if is_thread and self.config.extra.get("auto_title_manual_threads") is True else None),
         )
         event = MessageEvent(text=normalized_content, message_type=msg_type, source=source,
                              raw_message=message, message_id=str(message.id), timestamp=message.created_at)
@@ -6042,7 +6047,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                                                  source.chat_type != "dm" and require_mention and not is_free_channel and not in_bot_thread)
         finally:
             if ready is not None and not ready.done():
-                if prepared is None:
+                if prepared is None and event.presentation:
                     event.presentation.drop(event.message_id)
                 ready.set_result(prepared)
         if prepared is None:

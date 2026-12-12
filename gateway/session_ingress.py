@@ -26,7 +26,7 @@ busy_acceptance = ContextVar('busy_acceptance', default=None)
 # Set beside it by a caller that must also know when the row is durably committed (a busy burst's
 # commit task, which command barriers and /restart wait on): ``busy_acceptance`` may already resolve
 # once the input's FIFO position is fixed behind an earlier input of its chat still capturing.
-busy_commit = ContextVar('busy_commit', default=None)
+busy_commit: ContextVar[asyncio.Future | None] = ContextVar('busy_commit', default=None)
 # ``_validate_native`` clauses about the message's own content, safe to name to the sender's chat.
 _CONTENT_CLAUSES = frozenset({
     'text', 'auto_skill', 'channel_prompt', 'channel_context', 'reply_expected',
@@ -544,7 +544,7 @@ async def deliver_response(adapter, event, session_key, response):
                                            metadata, ttl > 0, ttl, results.append)
         await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
                                            record_delivery=results.append)
-    sent = any(getattr(result, 'success', False) for result in results if result is not None)
+    sent = any(result.success for result in results if result is not None)
     if event.presentation:
         event.presentation.record_send(DeliveryVerdict.DELIVERED if sent else DeliveryVerdict.FAILED)
     return sent

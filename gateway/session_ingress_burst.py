@@ -56,6 +56,7 @@ def pending_input_ids(adapter) -> set[str]:
                     ids.update(data.get("member_ids") or [data["message_id"]])
         return ids
 
+
 def reserve(adapter, event, member, present, idle_delay):
     """Claim arrival order before preparation. Only the existing commit chain may dispatch."""
     key = adapter._event_session_key(event)

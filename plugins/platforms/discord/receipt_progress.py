@@ -11,11 +11,13 @@ from gateway.platforms.event import Batch, BatchPhase, DeliveryVerdict, MessageE
 from plugins.platforms.discord.progress_render import Activity, keycap, render
 
 logger = logging.getLogger(__name__)
+_WAITING = (BatchPhase.OPEN, BatchPhase.SEALED, BatchPhase.QUEUED)
 
 
 def preview(event: MessageEvent, attachments) -> Receipt:
     source = event.source
-    channel = source.parent_chat_id if source.auto_thread_created else source.chat_id
+    assert event.message_id is not None
+    channel = source.parent_chat_id if source.auto_thread_created and source.parent_chat_id else source.chat_id
     name = event.text or (f"📎 {attachments[0].filename}" if attachments else event.message_id)
     return Receipt(event.message_id, channel, name)
 
@@ -129,7 +131,6 @@ class Card:
         self.active: Working | None = None
         self.changed = asyncio.Event()
         self.retain = False
-        self.number = 0
 
     def spawn(self, coro):
         task = asyncio.create_task(coro)
@@ -138,8 +139,8 @@ class Card:
 
     def attach(self, batch, mode):
         if mode == "busy":
-            self.number += 1
-            batch = replace(batch, number=self.number)
+            waiting = (t.batch.number for t in self.turns if t.batch.phase in _WAITING)
+            batch = replace(batch, number=max(waiting, default=0) + 1)
         turn = Working(self, batch)
         self.turns[turn] = None
         if not self.active:
@@ -168,14 +169,17 @@ class Card:
             return
         while True:
             batch = turn.batch
-            waiting = member in batch.members and batch.phase in (BatchPhase.OPEN, BatchPhase.SEALED, BatchPhase.QUEUED)
+            waiting = member in batch.members and batch.phase in _WAITING
             wanted = {keycap(batch.number)} - {""} if waiting else set()
             if waiting and batch.phase == BatchPhase.OPEN:
                 wanted.add("⏳")
-            for emoji in sorted(wanted - marks, key=lambda mark: mark != "⏳"):
-                await asyncio.wait_for(self.adapter._add_reaction(message, emoji), 10)
-            for emoji in marks - wanted:
-                await asyncio.wait_for(self.adapter._remove_reaction(message, emoji), 10)
+            try:
+                for emoji in sorted(wanted - marks, key=lambda mark: mark != "⏳"):
+                    await asyncio.wait_for(self.adapter._add_reaction(message, emoji), 10)
+                for emoji in marks - wanted:
+                    await asyncio.wait_for(self.adapter._remove_reaction(message, emoji), 10)
+            except TimeoutError:
+                logger.warning("Reaction change timed out for %s", member.message_id)
             if not waiting:
                 return
             marks = wanted
@@ -184,8 +188,10 @@ class Card:
 
     def body(self):
         active = self.active
-        queue = tuple(t.batch for t in self.turns if t is not active and t.batch.phase in (
-            BatchPhase.OPEN, BatchPhase.SEALED, BatchPhase.QUEUED))
+        assert active is not None
+        waiting = (t.batch for t in self.turns if t is not active and t.batch.phase in _WAITING)
+        # Stable sort leaves reservations in receipt order behind the durable FIFO.
+        queue = tuple(sorted(waiting, key=lambda batch: batch.seq if batch.seq is not None else float("inf")))
         minutes = int((time.monotonic() - active.started) / 60)
         return render(active.batch, queue, self.guild, f"{minutes}m · {active.counters} · {active.status}", active.log)
 

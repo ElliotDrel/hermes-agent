@@ -441,7 +441,7 @@ from gateway.platforms.base_exec_approval import (
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import DeliveryVerdict, MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import DeliveryVerdict, MessageEvent, MessageType, ProcessingOutcome, TurnPresentation
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
@@ -2435,9 +2435,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         from gateway.session_ingress_burst import pending_input_ids
         return pending_input_ids(self)
 
-    def resume_presentation(self, event: MessageEvent):
+    def resume_presentation(self, event: MessageEvent) -> TurnPresentation | None:
         """Restore a display when no live sender survived the admission."""
-        return None
 
     def reserve_input(self, event, member, present, idle_delay):
         from gateway.session_ingress_burst import reserve

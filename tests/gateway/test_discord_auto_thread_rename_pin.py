@@ -147,6 +147,7 @@ async def test_manual_rename_claim_and_confirmation(conversation, tmp_path):
     import weakref
     from gateway.session import SessionSource
     from hermes_cli.plugin_command_dispatch import invoke_plugin_command
+    from persistence import SessionId
     from persistence.conversation.sessions import NewSession, TitleSource
     from persistence_assembly import open_persistence, profile_scope
     from plugins.platforms.discord.thread_rename import rename
@@ -156,7 +157,7 @@ async def test_manual_rename_claim_and_confirmation(conversation, tmp_path):
     await turn(thread, 103)
     assert adapter.handle_message.await_args.args[0].source.auto_thread_initial_name == OPENING
     store = open_persistence(profile_scope(home=tmp_path))
-    session = "food"
+    session = SessionId("food")
     source = SessionSource(platform=Platform.DISCORD, chat_id="800", chat_type="thread", thread_id="800")
     source._transport_adapter_ref = weakref.ref(adapter)
     adapter.set_session_store(SimpleNamespace(_scoped_persistence=lambda: store))
