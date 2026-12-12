@@ -115,7 +115,7 @@ class TestEstimateMessagesTokensRough:
     def test_api_content_substitutes_for_content_not_added_to_it(self):
         """``api_content`` replaces ``content`` on the wire, so count one.
 
-        ``turn_context.substitute_api_content()`` pops the sidecar and
+        ``session_rules.turns.substitute_api_content()`` pops the sidecar and
         overwrites ``content`` at every API-bound build site. Counting both
         doubled the estimate for any message carrying a sidecar.
         """

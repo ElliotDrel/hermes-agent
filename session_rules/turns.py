@@ -186,6 +186,15 @@ def carry_summary_into_replay_sidecars(msg: dict[str, Any], *, prefix: str = "",
             msg["codex_message_items"] = carried
 
 
+def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
+    """Pop the ``api_content`` sidecar and substitute it into ``content`` (keeps the
+    prompt-cache prefix byte-stable). Returns the popped sidecar, or ``None``."""
+    sidecar = api_msg.pop("api_content", None)
+    if isinstance(sidecar, str) and sidecar and api_msg.get("role") in ("user", "assistant"):
+        api_msg["content"] = sidecar
+    return sidecar
+
+
 def drop_stale_api_content(msg: dict[str, Any]) -> None:
     """Invalidate the replay sidecars of a message whose content was rewritten: the converters
     send them instead of ``content``, so a stale one resends what the rewrite changed (cost is one

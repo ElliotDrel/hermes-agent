@@ -21,6 +21,8 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from session_rules.turns import substitute_api_content
+
 logger = logging.getLogger(__name__)
 
 USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
@@ -31,13 +33,16 @@ CONTEXT_ROUTE_MODEL_CONFIG_KEY = "_context_route"
 # Identity of a priced message = the provider-visible fields that round-trip the session DB
 # byte-for-byte. Display/persistence metadata (timestamps, row ids, display kinds) is rewritten
 # on reload and would only ever fail the match closed.
-_FINGERPRINT_KEYS = ("role", "content", "api_content", "tool_call_id", "tool_calls")
+_FINGERPRINT_KEYS = ("role", "content", "tool_call_id", "tool_calls")
 
 
 def message_fingerprint(msg: Any) -> Optional[str]:
     """Stable digest of one transcript message over its provider-visible, persisted fields."""
     if not isinstance(msg, dict):
         return None
+    if "api_content" in msg:
+        msg = dict(msg)
+        substitute_api_content(msg)
     payload = {k: msg.get(k) for k in _FINGERPRINT_KEYS if msg.get(k) is not None}
     try:
         raw = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=True, separators=(",", ":"))

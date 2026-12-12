@@ -2467,7 +2467,7 @@ def _count_image_tokens(msg: dict[str, Any], cost_per_image: int) -> int:
 
 def _wire_message_shadow(msg: dict[str, Any]) -> dict[str, Any]:
     """Shadow of a message holding only what the provider actually receives.
-    * ``api_content`` SUBSTITUTES ``content`` (mirrors ``turn_context.substitute_api_content`` exactly):
+    * ``api_content`` SUBSTITUTES ``content`` (mirrors ``session_rules.turns.substitute_api_content`` exactly):
       only a non-empty STRING sidecar on a user/assistant row displaces content; substituting any
       other shape would UNDERcount — the dangerous direction.
     * Base64 images become a placeholder; ``_count_image_tokens`` charges them flat.
