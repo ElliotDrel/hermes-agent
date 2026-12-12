@@ -74,7 +74,11 @@ def test_consumption_checkpoints_debt_before_unlink_and_producer_death(cell, cla
         Path(sys.argv[2]).write_text(str(os.getpid()), encoding="utf-8")
         while not Path(sys.argv[3]).exists(): time.sleep(.01)
         accepted = consume_planned_stop_marker_for_self()
-        Path(sys.argv[4]).write_text(json.dumps(accepted), encoding="utf-8")
+        # The parent reads as soon as the path exists. Publish only the complete result.
+        result = Path(sys.argv[4])
+        pending = result.with_suffix(".tmp")
+        pending.write_text(json.dumps(accepted), encoding="utf-8")
+        pending.replace(result)
         while True: time.sleep(.05)
     ''', base / "ready", base / "consume", base / "consumed")
     _wait(base / "ready", consumer)
