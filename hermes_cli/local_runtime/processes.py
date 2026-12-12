@@ -121,7 +121,7 @@ def spawn_foreground(cmd, **kwargs) -> subprocess.Popen[str]:
     """Keep Windows containment attached to the process across registry handoff."""
     proc, job = spawn_server(cmd, **kwargs)
     if job is not None:
-        setattr(proc, "_hermes_windows_job", job)
+        proc._hermes_windows_job = job  # ty: ignore[missing-attribute]  # Hermes-owned Popen metadata
     return proc
 
 
