@@ -801,7 +801,6 @@ class GatewayTurnHygieneMixin:
         if not plan.needs_compress:
             return self._bound_hygiene_payload(history, hs, session_entry)
 
-        from gateway.platforms.event import MessageEvent
         display = event.presentation if isinstance(event, MessageEvent) else None
         if display:
             display.activity("Compressing context…")

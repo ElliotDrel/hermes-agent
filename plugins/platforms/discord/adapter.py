@@ -6927,6 +6927,15 @@ _YAML_WEBSOCKET_LIVENESS_KEYS = (
 )
 
 
+def _thread_settings(discord_cfg: dict) -> dict:
+    settings = {}
+    for key, alias in (("auto_title_manual_threads", "rename_manual_threads"),
+                       ("thread_auto_archive_duration", "auto_thread_archive_duration")):
+        if key in discord_cfg or alias in discord_cfg:
+            settings[key] = discord_cfg.get(key, discord_cfg.get(alias))
+    return settings
+
+
 def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     """Translate ``config.yaml`` ``discord:`` keys into env vars (``apply_yaml_config_fn``).
     The adapter reads ``DISCORD_*`` via ``os.getenv()`` at ~50 sites, so this hook owns YAML→env;
@@ -6943,7 +6952,7 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     def _csv(value) -> str:
         return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
-    seeded_extra = {}
+    seeded_extra = _thread_settings(discord_cfg)
     for key, env_key in _YAML_BOOL_ENV_KEYS:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]  # original type: the shared-key loop seeds bools as bools
@@ -6985,10 +6994,6 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]
             _env_default(env_key, str(discord_cfg[key]).lower())
-    for key, alias in (("auto_title_manual_threads", "rename_manual_threads"),
-                       ("thread_auto_archive_duration", "auto_thread_archive_duration")):
-        if key in discord_cfg or alias in discord_cfg:
-            seeded_extra[key] = discord_cfg.get(key, discord_cfg.get(alias))
     backfill_cfg = discord_cfg.get("missed_message_backfill")
     if isinstance(backfill_cfg, dict):
         seeded_extra["missed_message_backfill"] = dict(backfill_cfg)
