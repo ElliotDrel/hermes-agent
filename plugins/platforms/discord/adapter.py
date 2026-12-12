@@ -83,7 +83,7 @@ class _Snowflake:
 
 
 if TYPE_CHECKING:
-    from discord import Thread as DiscordThread
+    from discord.threads import Thread as DiscordThread
 
 ArchiveMinutes = Literal[60, 1440, 4320, 10080]
 VALID_THREAD_AUTO_ARCHIVE_MINUTES: set[ArchiveMinutes] = {60, 1440, 4320, 10080}

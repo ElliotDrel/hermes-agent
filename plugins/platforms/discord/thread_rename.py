@@ -42,7 +42,7 @@ class ThreadTitles:
         return True
 
     async def automatic(self, tid: int, name: str, expected: str | None) -> bool:
-        from discord import DiscordException
+        from discord.errors import DiscordException
 
         if tid in self.claimed:
             return False
@@ -57,7 +57,7 @@ class ThreadTitles:
             self.claimed.remove(tid)
 
     async def manual(self, source, session_id, name):
-        from discord import DiscordException
+        from discord.errors import DiscordException
 
         tid = int(source.thread_id)
         if tid in self.claimed:
