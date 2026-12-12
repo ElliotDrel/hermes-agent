@@ -6,7 +6,7 @@ from uuid import uuid4
 import psutil
 import pytest
 
-from hermes_cli.local_runtime.processes import WindowsForegroundProcess, _WindowsJob
+from hermes_cli.local_runtime.processes import _WindowsJob, foreground_job
 from terminal_backends import environment
 from terminal_backends.local import LocalEnvironment
 from terminal_backends.process_registry import ProcessRegistry
@@ -122,12 +122,13 @@ def test_disarm_failure_keeps_service_and_command_result(tmp_path, monkeypatch, 
     # Keep the shell alive until the child has started, so a slow Git Bash launch
     # cannot be mistaken for a child killed by release.
     proc = env._run_bash(f"sleep {duration} >/dev/null 2>&1 & while [ ! -f ready ]; do sleep .1; done")
-    assert isinstance(proc, WindowsForegroundProcess)
+    job = foreground_job(proc)
+    assert job is not None
 
     def refuse(flags):
         raise OSError("cannot disarm")
 
-    monkeypatch.setattr(proc.job, "_set_limits", refuse)
+    monkeypatch.setattr(job, "_set_limits", refuse)
     try:
         service = wait_until(lambda: _sleeps(duration), timeout=15, what="service startup")[0]
         (tmp_path / "ready").touch()
@@ -135,7 +136,7 @@ def test_disarm_failure_keeps_service_and_command_result(tmp_path, monkeypatch, 
         assert service.is_running()
         assert "Could not disarm" in caplog.text
     finally:
-        proc.job.close()
+        job.close()
         env.cleanup()
     service.wait(timeout=5)
 

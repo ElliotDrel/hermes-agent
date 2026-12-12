@@ -9,14 +9,12 @@ import logging
 import subprocess
 import sys
 import threading
-from typing import TypeVar
 
 import psutil
 
 
 WINDOWS_FOREGROUND_JOB_ENV = "_HERMES_WINDOWS_FOREGROUND_JOB"
 _KILL_ON_JOB_CLOSE = 0x2000
-_PopenT = TypeVar("_PopenT", bound=subprocess.Popen)
 
 
 class _BasicLimits(ctypes.Structure):
@@ -119,16 +117,17 @@ class _WindowsJob:
         self._handle = None
 
 
-class WindowsForegroundProcess(subprocess.Popen):
-    """Foreground process and its containment, including across registry handoff."""
+def spawn_foreground(cmd, **kwargs) -> subprocess.Popen[str]:
+    """Keep Windows containment attached to the process across registry handoff."""
+    proc, job = spawn_server(cmd, **kwargs)
+    if job is not None:
+        setattr(proc, "_hermes_windows_job", job)
+    return proc
 
-    job: _WindowsJob
 
-    @classmethod
-    def spawn(cls, cmd, **kwargs) -> WindowsForegroundProcess:
-        proc, job = _spawn_windows_job(cls, cmd, **kwargs)
-        proc.job = job
-        return proc
+def foreground_job(proc: subprocess.Popen | None) -> _WindowsJob | None:
+    job = getattr(proc, "_hermes_windows_job", None)
+    return job if isinstance(job, _WindowsJob) else None
 
 
 _CREDENTIAL_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_CREDENTIALS")
@@ -169,15 +168,11 @@ def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Pope
         from hermes_cli.process_identity import spawn_owned
 
         return spawn_owned(cmd, purpose="llama-server", **kwargs), None
-    return _spawn_windows_job(subprocess.Popen, cmd, **kwargs)
-
-
-def _spawn_windows_job(popen_type: type[_PopenT], cmd, **kwargs) -> tuple[_PopenT, _WindowsJob]:
     job = _WindowsJob()
     proc = None
     try:
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED
-        proc = popen_type(cmd, **kwargs)
+        proc = subprocess.Popen(cmd, **kwargs)
         job.assign(proc)
         psutil.Process(proc.pid).resume()
         return proc, job

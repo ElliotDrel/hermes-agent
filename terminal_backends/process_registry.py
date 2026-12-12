@@ -22,7 +22,7 @@ _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import windows_hide_flags
-from hermes_cli.local_runtime.processes import WindowsForegroundProcess
+from hermes_cli.local_runtime.processes import foreground_job
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -1157,8 +1157,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return was_running
 
     def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
-        if isinstance(session.process, WindowsForegroundProcess):
-            session.process.job.release()
+        if (job := foreground_job(session.process)) is not None:
+            job.release()
         self._release_finished_handles(session)
         self._write_checkpoint()
         if was_running and session.notify_on_complete:
@@ -1815,8 +1815,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             except Exception:
                 if session.pid:
                     os.kill(session.pid, signal.SIGTERM)
-        elif isinstance(session.process, WindowsForegroundProcess):
-            if not session.process.job.close():
+        elif (job := foreground_job(session.process)) is not None:
+            if not job.close():
                 # The reader can finish between kill_process's exit check and this signal.
                 with session._lock:
                     return self._exit_snapshot(session, "already_exited")
