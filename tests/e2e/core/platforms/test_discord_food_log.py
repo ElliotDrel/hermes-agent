@@ -19,6 +19,7 @@ import pytest
 import yarl
 
 import hermes_yaml as yaml
+from gateway.run import GatewayRunner, _discover_gateway_mcp_tools, _shutdown_mcp_servers_nonblocking
 from hermes_constants import reset_hermes_home_override, set_hermes_home_override
 from tests.e2e.core._pending_fixes import known_failure
 from tests.e2e.core.platforms._drv_discord import DiscordDriver
@@ -145,16 +146,14 @@ def route_discord_sdk(discord_sdk, discord, monkeypatch):
 
 @asynccontextmanager
 async def gateway(home):
-    from gateway.run import GatewayRunner, _discover_gateway_mcp_tools, _shutdown_mcp_servers_nonblocking
-
     # The E2E conftest imports gateway.run before pytest creates this test's home.
     token = set_hermes_home_override(home)
     try:
         runner = GatewayRunner()
         try:
             await _discover_gateway_mcp_tools(runner.config)
-            assert await asyncio.wait_for(runner.start(), 90), "gateway failed to start"
             try:
+                assert await asyncio.wait_for(runner.start(), 90), "gateway failed to start"
                 yield
             finally:
                 await asyncio.wait_for(runner.stop(), 40)
@@ -242,13 +241,15 @@ def prefix_differences(previous, current):
 
 @pytest.mark.asyncio
 async def test_discord_food_log(tmp_path, monkeypatch, subtests):
+    # The E2E conftest supplies a placeholder top-level discord module without the SDK.
+    pytest.importorskip("discord.gateway")
     discord_sdk = pytest.importorskip("discord")
     pytest.importorskip("mcp")
     home = Path(os.environ["HERMES_HOME"])
     driver = DiscordDriver()
-    driver.start()
     model = FoodModel()
     try:
+        driver.start()
         with FakeLLMServer(model, aux=auxiliary_reply) as provider:
             ledger = configure(home, tmp_path, driver, provider, monkeypatch)
             chat = FoodChat(driver, route_discord_sdk(discord_sdk, driver, monkeypatch))
@@ -288,6 +289,8 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
         berries = histories["berries"]
         assert any("[in:oats]" in Director._text(message) for message in berries[:-1])
         assert any(message["role"] == "assistant" and reply("oats") in Director._text(message) for message in berries)
+        assert "Recipe note 0:" in json.dumps(berries)
+        assert "Recipe note " not in json.dumps(histories["yogurt"])
         assert "[in:berries]" in Director._text(berries[-1])
         assert has_image(berries[-1]) or (
             IMAGE_DESCRIPTION in Director._text(berries[-1])
