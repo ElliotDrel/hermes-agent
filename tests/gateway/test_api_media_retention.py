@@ -128,3 +128,17 @@ def test_normalized_native_copy_survives_api_sweep_and_ages_out(owner, monkeypat
     monkeypatch.setattr(media, "_last_sweep", {})
     media.sweep_settled_media(store, now=path.stat().st_mtime + 25 * 3600)
     assert not path.exists() and photo.is_file()
+
+
+def test_hosted_text_can_release_a_document_but_not_a_retained_photo(tmp_path):
+    from session_rules.api_payloads import normalized_image_name
+    from session_rules.media import HOSTED_DOCUMENT_LINE, hosted_document_references
+
+    digest = "a" * 64
+    folder = tmp_path / digest
+    document = folder / "menu.pdf"
+    paths = [folder / normalized_image_name("b" * 64, digest, "image/jpeg"),
+             folder / f"native_{digest[:32]}.jpg", document]
+    payload = {"text": "".join(f"{HOSTED_DOCUMENT_LINE}{path}\n" for path in paths)}
+    assert hosted_document_references("hosted:meal", payload, tmp_path) == [
+        {"path": str(document), "sha256": digest}]

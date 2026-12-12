@@ -10,7 +10,6 @@ from urllib.parse import unquote, urlparse
 
 from agent.file_safety import raise_if_read_blocked
 from agent.image_routing import normalize_image
-from gateway.platforms import base as media_limits
 
 from acp.schema import (
     AudioContentBlock, BlobResourceContents, EmbeddedResourceContentBlock, ImageContentBlock,
@@ -243,7 +242,9 @@ def _extract_text(prompt: list[PromptBlock]) -> str:
 
 def _image_block_to_openai_part(block: ImageContentBlock) -> dict[str, Any] | None:
     """Convert an ACP image content block to OpenAI-style multimodal content."""
-    limit = media_limits.get_inbound_media_max_bytes()
+    from gateway.platforms.base import get_inbound_media_max_bytes  # health: allow PLC0415 -- importing the gateway binds profile paths
+
+    limit = get_inbound_media_max_bytes()
     data, uri = _attr(block, "data"), _attr(block, "uri")
     mime = _attr(block, "mime_type") or "image/png"
     if data:

@@ -89,6 +89,7 @@ def restore_api_images(
         try:
             path = Path(restore_native_media([reference])[0]) if reference is not None else None
         except AuthorityRefusal:
+            logger.warning("Retained API image failed validation during restoration")
             path = None
         raw = _read_native_image(path) if path is not None else None
         if path is None or raw is None:
