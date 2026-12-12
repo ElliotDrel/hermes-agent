@@ -1,5 +1,5 @@
 {
-  "description": "Load an image you can't see yet: a file, a URL, or an image from an earlier session. Images attached to user messages are already in view.",
+  "description": "Inspect an image only when you need details unavailable from the conversation or image description.",
   "name": "vision_analyze",
   "parameters": {
     "properties": {
@@ -12,7 +12,7 @@
         "type": "string"
       },
       "region": {
-        "description": "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel coordinates, applied before any downscaling — the crop keeps full resolution. Use it to zoom into small text or fine detail, including on an attached image.",
+        "description": "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel coordinates, applied before any downscaling — the crop keeps full resolution. Use a known region directly to zoom in on small text or fine detail.",
         "items": {
           "type": "integer"
         },

@@ -967,13 +967,7 @@ VISION_ANALYZE_SCHEMA = {
     # native result says so itself); region keeps its pre-effect guidance — a
     # model that doesn't know crops keep full resolution never zooms.
     "description": (
-        # Dieted (#95681): routing mechanics (native attach vs aux-model text fallback) removed — the route
-        # is automatic and the native path's own tool result says "you can see it natively now"; the schema
-        # doesn't need to predict plumbing.
-        # The old "call it any time the user references an image" sent vision-capable models here for photos
-        # already attached to the message: 280 of 294 #food-log calls in 30 days re-loaded an attached image.
-        "Load an image you can't see yet: a file, a URL, or an image from an earlier session. "
-        "Images attached to user messages are already in view."
+        "Inspect an image only when you need details unavailable from the conversation or image description."
     ),
     "parameters": {
         "type": "object",
@@ -994,8 +988,7 @@ VISION_ANALYZE_SCHEMA = {
                 "description": (
                     "Optional [x1, y1, x2, y2] crop in ORIGINAL-image pixel "
                     "coordinates, applied before any downscaling — the crop "
-                    "keeps full resolution. Use it to zoom into small text or "
-                    "fine detail, including on an attached image."
+                    "keeps full resolution. Use a known region directly to zoom in on small text or fine detail."
                 )
             }
         },

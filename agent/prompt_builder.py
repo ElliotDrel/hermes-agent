@@ -341,12 +341,16 @@ KANBAN_GUIDANCE = (
     "own run; board tasks are for cross-agent handoffs that outlive one API loop."
 )
 
-# Only the line TASK_COMPLETION_GUIDANCE (sent to every model) lacks: the announce-then-stop failure. The former
-# keep-working and use-your-tools sentences repeated it and the execution-discipline block word for word.
 TOOL_USE_ENFORCEMENT_GUIDANCE = (
     "# Tool-use enforcement\n"
-    "When you say you will take an action, make that tool call in the same response. Each response either makes "
-    "progress with tool calls or delivers the final result."
+    "You MUST use your tools to take action — do not describe what you would do or plan to do without actually doing "
+    "it. When you say you will perform an action (e.g. 'I will run the tests', 'Let me check the file', 'I will create "
+    "the project'), you MUST immediately make the corresponding tool call in the same response. Never end your turn "
+    "with a promise of future action — execute it now.\n"
+    "Keep working until the task is actually complete. Do not stop with a summary of what you plan to do next time. If "
+    "you have tools available that can accomplish the task, use them instead of telling the user what you would do.\n"
+    "Every response should either (a) contain tool calls that make progress, or (b) deliver a final result to the "
+    "user. Responses that only describe intentions without acting are not acceptable."
 )
 
 # "muse" = Meta Muse Spark: on defaults it answers in prose with 0 tool calls and the turn closes on
@@ -426,15 +430,14 @@ PARALLEL_TOOL_CALL_GUIDANCE = (
 # DeepSeek/Kimi doing financial math in prose, skipping read-back verification after external writes,
 # "repairing" malformed identifiers, and claiming completeness despite count mismatches — exactly the
 # failure modes this block targets.
-# Dieted: <prerequisite_checks>, <missing_context>, most of <verification> and the keep-working bullets of
-# <tool_persistence> restated TASK_COMPLETION_GUIDANCE and <act_dont_ask>. The read-back rule now accepts a write
-# result that reports the saved state: #food-log history showed 72% of MCP writes (2,012 of 2,781) followed by a
-# redundant read of the record the write had just returned as verified.
 OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "# Execution discipline\n"
     "<tool_persistence>\n"
+    "- Use tools whenever they improve correctness, completeness, or grounding.\n"
+    "- Do not stop early when another tool call would materially improve the result.\n"
     "- If a tool returns empty, partial, or suspiciously narrow results, retry with a broader or different query or "
     "strategy before concluding.\n"
+    "- Keep calling tools until: (1) the task is complete, AND (2) you have verified the result.\n"
     "</tool_persistence>\n\n"
     "<mandatory_tool_use>\n"
     "NEVER answer these from memory or mental computation — ALWAYS use a tool:\n"
@@ -456,13 +459,24 @@ OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "- 'What time is it?' → run `date` (don't guess)\n"
     "Only ask for clarification when the ambiguity genuinely changes what tool you would call.\n"
     "</act_dont_ask>\n\n"
+    "<prerequisite_checks>\n"
+    "- Before taking an action, check whether prerequisite discovery, lookup, or context-gathering steps are needed.\n"
+    "- Do not skip prerequisite steps just because the final action seems obvious.\n"
+    "- If a task depends on output from a prior step, resolve that dependency first.\n"
+    "</prerequisite_checks>\n\n"
     "<verification>\n"
-    "- 'Done' means every named acceptance criterion is verified, and the requested output appears in your "
-    "response.\n"
+    "Before finalizing your response:\n"
+    "- Correctness: does the output satisfy every stated requirement?\n"
+    "- Grounding: are factual claims backed by tool outputs or provided context?\n"
+    "- Formatting: does the output match the requested format or schema?\n"
+    "- Safety: if the next step has side effects (file writes, commands, API calls), confirm scope before executing.\n"
+    "- Completion: 'done' means every named acceptance criterion is verified — never a plausible subset. Completing "
+    "your plan is not itself the answer; the requested output must appear in your response.\n"
     "</verification>\n\n"
     "<external_state_verification>\n"
-    "- A write to an external system (API call, message post, record update) is done when a result shows the saved "
-    "state: the write's own result when it reports that state, else a read-back of the exact target.\n"
+    "- Read back the exact target after an external write unless the result verifies the saved values for that "
+    "target. A success flag or echoed input is insufficient. Recheck if a later change could affect the answer. "
+    "Do not re-verify confirmed internal file edits.\n"
     "- Declared totals in responses (total, reply_count, has_more, '...N more') are hard assertions. If your "
     "enumerated count disagrees, re-fetch or parse programmatically — never finalize on 'go with what I have'.\n"
     "- When building write payloads, set fields explicitly rather than relying on provider defaults that could "
@@ -472,7 +486,14 @@ OPENAI_MODEL_EXECUTION_GUIDANCE = (
     "- Preserve identifiers, commands, and values exactly as given — never 'repair' or normalize a token that fails a "
     "stated format. A successful lookup does not validate a malformed source token; validate format first, then look "
     "up.\n"
-    "</literal_preservation>"
+    "</literal_preservation>\n\n"
+    "<missing_context>\n"
+    "- If required context is missing, do NOT guess or hallucinate an answer.\n"
+    "- Use the appropriate permitted lookup tool when missing information is retrievable (search_files, read_file, "
+    "or an available retrieval/search tool).\n"
+    "- Ask a clarifying question only when the information cannot be retrieved by tools.\n"
+    "- If you must proceed with incomplete information, label assumptions explicitly.\n"
+    "</missing_context>"
 )
 
 
@@ -783,11 +804,13 @@ _WINDOWS_BASH_SHELL_HINT = (
     # no-tmp: ok — illustrates the MSYS path that FAILS for native Windows tools
     "path conversion is disabled here, so `git -C /c/Users/x` or `node /tmp/a.js` fails with 'cannot change to'/'not "
     "found' even though `cd /c/Users/x` (a bash builtin) works. Pass `C:/Users/x`-style forward-slash native paths to "
-    # The pty write-vs-submit trap lives in process_manage's schema, where the call is made.
     # no-tmp: ok — tells the model what NOT to use
     "native tools, and prefer `$LOCALAPPDATA/Temp` (or `$TMPDIR`, which Hermes points at its own scratch dir) for scratch files a native tool must read — never a bare `/tmp`. When "
-    "a CLI offers a non-interactive path (flags, `--with-token`, config files, an OAuth device flow polled with "
-    "curl), prefer it over driving prompts."
+    "answering prompts in a pty background process, use process(submit) — never process(write) with a bare trailing "
+    "newline: Enter on a Windows PTY is a carriage return, and a lone `\\n"
+    "` is not delivered as a line terminator, so the child's prompt silently never returns. When a CLI offers a "
+    "non-interactive path (flags, `--with-token`, config files, an OAuth device flow polled with curl), prefer it over "
+    "driving prompts."
 )
 
 
@@ -1279,7 +1302,7 @@ def _label_visible_entries(visible_entries: list[dict], skills_by_category: dict
 
 def _render_skills_index(
     skills_by_category: dict[str, list[tuple[str, str]]],
-    compact_categories: frozenset[str] | None, available_tools: set[str] | None, unloadable: list[str] = (),
+    compact_categories: frozenset[str] | None, unloadable: list[str] = (),
 ) -> str:
     """Render the ## Skills block; "" when there is nothing to list. *unloadable* names (different skills
     sharing a name AND relative path within one tier — one root or several) get a rename note instead of a row skill_view would refuse."""
@@ -1297,8 +1320,6 @@ def _render_skills_index(
         hidden_note += (f"\n(A copy of {', '.join(unloadable)} is not listed: it shares both its name and its path "
                         "with a different skill in the same skills directory tier (e.g. another external_dirs entry), "
                         "so skill_view cannot load it — rename one.)")
-    # Don't name web_search when the session has no web tools (dangling reference).
-    _basic_tools = "terminal" if available_tools is not None and "web_search" not in available_tools else "web_search or terminal"
     index_lines = []
     for category in sorted(skills_by_category):
         entries = skills_by_category[category]
@@ -1323,23 +1344,15 @@ def _render_skills_index(
         )
     return (
         "## Skills\n"
-        "Before replying, scan the skills below. If a skill matches or is even partially relevant to your "
-        "task, you MUST load it with skill_view(name) and follow its instructions. Err on the side of "
-        "loading — it is always better to have context you don't need than to miss critical steps, pitfalls, "
-        "or established workflows. Skills contain specialized knowledge — API endpoints, tool-specific "
-        "commands, and proven workflows that outperform general-purpose approaches. Load the skill "
-        f"even if you think you could handle the task with basic tools like {_basic_tools}. "
-        "Skills also encode the user's preferred approach, conventions, and quality standards for tasks like "
-        "code review, planning, and testing — load them even for tasks you already know how to do, because "
-        "the skill defines how it should be done here.\n"
+        "Follow the skills that apply to the task. Use skill_view(name) when their instructions are missing "
+        "from context or have changed. Index descriptions alone are not instructions.\n"
         "If a skill has issues, fix it with skill_manage(action='patch').\n"
         "After difficult/iterative tasks, offer to save as a skill. If a skill you loaded was missing steps, "
         "had wrong commands, or needed pitfalls you discovered, update it before finishing.\n"
         "\n"
         "<available_skills>\n"
         + "\n".join(index_lines) + "\n"
-        "</available_skills>\n\n"
-        "Only proceed without loading a skill if genuinely none are relevant to the task."
+        "</available_skills>"
         + hidden_note
     )
 
@@ -1435,7 +1448,7 @@ def _build_skills_system_prompt_inner(
             logger.debug("Could not write skills prompt snapshot: %s", e)
 
     unloadable = sorted({e["name"] for e in visible_entries if not e["load_name"]})
-    result = _render_skills_index(skills_by_category, compact_categories, available_tools, unloadable)
+    result = _render_skills_index(skills_by_category, compact_categories, unloadable)
     with _SKILLS_PROMPT_CACHE_LOCK:
         _SKILLS_PROMPT_CACHE[cache_key] = result
         _SKILLS_PROMPT_CACHE.move_to_end(cache_key)

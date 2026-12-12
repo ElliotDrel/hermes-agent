@@ -85,9 +85,9 @@ suspect relevant cross-session context exists, use session_search
 to recall it before asking them to repeat themselves.
 
 # Tool-use enforcement (for GPT/Codex models only)
-When you say you will take an action, make that tool call in the same
-response. Each response either makes progress with tool calls or
-delivers the final result.
+You MUST use your tools to take action — do not describe what you
+would do or plan to do without actually doing it.
+...
 
 # Layer 3: Honcho static block (when active)
 [Honcho personality/context data]
@@ -108,9 +108,8 @@ delivers the final result.
 - GitHub: alice-dev
 
 # Layer 7: Skills index
-## Skills (mandatory)
-Before replying, scan the skills below. If one clearly matches
-your task, load it with skill_view(name) and follow its instructions.
+## Skills
+Follow the skills that apply to the task. Use skill_view(name) when their instructions are missing from context or have changed. Index descriptions alone are not instructions.
 ...
 <available_skills>
   software-development:
