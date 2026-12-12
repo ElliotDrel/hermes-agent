@@ -5863,11 +5863,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return MessageType.VOICE if self._is_discord_voice_message_attachment(att) else MessageType.AUDIO
         return MessageType.DOCUMENT
 
-    @staticmethod
-    def _reply_target(reference: Any) -> Optional[Any]:
+    def _reply_target(self, reference: Any) -> Optional[Any]:
         """Something with ``.id`` for the replied-to message; duck-typed (test doubles mock ``discord``),
         falling back to a bare snowflake from ``reference.message_id``."""
         _resolved = getattr(reference, "resolved", None)
+        if (str(getattr(reference, "message_id", "")) in self._nonconversational_messages
+                or is_draft(getattr(_resolved, "content", "") or "")):
+            return None
         if getattr(_resolved, "id", None) is not None:
             return _resolved
         _ref_mid = getattr(reference, "message_id", None)
@@ -5987,11 +5989,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        reference = message.reference
-        target = self._reply_target(reference)
-        if target is not None and (str(target.id) in self._nonconversational_messages
-                                   or is_draft(getattr(target, "content", "") or "")):
-            target = None
+        target = self._reply_target(message.reference)
         referenced_attachments = list(getattr(target, "attachments", []) or [])
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):

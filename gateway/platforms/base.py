@@ -2442,12 +2442,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def reserve_input(self, event, member, present, idle_delay):
         from gateway.session_ingress_burst import reserve
-        if event.allow_gateway_control:
-            coerce_plaintext_gateway_command(event)
-        if (self._message_handler and self.gateway_runner and not event.get_command()
-                and not self._drop_unresolved(event) and sender_may_see_activity(self, event)):
-            return reserve(self, event, member, present, idle_delay)
-        return None
+        return reserve(self, event, member, present, idle_delay)
 
     def _text_batch_key(self, event: MessageEvent) -> str:
         """Session-scoped key for text batching (subclasses may override)."""

@@ -19,6 +19,7 @@ import logging
 import time
 
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import sender_may_see_activity
 from hermes_cli.observability.shared_metrics_busy import note_busy_merged, settle_busy_arrival, stamp_busy_arrival
 
 logger = logging.getLogger(__name__)
@@ -59,6 +60,12 @@ def pending_input_ids(adapter) -> set[str]:
 
 def reserve(adapter, event, member, present, idle_delay):
     """Claim arrival order before preparation. Only the existing commit chain may dispatch."""
+    from gateway.platforms.base import coerce_plaintext_gateway_command
+    if event.allow_gateway_control:
+        coerce_plaintext_gateway_command(event)
+    if (not adapter._message_handler or not adapter.gateway_runner or event.get_command()
+            or adapter._drop_unresolved(event) or not sender_may_see_activity(adapter, event)):
+        return None
     key = adapter._event_session_key(event)
     adapter._heal_stale_session_lock(key)
     bursts = _state(adapter, "_shared_bursts")

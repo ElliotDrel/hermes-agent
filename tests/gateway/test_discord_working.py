@@ -1,7 +1,7 @@
 """Observable Working lifecycle across the network and native replay boundaries."""
 import asyncio
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -67,7 +67,7 @@ async def test_late_working_post_requires_confirmed_delivery(verdict):
 
 def test_skipped_documents_keep_both_notices_and_member_ids():
     head = MessageEvent(text="Skipped breakfast.pdf", message_type=MessageType.DOCUMENT, message_id="41")
-    head.presentation = Working(None, Batch("r", (Receipt("41", "2", head.text),)))
+    head.presentation = Working(MagicMock(), Batch("r", (Receipt("41", "2", head.text),)))
     second = MessageEvent(text="Skipped dinner.pdf", message_type=MessageType.DOCUMENT, message_id="42")
     pending = {"r": head}
     merge_pending_message_event(pending, "r", second, merge_text=True)
