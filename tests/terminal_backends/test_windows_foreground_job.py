@@ -119,7 +119,9 @@ def test_abrupt_owner_exit_kills_foreground_job(tmp_path):
 def test_disarm_failure_keeps_service_and_command_result(tmp_path, monkeypatch, caplog):
     env = LocalEnvironment(cwd=str(tmp_path))
     duration = f"45.{uuid4().int}"
-    proc = env._run_bash(f"sleep {duration} >/dev/null 2>&1 &")
+    # Keep the shell alive until the child has started, so a slow Git Bash launch
+    # cannot be mistaken for a child killed by release.
+    proc = env._run_bash(f"sleep {duration} >/dev/null 2>&1 & while [ ! -f ready ]; do sleep .1; done")
     assert isinstance(proc, WindowsForegroundProcess)
 
     def refuse(flags):
@@ -127,13 +129,15 @@ def test_disarm_failure_keeps_service_and_command_result(tmp_path, monkeypatch, 
 
     monkeypatch.setattr(proc.job, "_set_limits", refuse)
     try:
+        service = wait_until(lambda: _sleeps(duration), timeout=15, what="service startup")[0]
+        (tmp_path / "ready").touch()
         assert env._wait_for_process(proc, timeout=10)["returncode"] == 0
-        wait_until(lambda: _sleeps(duration), timeout=5, what="service after disarm failure")
+        assert service.is_running()
         assert "Could not disarm" in caplog.text
     finally:
         proc.job.close()
         env.cleanup()
-    wait_until(lambda: not _sleeps(duration), timeout=5, what="service cleanup")
+    service.wait(timeout=5)
 
 
 @pytest.mark.platforms("windows")
