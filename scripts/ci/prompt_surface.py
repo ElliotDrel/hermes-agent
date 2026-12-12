@@ -80,9 +80,10 @@ def _pin_environment() -> None:
     socket.socket.connect = refuse  # type: ignore[method-assign]
     socket.create_connection = refuse  # type: ignore[assignment]
     socket.getaddrinfo = refuse  # type: ignore[assignment]
-    # Third-party packages pick a native backend at import time from ``sys.platform``
-    # (psutil loads ``_pslinux`` and its POSIX-only imports); load them for the real host first.
+    # Load host-specific backends before the skills pin. Otherwise Windows tries to
+    # import psutil's Linux backend and the gateway lock's POSIX-only fcntl.
     import psutil
+    import gateway.status
     sys.platform = "linux"  # skills index ``platforms:`` gate
 
     import hermes_time
