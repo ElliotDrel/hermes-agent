@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import threading
 from types import SimpleNamespace
@@ -57,10 +58,10 @@ def test_lost_ack_reconciles_before_legacy_marker_fallback(tmp_path, monkeypatch
     _, _, acks = update_cmd_windows._request_socket_pauses([pid], processes, set())
     assert acks == [accepted]
     assert pause.call_args == call(tmp_path, only_if_draining=True)
-    assert status._read_json_file(marker)["intent"] == "update-pause"
+    assert json.loads(marker.read_text(encoding="utf-8"))["intent"] == "update-pause"
     _, _, acks = update_cmd_windows._request_socket_pauses([pid], processes, set())
     assert not acks
-    assert status._read_json_file(marker)["intent"] == "stop"
+    assert json.loads(marker.read_text(encoding="utf-8"))["intent"] == "stop"
 
 
 @pytest.mark.platforms("windows")

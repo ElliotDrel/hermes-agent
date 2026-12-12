@@ -60,6 +60,6 @@ def test_search_patterns_reach_git_bash_tools_verbatim(tmp_path, monkeypatch):
         assert "--multiline" in multiline
         assert multiline[multiline.index("-e") + 1] == r"a\nb"
         assert across.total_count > 0, across.error
-        assert "multiline" in across.warning
+        assert "multiline" in (across.warning or "")
     finally:
         env.cleanup()

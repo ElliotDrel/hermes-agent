@@ -6,7 +6,7 @@ from uuid import uuid4
 import psutil
 import pytest
 
-from hermes_cli.local_runtime.processes import _WindowsJob
+from hermes_cli.local_runtime.processes import WindowsForegroundProcess, _WindowsJob
 from terminal_backends import environment
 from terminal_backends.local import LocalEnvironment
 from terminal_backends.process_registry import ProcessRegistry
@@ -120,6 +120,7 @@ def test_disarm_failure_keeps_service_and_command_result(tmp_path, monkeypatch, 
     env = LocalEnvironment(cwd=str(tmp_path))
     duration = f"45.{uuid4().int}"
     proc = env._run_bash(f"sleep {duration} >/dev/null 2>&1 &")
+    assert isinstance(proc, WindowsForegroundProcess)
 
     def refuse(flags):
         raise OSError("cannot disarm")
