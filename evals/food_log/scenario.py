@@ -1,6 +1,7 @@
 """JSON scenario contract shared by the miner and runner."""
 
 from dataclasses import asdict, dataclass
+from itertools import pairwise
 from pathlib import Path
 from typing import Literal
 
@@ -30,6 +31,8 @@ class Step:
     queued: bool = False
 
     def __post_init__(self):
+        if not isinstance(self.text, str) or not isinstance(self.queued, bool):
+            raise ValueError("Expected message text and a boolean queue flag")
         if self.before not in {"compress", "restart", "continue"}:
             raise ValueError("Unknown scenario action")
         if any(Path(name).name != name or Path(name).suffix.lower() not in {".jpg", ".jpeg", ".png", ".webp"}
@@ -44,6 +47,10 @@ class Case:
 
     @classmethod
     def parse(cls, obj):
+        if set(obj) != {"steps", "kinds"} or any(
+            set(step) - {"text", "expected", "photos", "before", "queued"} for step in obj["steps"]
+        ):
+            raise ValueError("Unknown scenario or step fields")
         steps = tuple(
             Step(text=step["text"], expected=tuple(Write(**w) for w in step["expected"]),
                  photos=tuple(step.get("photos", ())), before=step.get("before", "continue"),
@@ -52,6 +59,10 @@ class Case:
         )
         if not steps or steps[-1].queued:
             raise ValueError("A scenario must end with a reply checkpoint")
+        if not any(step.expected for step in steps) or any(not w.args for step in steps for w in step.expected):
+            raise ValueError("Review each case and supply nonempty expected write arguments")
+        if any(a.queued and b.before != "continue" for a, b in pairwise(steps)):
+            raise ValueError("Finish a queued burst before compression or restart")
         return cls(tuple(obj["kinds"]), steps)
 
     def json(self):

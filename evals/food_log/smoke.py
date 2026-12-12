@@ -46,7 +46,7 @@ async def verify(home, wire, channel, driver, budget):
     acks, delivered = observe([mid], events, [r["content"] for r in replies(home, 0)])
     stats = measurements(home, channel, [mid])
     print("Offline metrics", stats, "reply count", delivered, flush=True)
-    assert delivered == 1 and acks and stats["persisted"] == 1
+    assert delivered == 1 and not acks and stats["persisted"] == 1
     assert stats["input_tokens"] and stats["per_turn"]["by_tool"][FOOD] == 1
     print("Archived gateway, fake Discord, guarded provider and stdio ledger passed.")
 

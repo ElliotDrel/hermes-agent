@@ -1,18 +1,20 @@
 """Run only the archived ref in a disposable Python environment and profile."""
 
 import asyncio
+import ctypes
 import json
 import os
+import signal
 import subprocess
 import sys
 import time
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
 
-import psutil
 import hermes_yaml as yaml
+from hermes_cli.update_lock import CREATE_SUSPENDED, assign_to_job, new_kill_on_close_job, resume_suspended_child
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -25,10 +27,27 @@ class Build:
     python: Path
 
 
+def protected(path):
+    roots = [Path.home() / "Hermes-Workspace"]
+    if local := os.environ.get("LOCALAPPDATA"):
+        roots.append(Path(local) / "hermes")
+    if profile := os.environ.get("HERMES_HOME"):
+        roots.append(Path(profile))
+    # Reject known production paths lexically, before any stat or symlink lookup.
+    absolute = Path(os.path.abspath(path))
+    if any(absolute.is_relative_to(root) for root in roots):
+        return True
+    resolved = absolute.resolve()
+    return any(resolved.is_relative_to(root) for root in roots)
+
+
 def environment(home):
     # No inherited provider, bot, MCP, proxy, config or profile selectors.
-    env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "PATH",
-                                    "TEMP", "TMP", "TMPDIR", "LANG") if k in os.environ}
+    env = {k: os.environ[k] for k in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT", "LANG") if k in os.environ}
+    env["PATH"] = os.pathsep.join(
+        entry for entry in os.get_exec_path() if entry and not protected(Path(entry))
+    )
+    env.update(TEMP=str(home), TMP=str(home), TMPDIR=str(home))
     env.update(HOME=str(home), USERPROFILE=str(home), HERMES_HOME=str(home),
                HERMES_RUNTIME_DIR=str(home / "runtime"), HERMES_DISABLE_LAZY_INSTALLS="1",
                PYTHONUTF8="1", PYTHONNOUSERSITE="1", APPDATA=str(home), LOCALAPPDATA=str(home))
@@ -36,6 +55,8 @@ def environment(home):
 
 
 def build(ref, root):
+    if any(protected(path) for path in (root, ROOT, Path(sys.executable))):
+        raise ValueError("Use a separate checkout, test interpreter and temporary directory")
     sha = subprocess.check_output(["git", "rev-parse", "--verify", "--end-of-options", ref + "^{commit}"],
                                   cwd=ROOT, text=True, timeout=30).strip()
     tree = root / "src"
@@ -49,8 +70,6 @@ def build(ref, root):
     env["UV_PROJECT_ENVIRONMENT"] = str(venv)
     cmd = [sys.executable, "-m", "pm.build_env", "--source", ".", "--out", str(venv),
            "--extra", "discord", "--extra", "mcp"]
-    if cache := os.environ.get("UV_CACHE_DIR"):
-        cmd.extend(["--cache", cache])
     subprocess.run(cmd, env=env, cwd=tree, check=True, timeout=900)
     return Build(sha, tree, venv / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))
 
@@ -91,6 +110,33 @@ def connected(home, started):
             and state.get("platforms", {}).get("discord", {}).get("state") == "connected")
 
 
+@contextmanager
+def process_tree(command, home, env):
+    # Hold the tree independently of the gateway PID, even if it crashes first.
+    job = new_kill_on_close_job(0) if os.name == "nt" else None
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            command, cwd=home, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, creationflags=CREATE_SUSPENDED if job else 0,
+            start_new_session=not job,
+        )
+        if job:
+            assign_to_job(job, proc)
+            resume_suspended_child(proc)
+        yield proc
+    finally:
+        if job:
+            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))
+        if proc is not None:
+            if not job:
+                with suppress(ProcessLookupError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait(timeout=10)
+
+
 @asynccontextmanager
 async def gateway(runtime, home, channel, driver, token, key, standin=None):
     env = environment(home)
@@ -103,26 +149,11 @@ async def gateway(runtime, home, channel, driver, token, key, standin=None):
         env.update({k: v for k, v in standin.items() if k.startswith("HERMES_STANDIN_")})
     env["PYTHONPATH"] = os.pathsep.join(paths)
     started = time.time()
-    with (home / "gateway.out").open("ab") as log:
-        proc = await asyncio.create_subprocess_exec(
-            runtime.python, HERE / "launch.py", "gateway", "run", cwd=home, env=env,
-            stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
-        )
-    try:
+    command = [runtime.python, HERE / "launch.py", "gateway", "run"]
+    with process_tree(command, home, env) as proc:
         async with asyncio.timeout(480):
             while not connected(home, started):
-                if proc.returncode is not None:
+                if proc.poll() is not None:
                     raise RuntimeError("Isolated gateway failed to start")
                 await asyncio.sleep(0.25)
         yield proc
-    finally:
-        if proc.returncode is None:
-            processes = [psutil.Process(proc.pid)]
-            processes.extend(processes[0].children(recursive=True))
-            for child in reversed(processes):
-                if child.is_running():
-                    child.terminate()
-            _, alive = await asyncio.to_thread(psutil.wait_procs, processes, timeout=5)
-            for child in alive:
-                child.kill()
-            await asyncio.wait_for(proc.wait(), 10)

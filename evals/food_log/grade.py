@@ -1,7 +1,7 @@
 """Per-checkpoint exact-once grading and aggregate sandbox measurements."""
 
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
 from statistics import median
 
@@ -11,22 +11,37 @@ from .snapshot import readonly
 
 
 def landed(home):
-    return [json.loads(line) for path in home.glob("*.jsonl")
+    return [json.loads(line) for path in (home / "carb-manager.jsonl", home / "whoop-journal.jsonl") if path.exists()
             for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
 def exactly_once(expected, actual):
     if len(expected) != len(actual):
         return False
-    unmatched = actual.copy()
-    for write in sorted(expected, key=lambda w: -len(w.args)):
-        for item in unmatched:
-            if item["tool"] == write.tool and write.args.items() <= item["args"].items():
-                unmatched.remove(item)
-                break
-        else:
-            return False
-    return True
+    operations = [item["args"]["operation_id"] for item in actual if "operation_id" in item["args"]]
+    if len(set(operations)) != len(operations):
+        return False
+    # An initially valid subset match may need to move to accommodate a later write.
+    assigned = {}
+
+    def match(write, seen):
+        for index, item in enumerate(actual):
+            if index in seen or item["tool"] != write.tool or not write.args.items() <= item["args"].items():
+                continue
+            seen.add(index)
+            if index not in assigned or match(assigned[index], seen):
+                assigned[index] = write
+                return True
+        return False
+
+    return all(match(write, set()) for write in expected)
+
+
+def checkpoints(home):
+    with closing(readonly(home / "state.db")) as db:
+        return {row[0] for row in db.execute(
+            "SELECT timestamp FROM messages WHERE role='user' AND _compressed_summary=1"
+        )}
 
 
 def replies(home, after):
@@ -41,7 +56,8 @@ def replies(home, after):
 def measurements(home, channel, inputs):
     total = Counter()
     tools = Counter()
-    seen = set()
+    roots = {}
+    seen = defaultdict(set)
     persisted = set()
     summaries = set()
     dates = []
@@ -49,8 +65,9 @@ def measurements(home, channel, inputs):
         for session in db.execute("""
             SELECT s.*,coalesce(p.prompt,s.system_prompt,'') AS prompt FROM sessions s
             LEFT JOIN system_prompts p ON p.hash=s.system_prompt_hash
-            WHERE source='discord' AND chat_id=? ORDER BY started_at
+            WHERE source='discord' AND chat_id=? ORDER BY started_at, s.id
         """, (str(channel),)):
+            root = roots[session["id"]] = roots.get(session["parent_session_id"], session["id"])
             total.update(usage(db, session))
             dates.append((day(session["started_at"]), DATE.search(session["prompt"])))
             for row in db.execute("""
@@ -62,8 +79,8 @@ def measurements(home, channel, inputs):
                 elif row["role"] == "user":
                     persisted.add(row["platform_message_id"])
                 for call in json.loads(row["tool_calls"] or "[]"):
-                    if call["id"] not in seen:
-                        seen.add(call["id"])
+                    if call["id"] not in seen[root]:
+                        seen[root].add(call["id"])
                         tools.update(name for name, _ in expand(call["function"]))
     correct_date = bool(dates) and all(
         match and match[1] == dates[0][0].strftime("%A, %B %d, %Y") for _, match in dates)
@@ -73,7 +90,7 @@ def measurements(home, channel, inputs):
 
 def score(stats):
     n = stats["turns"]
-    checks = (stats["writes_exact"], stats["replies"] == n, stats["persisted"] == n,
+    checks = (stats["writes_exact"] and stats["writes"] > 0, stats["replies"] == n, stats["persisted"] == n,
               stats["date_correct"], stats["compression_ok"])
     ack = stats["ack_ms"]
     per = stats["per_turn"]
@@ -102,7 +119,10 @@ def summarize(rows):
             for (ref, case), runs in groups.items()]
 
 
-def comparison(rows):
+def comparison(rows, planned):
+    actual = {(r["ref"], r["case"], r["repeat"]) for r in rows}
+    if not planned or len(rows) != len(planned) or actual != planned:
+        raise ValueError("Incomplete or duplicate benchmark runs")
     # A single failed run must stay visible even when the median is perfect.
     scores = {}
     for ref in dict.fromkeys(row["ref"] for row in rows):

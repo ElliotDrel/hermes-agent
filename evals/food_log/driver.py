@@ -1,6 +1,7 @@
 """Observe Discord delivery, including edits to a Working message and uncached reactions."""
 
 import asyncio
+import re
 import time
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -23,23 +24,25 @@ def observe(inputs, events, replies):
     acks = {}
     visible = {}
     for event in events:
-        if event.parent and event.parent not in inputs:
+        if event.parent is not None and event.parent not in inputs:
             continue
-        eligible = [mid for mid in inputs if sent_ms(mid) <= event.at]
-        if not eligible:
-            continue
-        # Never credit a single unthreaded post to every message in a burst.
-        mid = event.parent or eligible[0]
-        acks.setdefault(mid, event.at - sent_ms(mid))
-        if not event.reaction:
-            visible[event.message] = event.text
-    # A progress post or error notice alone cannot prove delivery of a model answer.
+        if event.reaction:
+            if event.parent in inputs and event.at >= sent_ms(event.parent):
+                acks.setdefault(event.parent, event.at - sent_ms(event.parent))
+        elif any(event.at >= sent_ms(mid) for mid in inputs):
+            visible[event.message] = (event.parent, event.text.strip())
     remaining = list(visible.values())
     delivered = 0
+    matched = set()
     for reply in replies:
-        for text in remaining:
-            if reply.strip()[:60] in text:
-                remaining.remove(text)
+        text = reply.strip()
+        if not text or re.match(r"(?i)^(?:working\b|error\b|\u26a0|\u274c)", text):
+            continue
+        for parent, content in remaining:
+            if content == text and parent not in matched:
+                if parent is not None:
+                    matched.add(parent)
+                remaining.remove((parent, content))
                 delivered += 1
                 break
     return list(acks.values()), delivered
@@ -60,8 +63,13 @@ class Driver(discord.Client):
             self.events.append(Event(sent_ms(message.id), message.id, ref.message_id if ref else None,
                                      message.content))
 
-    async def on_message_edit(self, before, after):
-        await self.on_message(after)
+    async def on_raw_message_edit(self, payload):
+        if payload.channel_id != self.target or "content" not in payload.data:
+            return
+        for event in reversed(self.events):
+            if event.message == payload.message_id:
+                self.events.append(Event(event.at, event.message, event.parent, payload.data["content"]))
+                break
 
     async def on_raw_reaction_add(self, payload):
         if payload.user_id == self.bot and payload.channel_id == self.target:
