@@ -10,7 +10,8 @@ import logging
 import sys
 from typing import Any, List, Optional
 
-from agent.delegation_context import is_delegated_child_context
+from gateway import session_context
+from tools.environments import sandbox_scope
 from tools.process_registry_notifications import should_surface_notification
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -107,19 +108,19 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
     return process_registry.spawn_via_env(env=env, **common)
 
 
+def _can_deliver_completion() -> bool:
+    # No notification consumer binds a hosted sandbox, so its events cannot be delivered.
+    return session_context.async_delivery_supported() and sandbox_scope.hosted_scope() is None
+
+
 def _apply_async_support(proc_session, result_data, notify_on_complete, watch_patterns):
     """Finite sessions (stateless HTTP, one-shot Kanban workers) can't route a
     completion back after the turn ends: drop the flags and tell the agent to
     poll. Otherwise stamp gateway routing. Returns (notify, watch_patterns)."""
     if not (notify_on_complete or watch_patterns):
         return notify_on_complete, watch_patterns
-    from gateway.session_context import async_delivery_supported, get_session_env
-    from tools.environments.sandbox_scope import hosted_scope
-
-    # A hosted agent's process is invisible outside its scope, and no notification consumer binds
-    # that scope (the gateway watcher and every drain pass over it), so its notice could never land.
-    if async_delivery_supported() and hosted_scope() is None:
-        _stamp_gateway_routing(proc_session, get_session_env)
+    if _can_deliver_completion():
+        _stamp_gateway_routing(proc_session, session_context.get_session_env)
         return notify_on_complete, watch_patterns
     result_data["notify_on_complete"] = False
     result_data["notify_unsupported"] = _ASYNC_UNSUPPORTED_NOTE
@@ -225,7 +226,6 @@ def spawn_background_process(
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
             from agent.delegation_context import is_delegated_child_context
-            from tools.process_registry_notifications import should_surface_notification
             surface = should_surface_notification({
                 "owner_task_id": proc_session.owner_task_id, "task_id": proc_session.task_id,
             })
@@ -276,10 +276,9 @@ _YIELDED_NOTICE = " You will be notified when it exits (notify_on_complete)."
 
 
 def _yield_notification_receipt(session) -> dict:
-    """What the adopted session will really deliver: the flag the registry stamped on it (it is
-    cleared where async delivery is unsupported) and, for a delegated child, the live policy."""
+    """Match the consumer's ownership check even when a child runs in a separate process."""
     receipt = {"notify_on_complete": bool(session.notify_on_complete)}
-    if receipt["notify_on_complete"] and is_delegated_child_context() and not should_surface_notification(
+    if receipt["notify_on_complete"] and not should_surface_notification(
             {"owner_task_id": session.owner_task_id, "task_id": session.task_id}):
         receipt["notification_suppressed"] = True
     return receipt
@@ -308,7 +307,7 @@ def yield_to_background_handler(
         session = process_registry.adopt_local(
             proc, command=command, cwd=cwd, task_id=effective_task_id,
             owner_task_id=task_id or effective_task_id, session_key=session_key,
-            output_so_far=output_so_far)
+            output_so_far=output_so_far, notify_on_complete=_can_deliver_completion())
         _stamp_routing_if_gateway(process_registry, session, session_key)
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
@@ -320,10 +319,8 @@ def yield_to_background_handler(
 
 def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:
     """Route the adopted session's completion like a normal notify_on_complete spawn."""
-    from gateway.session_context import async_delivery_supported, get_session_env
-    if not async_delivery_supported():
-        session.notify_on_complete = False
+    if not session.notify_on_complete:
         return
-    _stamp_gateway_routing(session, get_session_env)
+    _stamp_gateway_routing(session, session_context.get_session_env)
     if session.watcher_platform:
         _register_completion_watcher(process_registry, session, session_key)
