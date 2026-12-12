@@ -421,6 +421,17 @@ def _import_pillow_for_resize():
     return Image
 
 
+def _has_real_transparency(img) -> bool:
+    """A palette may mark entries transparent that no pixel actually uses."""
+    if img.mode == "P" and "transparency" in img.info:
+        alpha = img.info["transparency"]
+        counts = img.histogram()
+        if isinstance(alpha, int):
+            return 0 <= alpha < len(counts) and counts[alpha] > 0
+        return any(count and opacity < 255 for count, opacity in zip(counts, alpha))
+    return "A" in img.getbands() and img.getchannel("A").getextrema()[0] < 255
+
+
 def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
                               max_base64_bytes: int = _RESIZE_TARGET_BYTES,
                               max_dimension: Optional[int] = None,
@@ -467,9 +478,12 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         logger.info("Pillow cannot open image for resizing: %s", exc)
         return data_url
 
-    # Alpha (including palette transparency) always keeps PNG, even with force_jpeg.
-    is_png = any(("A" in img.getbands(), "transparency" in img.info,
-                  mime_type == "image/png" and not force_jpeg))
+    # Real transparency keeps PNG even with force_jpeg (JPEG would flatten it to black); an
+    # opaque RGBA screenshot has nothing to protect and takes the JPEG path.
+    if img.mode != "P" and "transparency" in img.info:
+        img = img.convert("RGBA")  # Resolve a color key before resampling changes pixel values.
+    has_transparency = _has_real_transparency(img)
+    is_png = has_transparency or (mime_type == "image/png" and not force_jpeg)
     pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
     if not is_png and img.mode not in {"RGB", "L"}:
         img = img.convert("RGB")

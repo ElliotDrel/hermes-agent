@@ -64,6 +64,22 @@ _POINTER_INDEX = re.compile(r"0|[1-9][0-9]*")
 _BAD_POINTER_ESCAPE = re.compile(r"~(?![01])")
 
 
+def _pointer_target(pointer: str, root_schema: dict) -> Any:
+    target: Any = root_schema
+    for raw_token in pointer.split("/")[1:]:
+        if _BAD_POINTER_ESCAPE.search(raw_token):
+            return None
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and token in target:
+            target = target[token]
+        elif isinstance(target, list) and _POINTER_INDEX.fullmatch(token) and int(token) < len(target):
+            # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
+            target = target[int(token)]
+        else:
+            return None
+    return target
+
+
 def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] | None = None) -> Any:
     """Follow a document-local ``$ref`` in *schema* against *root_schema*, for dispatch-time
     decisions (argument coercion, key unrenaming). Remote, malformed or dangling refs come back
@@ -82,18 +98,7 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
     if ref in seen:
         return schema
 
-    target: Any = root_schema
-    for raw_token in pointer.split("/")[1:]:
-        if _BAD_POINTER_ESCAPE.search(raw_token):
-            return schema
-        token = raw_token.replace("~1", "/").replace("~0", "~")
-        if isinstance(target, dict) and token in target:
-            target = target[token]
-        elif isinstance(target, list) and _POINTER_INDEX.fullmatch(token) and int(token) < len(target):
-            # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
-            target = target[int(token)]
-        else:
-            return schema
+    target = _pointer_target(pointer, root_schema)
     if not isinstance(target, dict):
         return schema
 
@@ -261,7 +266,10 @@ def _sanitize_single_tool(tool: dict) -> dict:
         fn["parameters"] = _empty_object()
         return out
     name = fn.get("name", "<tool>")
-    top = _normalize_schema_node(_preserve_root_union_properties(params), path=name)
+    projected = _preserve_root_union_properties(params)
+    if any(key in params for key in _TOP_LEVEL_FORBIDDEN_KEYS):
+        projected = _preserve_removed_root_refs(projected, params)
+    top = _normalize_schema_node(projected, path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
     if not isinstance(top.get("properties"), dict):
@@ -286,6 +294,35 @@ def _strip_ref_siblings(node: Any) -> Any:
 
 
 _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
+
+
+def _preserve_removed_root_refs(node: Any, root: dict, seen: frozenset = frozenset()) -> Any:
+    """Inline only pointers whose targets disappear when strict providers lose root keywords."""
+    if isinstance(node, list):
+        return [_preserve_removed_root_refs(child, root, seen) for child in node]
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#"):
+        pointer = unquote(ref[1:])
+        if pointer.startswith("/") and pointer.split("/", 2)[1] in _TOP_LEVEL_FORBIDDEN_KEYS:
+            siblings = {k: v for k, v in node.items() if k != "$ref"}
+            target = _pointer_target(pointer, root)
+            if pointer in seen or not isinstance(target, (dict, bool)):
+                node = siblings  # A cyclic or missing target cannot survive removal.
+            else:
+                # Siblings constrain the target independently, even for overlapping keywords.
+                node = {"allOf": [target, siblings]} if siblings else target
+                return _preserve_removed_root_refs(node, root, seen | {pointer})
+    return {key: _preserve_ref_child(key, value, root, seen) for key, value in node.items()}
+
+
+def _preserve_ref_child(key: str, value: Any, root: dict, seen: frozenset) -> Any:
+    if (key in _SCHEMA_MAP_KEYS or key == "dependencies") and isinstance(value, dict):
+        return {name: _preserve_removed_root_refs(child, root, seen) for name, child in value.items()}
+    if key in _SCHEMA_CHILD_KEYS:
+        return _preserve_removed_root_refs(value, root, seen)
+    return value
 
 
 def _preserve_root_union_properties(params: dict) -> dict:
