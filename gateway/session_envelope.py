@@ -261,6 +261,14 @@ async def prepare_native(runner, event):
     return _snapshot_native(runner, frozen, provenance, fresh_roles, encoded_source, media)
 
 
+def _member_ids(ids, message_id):
+    if (not isinstance(ids, (tuple, list)) or len(ids) < 2
+            or any(not isinstance(mid, str) or not mid.strip() or len(mid) > 256 for mid in ids)
+            or len(set(ids)) != len(ids) or ids[0] != message_id):
+        raise ValueError("invalid native message member IDs")
+    return tuple(ids)
+
+
 def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_source=None, media=None):
     if encoded_source is None:
         encoded_source = _validate_native(runner, event, provenance, fresh_roles)
@@ -284,6 +292,8 @@ def _snapshot_native(runner, event, provenance, fresh_roles=False, encoded_sourc
     # its fingerprint. Explicit context (including an empty skill list) is exact.
     envelope['event'].update({name: deepcopy(getattr(event, name)) for name in _CONTEXT_FIELDS
                               if getattr(event, name) is not None})
+    if event.member_ids:
+        envelope["event"]["member_ids"] = list(_member_ids(event.member_ids, event.message_id))
     if event.inherit_channel_pin is True:  # synthetic goal/resume turn reuses the session's pins (#126109)
         envelope['event']['inherit_channel_pin'] = True
     if metadata := _native_metadata(event):
@@ -344,6 +354,8 @@ def restore_native(payload, runner=None):
                         message_type=MessageType(envelope.get('message_type', 'text')),
                         media_urls=restore_native_media(envelope.get('media', [])),
                         **deepcopy(envelope['event']))
+    if "member_ids" in envelope["event"]:
+        event.member_ids = _member_ids(event.member_ids, event.message_id)
     from gateway.session_moa_turn import restore_moa_turn
     restore_moa_turn(envelope, event)
     if 'webhook_delivery' in envelope:

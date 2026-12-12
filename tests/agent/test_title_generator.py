@@ -1020,3 +1020,22 @@ class TestTitlesThroughTheStorageInterface:
         assert title == "Subagent: Audit the billing module"
         assert handle.sessions.get_title("sess-1") == title
         assert store.method_calls == []
+
+
+def test_regeneration_uses_clean_recent_history(fake_llm):
+    from types import SimpleNamespace
+    from agent.title_generator import build_title_input, generate_from_history
+
+    assert build_title_input("oats " * 1200) == "oats " * 1000
+
+    def row(role, content):
+        return SimpleNamespace(role=role, content=content, tool_calls=None, compressed_summary=False, display_kind=None)
+
+    fake_llm.push_aux(Text("Counting Breakfast Calories"))
+    rows = [row("user", "x" * 12000), row("tool", "private"), row("user", "/skill private"),
+            row("user", "[System note: private]"), row("user", "[Triggering message id: private]"), row("assistant", "Have more oats")]
+    assert generate_from_history(rows) == "Counting Breakfast Calories"
+    messages = fake_llm.aux_requests()[-1]["messages"]
+    assert "Title Case" in messages[0]["content"]
+    history = messages[-1]["content"]
+    assert len(history) == 10000 and "private" not in history and history.endswith("Have more oats")

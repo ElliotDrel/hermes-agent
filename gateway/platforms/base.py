@@ -164,6 +164,8 @@ def _reply_anchor_for_event(event) -> str | None:
         # A synthetic wake's message_id is its producer identity, not a platform id (Telegram int()s
         # it; #52694). A Slack reaction handoff is a new top-level message, not a thread reply.
         return None
+    if platform == "discord" and isinstance(event, MessageEvent) and event.member_ids:
+        return event.member_ids[-1]
     if platform == "telegram" and thread_id:
         # Forum topics route by topic metadata (no reply); DM-topic lanes reply to the triggering
         # message — replying to the topic seed/anchor can render outside the active lane.
@@ -439,7 +441,7 @@ from gateway.platforms.base_exec_approval import (
     card_shows_whole_command, render_exec_approval)
 from gateway.platforms.base_streaming_tts import (
     AudioFormat, StreamingTTSHandle, streaming_tts_should_skip_whole_file, streaming_tts_turn_key)
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import DeliveryVerdict, MessageEvent, MessageType, ProcessingOutcome, TurnPresentation
 from gateway.warning_notifications import diagnostic_wake_muted
 from hermes_cli.observability.shared_metrics_gateway import records_delivery, stop_reply_clock
 from hermes_cli.home_data_layout import CREDENTIAL_STORE_DIRS, HOME_ENV_FILES, SECRET_CACHE_STORES
@@ -1694,7 +1696,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                     delattr(existing, attr)
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
-        if merge_text and both_text:
+        if merge_text and (both_text or existing.presentation):
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_turn_input(event)
@@ -2421,6 +2423,27 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), group_sessions_per_user=extra.get("group_sessions_per_user", True),
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
 
+    def conversation_store(self, source: SessionSource):
+        """Resolve session data for the routed conversation, including a satellite profile."""
+        return session_db_for_source(self._session_store, source)
+
+    def session_title(self, source: SessionSource, session_id: str, requested: str):
+        from agent.title_generator import generate_from_history
+        from persistence.conversation.sessions import sanitize_title
+        name = requested or generate_from_history(self.conversation_store(source).messages.read_transcript(session_id))
+        return sanitize_title(name)
+
+    def pending_input_ids(self) -> set[str]:
+        from gateway.session_ingress_burst import pending_input_ids
+        return pending_input_ids(self)
+
+    def resume_presentation(self, event: MessageEvent) -> TurnPresentation | None:
+        """Restore a display when no live sender survived the admission."""
+
+    def reserve_input(self, event, member, present, idle_delay):
+        from gateway.session_ingress_burst import reserve
+        return reserve(self, event, member, present, idle_delay)
+
     def _text_batch_key(self, event: MessageEvent) -> str:
         """Session-scoped key for text batching (subclasses may override)."""
         return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra)
@@ -2465,15 +2488,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
     async def _flush_text_batch(self, key: str) -> None:
-        """Wait for the quiet period, then dispatch the batch for ``key``.
-
-        Two races share this body. (1) ``_enqueue_text_event`` cancels the prior flush task
-        on each new chunk; when ``Task.cancel()`` lands after ``sleep()`` already completed,
-        CancelledError is delivered at the *next* await — after a superseded task would have
-        popped the event, so the successor finds nothing and the message is lost. The identity
-        check therefore runs synchronously between the sleep and the pop. (2) A cancel that
-        lands while the dispatch is in flight would abort the agent turn (#12444), so the
-        dispatch is shielded and the outer CancelledError swallowed."""
+        """Only the latest timer can pop a batch. Check ownership before any await, then shield
+        dispatch so a late timer cancellation cannot abort the turn (#12444)."""
         current_task = asyncio.current_task()
         try:
             await asyncio.sleep(self._text_batch_delay_for(self._pending_text_batches.get(key)))
@@ -2612,9 +2628,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         callers leave it). Used by the stream consumer's fresh-final cleanup to remove stale
         previews.
 
-        Used by the stream consumer's fresh-final cleanup path (see openclaw/openclaw#72038) to remove
-        long-lived preview messages after sending the completed reply as a fresh message so the platform's
-        visible timestamp reflects completion time.
         """
         return False
 
@@ -4175,6 +4188,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, session_key, text_content, metadata,
             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
         record_delivery(result)
+        if event.presentation:
+            event.presentation.record_send(DeliveryVerdict.DELIVERED if result.success else DeliveryVerdict.FAILED)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
 
@@ -4318,8 +4333,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     async def _process_message_in_task(self, event: MessageEvent, session_key: str) -> None:
         """Body of ``_process_message_background``."""
-        delivery_attempted = delivery_succeeded = False  # feeds the processing-complete hook
-
+        delivery_attempted = delivery_succeeded = False
         def _record_delivery(result):
             nonlocal delivery_attempted, delivery_succeeded
             if result is not None:
@@ -4400,15 +4414,14 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
-            # Clean up the per-turn streaming-TTS flag.
+            if event.presentation and delivery_attempted and event.presentation.verdict == DeliveryVerdict.NO_REPLY:
+                event.presentation.record_send(DeliveryVerdict.DELIVERED if delivery_succeeded else DeliveryVerdict.FAILED)
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),
                 event=event) or "")
             await self._run_processing_hook(
                 "on_processing_complete", event,
                 ProcessingOutcome.SUCCESS if processing_ok else ProcessingOutcome.FAILURE)
-            # Force-flush an unfired debounce timer so this task hands off to a fresh drain task.
-            # Clear the Event BEFORE the stop-typing await so concurrent inbound sees a live guard.
             await self._flush_text_debounce_now(session_key)
             if session_key in self._pending_messages:
                 pending_event = self._pending_messages[session_key]
@@ -4423,6 +4436,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                 return  # Drain task owns the session now.
         except asyncio.CancelledError:
             expected = asyncio.current_task() in self._expected_cancelled_tasks
+            if event.presentation:
+                event.presentation.verdict = DeliveryVerdict.CANCELLED
             await self._run_processing_hook(
                 "on_processing_complete", event,
                 ProcessingOutcome.CANCELLED if expected else ProcessingOutcome.FAILURE)
@@ -4453,15 +4468,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _requeue_backoff_delay(self, session_key: str, pending_event: MessageEvent,
                                dispatched_event: MessageEvent) -> float:
-        """Delay before re-dispatching the queued follow-up.
-
-        Only the event this task just dispatched coming straight back backs off: the same
-        ``message_id``, or for an id-less event the same ``timestamp`` (rewrite-hook
-        ``dataclasses.replace`` copies keep both; a genuine new message gets a fresh timestamp).
-        The handler put it back because the session is busy elsewhere, and re-dispatching it at
-        once hot-loops for the whole busy window (#123229). Any other follow-up resets the counter
-        and runs immediately. The first bounce stays immediate (restart auto-resume relies on one
-        self-bounce), then back off exponentially to a cap. Defers, never drops."""
+        """Defer repeated bounces of the same message (or timestamp for id-less messages).
+        Restart resume needs one immediate bounce. A genuinely new input resets the backoff (#123229)."""
         # The identical object always matches too: its id equals itself, and when empty the
         # timestamp comparison does.
         same = (pending_event.message_id == dispatched_event.message_id
@@ -4516,18 +4524,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _cleanup_finished_session_task(
         self, session_key: str, interrupt_event: Optional[asyncio.Event]) -> None:
-        """Release a finished owner task's guard, dropping its ``_session_tasks`` entry ONLY if the
-        guard was released: after a concurrent guard swap the done-task entry lets
-        ``_session_task_is_stale`` heal the orphan.
-
-        Release-then-conditional-delete is the #48300 fix: when a concurrent path (reset/new command, drain
-        handoff) swapped ``_active_sessions[key]`` to a different guard, ``_release_session_guard`` skips on
-        the guard mismatch and the lock stays installed. If we deleted ``_session_tasks`` unconditionally
-        (the old order), ``_session_task_is_stale`` would later see no owner task and report "not stale", so
-        the orphaned guard would never be healed — a permanent session deadlock. Keeping the done-task entry
-        when the guard survives lets the on-entry self-heal detect the stale lock and clear it on the next
-        inbound message.
-        """
+        """Drop the owner task only if its guard was released. After a concurrent guard swap
+        the stale-lock check needs the finished task to detect and heal the orphan (#48300)."""
         self._release_session_guard(session_key, guard=interrupt_event)
         if session_key not in self._active_sessions:
             self._session_tasks.pop(session_key, None)

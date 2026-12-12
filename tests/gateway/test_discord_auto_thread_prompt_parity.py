@@ -28,8 +28,9 @@ class _Thread:
         self.guild = parent.guild
         self.archived = False
 
-    async def edit(self, *, name: str, reason: str | None = None) -> None:
+    async def edit(self, *, name: str, reason: str | None = None):
         self.name = name
+        return self
 
 
 def _message(channel: object, message_id: int, *, mention: bool) -> SimpleNamespace:
@@ -49,7 +50,7 @@ async def test_auto_thread_first_turn_pins_the_threads_topic(monkeypatch: pytest
     parent = SimpleNamespace(id=700, name="ops", topic="Incident triage", guild=guild)
     thread = _Thread(parent)
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
-    adapter._client = SimpleNamespace(user=_BOT, get_channel=lambda _: thread)
+    adapter._client = SimpleNamespace(user=_BOT, fetch_channel=AsyncMock(return_value=thread))
     adapter._text_batch_delay_seconds = 0
     adapter._discord_history_backfill = lambda: False
     adapter._auto_create_thread = AsyncMock(return_value=thread)

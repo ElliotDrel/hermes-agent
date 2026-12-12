@@ -87,3 +87,20 @@ async def test_queued_followup_persists_authored_text():
     kwargs = runner._run_agent.await_args.kwargs
     assert kwargs["message"] == f"{note}\n\nthe follow-up"
     assert kwargs["persist_user_message"] == "the follow-up"
+
+
+@pytest.mark.asyncio
+async def test_merged_note_and_reply_target_the_latest_member(monkeypatch):
+    from gateway.platforms.base import _reply_anchor_for_event
+
+    monkeypatch.setattr("gateway.session._discord_tools_loaded", lambda: True)
+    runner = _runner()
+    event = MessageEvent(text="oats and berries", source=_discord_source(), message_id="21", member_ids=("21", "22"))
+    model = await runner._prepare_inbound_message_text(event=event, source=event.source, history=[])
+    assert isinstance(model, str)
+    assert "message id: `22` (merged 2 messages)" in model
+    _, stored, _ = runner._hmwa_apply_message_timestamp(event, model)
+    assert stored == event.text
+    assert _reply_anchor_for_event(event) == "22"
+    event.reply_anchor_override = "20"
+    assert _reply_anchor_for_event(event) == "20"

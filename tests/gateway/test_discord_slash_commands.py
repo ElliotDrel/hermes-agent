@@ -58,6 +58,7 @@ def _ensure_discord_mock():
         ext_mod.commands = commands_mod
 
         sys.modules["discord"] = discord_mod
+        sys.modules.setdefault("discord.errors", SimpleNamespace(DiscordException=type("DiscordException", (Exception,), {})))
         sys.modules.setdefault("discord.ext", ext_mod)
         sys.modules.setdefault("discord.ext.commands", commands_mod)
 
@@ -439,12 +440,13 @@ async def test_auto_create_thread_strips_mention_syntax_from_name(adapter):
     message = SimpleNamespace(
         content="<@&1490963422786093149> <@555> please help <#123>",
         create_thread=AsyncMock(return_value=thread),
-        channel=SimpleNamespace(send=AsyncMock()),
+        channel=SimpleNamespace(id=12, send=AsyncMock()),
         author=SimpleNamespace(display_name="Jezza"),
     )
 
     await adapter._auto_create_thread(message)
 
+    assert message.create_thread.await_args.kwargs["auto_archive_duration"] == 10080
     name = message.create_thread.await_args[1]["name"]
     assert "<@" not in name, f"role/user mention leaked: {name!r}"
     assert "<#" not in name, f"channel mention leaked: {name!r}"
@@ -456,9 +458,10 @@ async def test_rename_thread_edits_only_when_current_name_matches(adapter):
     thread = SimpleNamespace(
         id=999,
         name="raw user prompt",
-        edit=AsyncMock(),
+        edit=AsyncMock(return_value=SimpleNamespace(name="Semantic Session Title")),
     )
-    adapter._client.get_channel = lambda _id: thread
+    adapter._client.get_channel = lambda _id: SimpleNamespace(name="stale name")
+    adapter._client.fetch_channel.return_value = thread
 
     result = await adapter.rename_thread(
         "999",
@@ -488,6 +491,7 @@ class _FakeTextChannel:
         self.id = channel_id
         self.name = name
         self.guild = SimpleNamespace(name=guild_name, id=1)
+        self.send = AsyncMock()
         self.topic = None
 
     def history(self, *args, **kwargs):
@@ -666,3 +670,77 @@ def test_build_slash_event_routes_guild_profile_like_messages(adapter, monkeypat
     assert thread_event.source.guild_id == "1"
     assert thread_event.source.parent_chat_id == "100"
     assert thread_event.source.profile == "work"
+
+
+@pytest.mark.asyncio
+async def test_thread_limit_and_draft_receipts(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "true")
+    class Limited(OSError):
+        response = SimpleNamespace(status=429, headers={"Retry-After": "45"})
+
+    channel = _FakeTextChannel()
+    message = _fake_message(channel)
+    adapter.config.extra.update(auto_thread=True, require_mention=False)
+    message.create_thread = AsyncMock(side_effect=Limited("Too Many Requests"))
+    for content in ("draft", "  /Drafts: bread", "DRAFT dinner"):
+        message.content = content
+        assert not await adapter._handle_message(message)
+    message.create_thread.assert_not_called()
+    message.content = "drafting a plan"
+    assert not await adapter._handle_message(message)
+    assert not await adapter._handle_message(message)
+    message.create_thread.assert_awaited_once()
+    channel.send.assert_awaited_once()
+    message.channel = _FakeTextChannel(channel_id=543)
+    assert not await adapter._handle_message(message)
+    assert message.create_thread.await_count == 2
+
+    message.channel = _FakeTextChannel(channel_id=544)
+    message.create_thread = AsyncMock(side_effect=OSError("direct create failed"))
+    message.channel.send.side_effect = Limited("Too Many Requests")
+    await adapter._auto_create_thread(message)
+    await adapter._auto_create_thread(message)
+    message.create_thread.assert_awaited_once()
+    message.channel.send.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("content", [" /draft: private", "Working: private"])
+async def test_reply_cannot_import_draft_or_progress(adapter, monkeypatch, content):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    message = _fake_message(_FakeTextChannel(), content="eat this")
+    message.reference = SimpleNamespace(message_id=30, resolved=SimpleNamespace(
+        id=30, content=content, attachments=[SimpleNamespace(filename="private.jpg", content_type="image/jpeg")]))
+    adapter._nonconversational_messages = {"30"} if "Working" in content else set()
+    adapter.handle_message = AsyncMock()
+    adapter._collect_attachment_media = AsyncMock(return_value=([], [], [], []))
+    await adapter._handle_message(message)
+    adapter._collect_attachment_media.assert_awaited_once_with([])
+    assert adapter.handle_message.await_args is not None
+    event = adapter.handle_message.await_args.args[0]
+    assert event.reply_to_text is None and "private" not in event.text
+
+
+@pytest.mark.asyncio
+async def test_reservation_sees_the_quote_before_media_preparation(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    message = _fake_message(_FakeTextChannel(), content="another serving")
+    message.reference = SimpleNamespace(message_id=30, resolved=SimpleNamespace(id=30, content="oats"))
+    message.attachments = [SimpleNamespace(filename="meal.jpg", content_type="image/jpeg")]
+    seen = []
+
+    def reserve(event, *args):
+        seen.append(("reserve", *event.reply_context()[:2]))
+
+    async def collect(attachments):
+        seen.append(("download", attachments[0].filename))
+        return [], [], [], []
+
+    adapter.reserve_input = reserve
+    adapter._collect_attachment_media = collect
+    adapter.handle_message = AsyncMock()
+    await adapter._handle_message(message)
+    assert seen == [("reserve", "30", "oats"), ("download", "meal.jpg")]

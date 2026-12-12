@@ -934,6 +934,9 @@ class SessionRepository(Protocol):
         """Remove a row nobody was admitted against, with its transcript and without retiring the id; returns the removed ids, ``(session_id,)`` when the row existed and empty when nothing was removed. A row with an admission or worker execution takes ``delete`` instead and returns its removed ids, so the caller runs ``after_sessions_removed`` for them as after a ``delete``; ``media_root`` goes to that ``delete``."""
         ...
 
+    def rename_if_current(self, expected: SessionRecord, title: str) -> bool:
+        """Commit an acknowledged rename unless a user decision or session end intervened."""
+
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:
         """Write a user title (empty clears it and its source); True when the row changed. A compression ancestor, a retired canonical Bot Chat (hidden or visible, by the rule ``get_by_title`` skips it under) or an empty ended ghost yields its title; any other holder raises :class:`TitleConflict`. Renaming the hidden canonical Bot Chat raises :class:`CanonicalTitleLocked`."""
         ...

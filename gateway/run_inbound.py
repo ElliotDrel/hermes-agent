@@ -53,10 +53,11 @@ _RELAY_MEDIA_PREFIX = "relay_media_"
 _UNKNOWN_ATTACHMENT_NAME = "(original filename unknown)"
 
 
-def discord_triggering_note(message_id: Any) -> str:
+def discord_triggering_note(message_id: Any, members: tuple[str, ...] = ()) -> str:
     """Model-facing routing note for a Discord turn (rides the API-bound user message only)."""
+    suffix = f" (merged {len(members)} messages)" if members else ""
     return (
-        f"[Triggering message id: `{message_id}` — use as `message_id` for reply/react/pin "
+        f"[Triggering message id: `{members[-1] if members else message_id}`{suffix} — use as `message_id` for reply/react/pin "
         f"via the discord tools.]"
     )
 
@@ -70,7 +71,7 @@ def strip_discord_triggering_note(event: Any, message_text: Any) -> Any:
     message_id = getattr(event, "message_id", None)
     if not message_id or not isinstance(message_text, str):
         return message_text
-    prefix = f"{discord_triggering_note(message_id)}\n\n"
+    prefix = f"{discord_triggering_note(message_id, event.member_ids if isinstance(event, MessageEvent) else ())}\n\n"
     return message_text.removeprefix(prefix)
 
 
@@ -1707,7 +1708,7 @@ class GatewayInboundMixin(
         ):
             from gateway.session import _discord_tools_loaded as _disc_tools_loaded
             if _disc_tools_loaded():
-                message_text = f"{discord_triggering_note(event.message_id)}\n\n{message_text}"
+                message_text = f"{discord_triggering_note(event.message_id, event.member_ids)}\n\n{message_text}"
         return message_text
 
     async def _inbound_model_context_length(self, source: SessionSource, session_key: str) -> int:

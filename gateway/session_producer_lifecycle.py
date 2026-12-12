@@ -79,13 +79,21 @@ class _Bracket:
 async def _open(authority, row, event):
     """The bracket of a producer-admitted row starting to execute, else None: an adapter that
     renders neither typing nor the processing hooks (a webhook) is left alone."""
-    turns = _turns(authority)
-    if row['admission_id'] not in turns:
-        return None
     from gateway.platforms.base import BasePlatformAdapter
+    turns = _turns(authority)
+    restored = row['admission_id'] not in turns
+    if restored and (event.presentation or event._adapter_drains_after or event.internal
+                     or "native_text_v1" not in row.get("payload", {})):
+        return None
+    adapter = authority.runner._adapter_for_source(event.source)
+    if restored:
+        if not isinstance(adapter, BasePlatformAdapter):
+            return None
+        event.presentation = adapter.resume_presentation(event)
+        if not event.presentation:
+            return None
     from gateway.profile_scope_prefetch import prefetched_delivery_scopes
     from gateway.run_turn_followup_ack import _followup_processing_hooks_apply
-    adapter = authority.runner._adapter_for_source(event.source)
     typing = adapter is not None and type(adapter).send_typing is not BasePlatformAdapter.send_typing
     hooks = _followup_processing_hooks_apply(adapter, event)
     if not (typing or hooks):
@@ -134,7 +142,9 @@ async def producer_turn(authority, row, event, captured):
         outcome = _executed_outcome(captured)
     finally:
         await bracket.stop_typing()
-        if outcome is not ProcessingOutcome.SUCCESS:
+        if outcome is not ProcessingOutcome.SUCCESS and not (
+                event.presentation and (row["admission_id"] in authority.pending_deliveries
+                                        or row["admission_id"] in _observed(authority))):
             await close_producer_turn(authority, row['admission_id'], outcome)
 
 

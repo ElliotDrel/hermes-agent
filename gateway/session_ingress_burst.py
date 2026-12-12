@@ -19,6 +19,7 @@ import logging
 import time
 
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.platforms.helpers import sender_may_see_activity
 from hermes_cli.observability.shared_metrics_busy import note_busy_merged, settle_busy_arrival, stamp_busy_arrival
 
 logger = logging.getLogger(__name__)
@@ -33,6 +34,121 @@ class _Burst:
     timer: asyncio.Task | None = None
     commit: asyncio.Task | None = None
     absorbed: list = field(default_factory=list)
+    preparing: list[asyncio.Future] = field(default_factory=list)
+    idle_delay: float | None = None
+    stop_epoch: int = 0
+
+
+def pending_input_ids(adapter) -> set[str]:
+    """Backfill must never replay an input still owned by the profile's FIFO."""
+    from gateway.session_authorities import active_authority, owner_scope
+    from gateway.session_persistence import authority_persistence
+    authority = active_authority(adapter.gateway_runner)
+    if authority is None:
+        return set()
+    with owner_scope(authority):
+        admissions = authority_persistence(authority).admissions
+        pending = frozenset({"queued", "started", "unknown"})
+        ids = set()
+        for sid in admissions.pending_targets(statuses=pending):
+            for row in admissions.list(session_id=sid):
+                data = row.payload.get("native_text_v1", {}).get("event", {})
+                if data.get("message_id"):
+                    ids.update(data.get("member_ids") or [data["message_id"]])
+        return ids
+
+
+def reserve(adapter, event, member, present, idle_delay):
+    """Claim arrival order before preparation. Only the existing commit chain may dispatch."""
+    from gateway.platforms.base import coerce_plaintext_gateway_command
+    if event.allow_gateway_control:
+        coerce_plaintext_gateway_command(event)
+    if (not adapter._message_handler or not adapter.gateway_runner or event.get_command()
+            or adapter._drop_unresolved(event) or not sender_may_see_activity(adapter, event)):
+        return None
+    key = adapter._event_session_key(event)
+    adapter._heal_stale_session_lock(key)
+    bursts = _state(adapter, "_shared_bursts")
+    burst = bursts.get(key)
+    runner = adapter.gateway_runner
+    busy = key in adapter._active_sessions or holds_busy_burst(adapter, key) or runner._is_session_running(key)
+    now = time.monotonic()
+    if burst and not _can_join(adapter, burst, event, idle_delay):
+        _flush(adapter, key, burst)
+        burst = None
+    if burst is None:
+        event.presentation = present(key, event, member, "busy" if busy else "idle")
+        burst = bursts[key] = _Burst(event, asyncio.get_running_loop().create_future(), now, now,
+                                    idle_delay=None if busy else idle_delay, stop_epoch=runner._route_stop_epoch(key))
+        burst.done.add_done_callback(_report_refusal)
+    else:
+        burst.head.absorb_reply_context(event)
+        event.presentation = burst.head.presentation
+        event.presentation.receive(member)
+        if burst.idle_delay is not None:
+            burst.idle_delay = idle_delay
+    if burst.idle_delay is None:
+        stamp_busy_arrival(adapter, event)
+    ready = asyncio.get_running_loop().create_future()
+    burst.preparing.append(ready)
+    burst.last_ts = now
+    _arm(adapter, key, burst)
+    if burst.idle_delay == 0 or (busy and adapter._busy_text_mode != "queue"):
+        _flush(adapter, key, burst)
+    return ready
+
+
+def _can_join(adapter, burst, event, idle_delay):
+    # As in dispatch_busy_burst, only the timer seals a compatible burst. A delayed loop
+    # can service the next input before the timer callback even after its deadline.
+    return (bool(burst.preparing) and (burst.idle_delay is None or idle_delay > 0)
+            and adapter._can_merge_text_debounce_events(burst.head, event))
+
+
+def _report_refusal(done):
+    if not done.cancelled() and (error := done.exception()):
+        logger.error("Reserved burst was refused", exc_info=error)
+
+
+async def _prepare_reserved(adapter, key, burst):
+    from gateway.platforms.base import merge_pending_message_event
+    from gateway.session_ingress import dispatch_shared_busy
+
+    display = burst.head.presentation
+    prepared = [event for event in await asyncio.gather(*burst.preparing) if event is not None]
+    if not prepared:
+        return  # each failed preparation withdrew its own member
+    if burst.stop_epoch != adapter.gateway_runner._route_stop_epoch(key):
+        display.cancel(burst.head)
+        return
+    head, *rest = prepared
+    for event in rest:
+        merge_pending_message_event({key: head}, key, event, merge_text=True)
+        if burst.idle_delay is None:
+            note_busy_merged(head, event)
+    if not adapter._shared_runtime_owns_input(head):
+        # A standalone runner has no admission rows. Its owning task is the delivery barrier.
+        if adapter._busy_text_mode == "queue" and (owner := adapter._session_tasks.get(key)):
+            await asyncio.wait({owner})
+        if burst.stop_epoch != adapter.gateway_runner._route_stop_epoch(key):
+            display.cancel(head)
+            return
+        await adapter.handle_message(head)
+    elif burst.idle_delay is not None and key not in adapter._active_sessions:
+        # A following reservation must also wait for the first turn's media capture and commit.
+        from gateway.session_ingress import busy_commit
+        committed = asyncio.get_running_loop().create_future()
+        token = busy_commit.set(committed)
+        try:
+            head._gateway_accepted = adapter._start_session_processing(head, key)
+        finally:
+            busy_commit.reset(token)
+        if head._gateway_accepted:
+            await asyncio.wait({committed, adapter._session_tasks[key]}, return_when=asyncio.FIRST_COMPLETED)
+    else:
+        await dispatch_shared_busy(adapter, head, key, durable=True)
+    if not head._gateway_accepted:
+        display.drop()
 
 
 def _kind(adapter, event):
@@ -81,7 +197,7 @@ async def dispatch_busy_burst(adapter, event, session_key):
     stamp_busy_arrival(adapter, event)
     kind, bursts = _kind(adapter, event), _state(adapter, '_shared_bursts')
     while (burst := bursts.get(session_key)) is not None:
-        if kind is not None and kind == _kind(adapter, burst.head) and adapter._can_merge_text_debounce_events(
+        if not burst.preparing and kind is not None and kind == _kind(adapter, burst.head) and adapter._can_merge_text_debounce_events(
                 burst.head, event):
             merge_pending_message_event({session_key: burst.head}, session_key, event, merge_text=kind == 'text')
             burst.absorbed.append(event)
@@ -126,6 +242,9 @@ def _arm(adapter, session_key, burst):
     delay = max(0.0, min(burst.last_ts + adapter._busy_text_debounce_seconds,
                          burst.first_ts + adapter._busy_text_hard_cap_seconds) - time.monotonic())
 
+    if burst.idle_delay is not None:
+        delay = burst.idle_delay
+
     async def fire():
         await asyncio.sleep(delay)
         await asyncio.shield(_flush(adapter, session_key, burst))
@@ -135,6 +254,8 @@ def _arm(adapter, session_key, burst):
 def _flush(adapter, session_key, burst):
     """Start committing ``burst`` (once), after any earlier commit for the route."""
     if burst.commit is None:
+        if burst.preparing:
+            burst.head.presentation.seal()
         bursts, tails = _state(adapter, '_shared_bursts'), _state(adapter, '_shared_burst_commits')
         if bursts.get(session_key) is burst:
             del bursts[session_key]
@@ -152,6 +273,8 @@ async def _commit(adapter, session_key, burst, previous):
     if previous is not None:
         await asyncio.wait({previous})
     try:
+        if burst.preparing:
+            return await _prepare_reserved(adapter, session_key, burst)
         # Durable: this task is what the chat's next burst, a command barrier and /restart wait on, so
         # it ends once the row is committed, not when its FIFO position is fixed behind a capture.
         await dispatch_shared_busy(adapter, burst.head, session_key, durable=True)
@@ -166,6 +289,8 @@ def _settle(burst, task):
     """Every absorbed caller sees the merged admission's outcome, refusal or cancellation."""
     if burst.done.done():
         return
+    if burst.preparing and (task.cancelled() or task.exception()):
+        burst.head.presentation.drop()
     if task.cancelled():
         burst.done.cancel()
     elif task.exception() is not None:
@@ -214,5 +339,7 @@ def discard_busy_burst(adapter, session_key):
     burst = adapter.__dict__.get('_shared_bursts', {}).pop(session_key, None)
     if burst is not None:
         burst.timer.cancel()
+        if burst.preparing:
+            burst.head.presentation.cancel(burst.head)
         settle_busy_arrival(burst.head, discarded=True)
         burst.done.done() or burst.done.set_result(None)

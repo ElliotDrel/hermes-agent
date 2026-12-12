@@ -150,6 +150,15 @@ class SessionTitlesConfigMixin:
         row["title_source"] = source if clean else None
         return [*([freed] if freed else []), str(session_id)]
 
+    def rename_if_current(self, expected: SessionRecord, title: str) -> bool:
+        row = self._table(self._backend.scope).get(expected.session_id)
+        if row is None or row["ended_at"] is not None or sanitize_title(title) != title:
+            return False
+        if TitleSource.USER in (expected.title_source, row["title_source"]):
+            if (row["title"], row["title_source"]) != (expected.title, expected.title_source):
+                return False
+        return self.set_title(expected.session_id, title)
+
     def set_title(self, session_id: SessionId, title: Optional[str]) -> bool:
         scope = self._backend.scope
         return bool(self._write_title(scope, session_id, title, TitleSource.USER))

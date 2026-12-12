@@ -451,10 +451,10 @@ class GatewayTopicThreadsMixin:
     # ── Discord auto-thread lanes ───────────────────────────────────────────────────────────
 
     def _is_discord_auto_thread_lane(self, source: SessionSource) -> bool:
-        """Return True only for Discord threads Hermes just auto-created."""
+        """The adapter pins an initial name only for threads eligible for automatic titles."""
         return (
             source.platform == Platform.DISCORD and source.chat_type == "thread"
-            and bool(getattr(source, "auto_thread_created", False)) and bool(source.thread_id)
+            and bool(source.thread_id)
             and bool(getattr(source, "auto_thread_initial_name", None))
         )
 

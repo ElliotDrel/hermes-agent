@@ -10,7 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Protocol, cast
 
 from gateway.session import SessionSource
 
@@ -64,6 +64,62 @@ class MessageType(Enum):
     DOCUMENT = "document"
     STICKER = "sticker"
     COMMAND = "command"  # /command style
+
+
+class DeliveryVerdict(Enum):
+    NO_REPLY = "no_reply"
+    DELIVERED = "delivered"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class BatchPhase(Enum):
+    OPEN = "open"
+    SEALED = "sealed"
+    QUEUED = "queued"
+    RUNNING = "running"
+    AWAITING_DELIVERY = "awaiting_delivery"
+    SETTLED = "settled"
+    DROPPED = "dropped"
+
+
+@dataclass(frozen=True)
+class Receipt:
+    message_id: str
+    channel_id: str
+    preview: str
+
+
+@dataclass(frozen=True)
+class Batch:
+    route: str
+    members: tuple[Receipt, ...]
+    phase: BatchPhase = BatchPhase.OPEN
+    number: int = 0
+    seq: int | None = None
+
+
+class TurnPresentation(Protocol):
+    """One input's optional display, shared by its executing copy and delivery owner."""
+
+    verdict: DeliveryVerdict = DeliveryVerdict.NO_REPLY
+
+    def record_send(self, verdict: DeliveryVerdict) -> None:
+        if self.verdict != DeliveryVerdict.CANCELLED:
+            self.verdict = verdict
+
+    def join(self, event: "MessageEvent") -> None: ...
+    def activity(self, text: str) -> None: ...
+    def tool(self, text: str) -> None: ...
+    def step(self, iteration: int, tokens: int, threshold: int) -> None: ...
+    def awaiting_delivery(self) -> None: ...
+    def receive(self, member: Receipt) -> None: ...
+    def seal(self) -> None: ...
+    def queued(self, seq: int) -> None: ...
+    def start(self) -> None: ...
+    def drop(self, message_id: str | None = None) -> None: ...
+    def cancel(self, event: "MessageEvent") -> None: ...
+    def finish(self, verdict: DeliveryVerdict) -> None: ...
 
 
 class ProcessingOutcome(Enum):
@@ -174,6 +230,7 @@ class MessageEvent:
     _interrupt_accepted: bool = field(default=False, init=False, repr=False, compare=False)
     _adapter_drains_after: bool = field(default=False, init=False, repr=False, compare=False)
     _claimed_owner: Optional[tuple[str, Any]] = field(default=None, init=False, repr=False, compare=False)
+    presentation: Optional[TurnPresentation] = field(default=None, kw_only=True, repr=False, compare=False)
     _turn_marker_handoff: bool = field(default=False, init=False, repr=False, compare=False)
 
     def set_turn_origin(self, origin: Any) -> None:
@@ -279,19 +336,34 @@ class MessageEvent:
         (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
          self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
 
+    member_ids: tuple[str, ...] = field(default=(), kw_only=True)
+
+    @property
+    def message_ids(self) -> tuple[str, ...]:
+        return self.member_ids or ((self.message_id,) if self.message_id else ())
+
+    def _join_ids(self, other: "MessageEvent") -> None:
+        if not self.presentation:
+            return
+        ids = tuple(dict.fromkeys(self.message_ids + other.message_ids))
+        if len(ids) > 1:
+            self.member_ids = ids
+
     def absorb_debounced_text(self, other: "MessageEvent") -> None:
         """This held (debounced) turn now carries *other*'s text as well."""
         if other.text:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self._join_ids(other)
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
-        if (latest_message_id := getattr(other, "message_id", None)) is not None:
+        if not self.presentation and (latest_message_id := other.message_id) is not None:
             self.message_id = str(latest_message_id)
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only
         instead of to the first sender while it carries the second sender's text."""
+        self._join_ids(other)
         self.absorb_reply_expected(other)
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""

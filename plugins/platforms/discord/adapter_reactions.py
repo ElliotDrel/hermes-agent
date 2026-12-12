@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import Any
 
-from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.platforms.event import DeliveryVerdict, MessageEvent, ProcessingOutcome
+from plugins.platforms.discord.receipt_progress import Working
 
 logger = logging.getLogger(__name__)
 
@@ -15,7 +17,7 @@ class DiscordReactionsMixin:
     _client: Any
     _extra_or_env_flag: Any
     _resolve_channel: Any
-    _record_discord_processing_start: Any
+    _record_members: Any
     _record_discord_processing_complete: Any
 
     async def _add_reaction(self, message: Any, emoji: str) -> bool:
@@ -53,26 +55,39 @@ class DiscordReactionsMixin:
         source = event.source
         # An auto-thread's starter message lives in the parent channel, not in the thread.
         channel_id = source.parent_chat_id if source.auto_thread_created else source.chat_id
+        return await self._partial_message(channel_id, event.message_id)
+
+    async def _partial_message(self, channel_id, message_id):
         try:
             channel = await self._resolve_channel(channel_id)
-            return channel.get_partial_message(int(event.message_id))
+            return channel.get_partial_message(int(message_id))
         except Exception:
-            logger.debug("[%s] No reaction target for message %s", self.name, event.message_id, exc_info=True)
+            logger.debug("[%s] No reaction target for message %s", self.name, message_id, exc_info=True)
             return None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Add an in-progress reaction and record durable handling state."""
-        acked = False
-        if self._reactions_enabled():
+        if not event.presentation and self._reactions_enabled():
             message = await self._reaction_target(event)
             if hasattr(message, "add_reaction"):
-                acked = await self._add_reaction(message, "👀")
-        await asyncio.to_thread(self._record_discord_processing_start, event, emoji_ack=acked)
+                await self._add_reaction(message, "👀")
+        await asyncio.to_thread(self._record_members, event, "processing")
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""
+        if isinstance(event.presentation, Working):
+            display = event.presentation
+            event = replace(event, member_ids=tuple(m.message_id for m in display.batch.members))
+            verdict = display.verdict
+            if outcome == ProcessingOutcome.CANCELLED:
+                verdict = DeliveryVerdict.CANCELLED
+            if verdict != DeliveryVerdict.DELIVERED and outcome == ProcessingOutcome.SUCCESS:
+                outcome = ProcessingOutcome.FAILURE
+            await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
+            display.finish(verdict)
+            return
         await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
-        if not self._reactions_enabled():
+        if event.presentation or not self._reactions_enabled():
             return
         message = await self._reaction_target(event)
         if hasattr(message, "add_reaction"):

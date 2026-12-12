@@ -155,6 +155,8 @@ def publish_worker_tool_event(authority, session_id, generation, frame) -> bool:
 
 
 class GatewayTurnProgressMixin:
+    _ctx: TurnContext
+
     # ── shared thread→loop plumbing ─────────────────────────────────────────────────────────
 
     def _schedule(self, coro, log_message: str, loop=None):
@@ -229,7 +231,9 @@ class GatewayTurnProgressMixin:
         if event_type == "_thinking" or tool_name == "_thinking":
             thinking_text = (preview if tool_name == "_thinking" else tool_name) if ctx._thinking_enabled else None
             if thinking_text:
-                ctx.progress_queue.put(t("gateway.progress.thinking_prefix", text=thinking_text))
+                line = t("gateway.progress.thinking_prefix", text=thinking_text)
+                if not self._present(line):
+                    ctx.progress_queue.put(line)
             return
         # Native task cards consume the ID-bearing tool_start/tool_complete callbacks instead;
         # name-correlated text events would duplicate cards and mispair concurrent same-tool calls.
@@ -365,14 +369,17 @@ class GatewayTurnProgressMixin:
             elif code is None:
                 code = (t("gateway.progress.tool_preview", emoji=emoji, tool=tool_name, preview=preview) if preview
                         else t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name))
-            ctx.progress_queue.put(code)
+            if not self._present(code, kind="tool"):
+                ctx.progress_queue.put(code)
             return None
         if code is not None:
             return code
         if not preview:
             return t("gateway.progress.tool_pending", emoji=emoji, tool=tool_name)
         from agent.display import get_tool_verb, prepare_tool_preview, tool_verb_connector, verb_drops_preview
-        prepared = prepare_tool_preview(tool_name, args, fallback=preview, max_len=self._preview_cap())
+        from agent.display import get_tool_preview_max_len
+        cap = (get_tool_preview_max_len() or 2000) if isinstance(ctx, TurnContext) and ctx.presentation else self._preview_cap()
+        prepared = prepare_tool_preview(tool_name, args, fallback=preview, max_len=cap)
         preview = adapter.format_tool_preview(prepared) if adapter is not None else prepared.text
         # Friendly labels: human-phrased line for built-in tools ("🔍 Searching the web for ...")
         # by prefixing the verb onto the computed preview, so the command/url/query is kept.
@@ -381,10 +388,22 @@ class GatewayTurnProgressMixin:
             return t("gateway.progress.tool_preview", emoji=emoji, tool=tool_name, preview=preview)
         return f"{emoji} {verb}" if verb_drops_preview(tool_name) else f"{emoji} {verb}{tool_verb_connector(tool_name)}{preview}"
 
+    def _present(self, text: str, *, kind="message") -> bool:
+        from gateway.run import _redact_gateway_user_facing_secrets
+        ctx = self._ctx
+        if not isinstance(ctx, TurnContext) or not ctx.presentation:
+            return False
+        publish = ctx.presentation.tool if kind == "tool" else ctx.presentation.activity
+        with suppress(RuntimeError):  # the loop can close before a final worker callback
+            ctx._loop_for_step.call_soon_threadsafe(publish, _redact_gateway_user_facing_secrets(text))
+        return True
+
     def _progress_emit(self, msg: str) -> None:
         """Dedup consecutive identical lines (execute_code boilerplate), then route to the native
         stream bubble when the consumer accepts tool progress, else the progress queue."""
         ctx = self._ctx
+        if self._present(msg, kind="tool"):
+            return
         sc = self._stream_consumer()
         native = sc is not None and getattr(sc, "accepts_tool_progress", False)
         if msg == ctx.last_progress_msg[0]:
@@ -1090,6 +1109,11 @@ class GatewayTurnProgressMixin:
         if not ctx._run_still_current():
             return
         self._publish_execution("agent.step", {"iteration": iteration})
+        if isinstance(ctx, TurnContext) and ctx.presentation and ctx.agent_holder[0]:
+            compressor = ctx.agent_holder[0].context_compressor
+            with suppress(RuntimeError):
+                ctx._loop_for_step.call_soon_threadsafe(ctx.presentation.step, iteration,
+                                                       compressor.last_total_tokens, compressor.threshold_tokens)
         if iteration > 1 and local_viewer_turn(self):
             # Each step after the first follows a finished API call: main's CLI repainted its status
             # bar from the agent's counters right then (the last call is covered at turn end).
@@ -1217,6 +1241,8 @@ class GatewayTurnProgressMixin:
             status_key = f"{ctx.session_key}:run:{ctx.run_generation}:{event_type}"
 
         def present():
+            if self._present(prepared):
+                return
             if local_viewer_turn(self):
                 from agent.conversation_compression import compaction_status_kind
                 self._publish_execution("status.update", {"kind": compaction_status_kind(event_type, message),

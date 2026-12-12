@@ -11,7 +11,7 @@ import importlib
 import sys
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -64,7 +64,7 @@ async def test_batched_thread_updates_retire_the_alias_through_connected_bot(mon
 
             thread = CachedThread()
             thread.parent = parent
-            monkeypatch.setattr(adapter._client, "get_channel", lambda _id: thread)
+            monkeypatch.setattr(adapter._client, "fetch_channel", AsyncMock(return_value=thread))
             first = adapter._format_thread_chat_name(thread)
             assert await adapter.rename_thread("800", "Database outage", only_if_current_name=thread.name)
             # Do not call the formatter on Hermes's title before the moderator
