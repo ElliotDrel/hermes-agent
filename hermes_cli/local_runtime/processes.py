@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import ctypes
 from ctypes import wintypes
+import logging
 import subprocess
 import sys
 import threading
@@ -86,25 +87,36 @@ class _WindowsJob:
         if not self._api.AssignProcessToJobObject(self._handle, int(proc._handle)):
             raise ctypes.WinError(ctypes.get_last_error())
 
-    def close(self) -> None:
-        """Terminate the contained tree; repeated closes are harmless."""
+    def close(self) -> bool:
+        """Terminate the contained tree, returning whether we still owned it."""
         with self._lock:
+            if self._handle is None:
+                return False
             self._close_handle()
+            return True
 
     def release(self) -> None:
         """Disarm the job after normal exit so background services can outlive the shell."""
         with self._lock:
-            if self._handle is not None:
-                try:
-                    self._set_limits(0)
-                finally:
-                    self._close_handle()
+            if self._handle is None:
+                return
+            try:
+                self._set_limits(0)
+            except OSError:
+                # Closing the armed handle here would kill a successfully started service.
+                logging.getLogger(__name__).warning(
+                    "Could not disarm foreground job. Background children may stop when Hermes exits.",
+                    exc_info=True)
+                return
+            try:
+                self._close_handle()
+            except OSError:
+                logging.getLogger(__name__).warning("Could not close disarmed foreground job", exc_info=True)
 
     def _close_handle(self) -> None:
-        if self._handle is not None:
-            if not self._api.CloseHandle(self._handle):
-                raise ctypes.WinError(ctypes.get_last_error())
-            self._handle = None
+        if not self._api.CloseHandle(self._handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._handle = None
 
 
 class WindowsForegroundProcess(subprocess.Popen):

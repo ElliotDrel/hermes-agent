@@ -1158,10 +1158,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
 
     def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
         if isinstance(session.process, WindowsForegroundProcess):
-            try:
-                session.process.job.release()
-            except OSError:
-                logger.warning("Could not release the finished foreground job", exc_info=True)
+            session.process.job.release()
         self._release_finished_handles(session)
         self._write_checkpoint()
         if was_running and session.notify_on_complete:
@@ -1819,7 +1816,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 if session.pid:
                     os.kill(session.pid, signal.SIGTERM)
         elif isinstance(session.process, WindowsForegroundProcess):
-            session.process.job.close()
+            if not session.process.job.close():
+                # The reader can finish between kill_process's exit check and this signal.
+                with session._lock:
+                    return self._exit_snapshot(session, "already_exited")
         elif session.process:
             # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
             # leaves Git Bash descendants behind.
