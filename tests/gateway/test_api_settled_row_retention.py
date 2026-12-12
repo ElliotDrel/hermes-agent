@@ -64,3 +64,11 @@ def test_settled_api_rows_drop_what_no_terminal_reader_needs(api, owner, case, r
     # The digest is untouched: an exact retry still returns the settled admission.
     retry = admit_api_turn(api, **kwargs)[2]
     assert retry['admission_id'] == row['admission_id'] and retry['status'] == 'terminal'
+
+
+def test_missing_api_media_reference_keeps_the_caption_and_reports_the_omission():
+    message = _image("data:image/png;base64,")
+    parts = restore_api_images(message, [])
+    assert parts[0] == message[0]
+    assert parts[1]["type"] == "text" and parts[1]["text"]
+    assert message[1]["type"] == "image_url"

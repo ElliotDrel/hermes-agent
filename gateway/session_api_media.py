@@ -66,7 +66,9 @@ def commit_api_images(content):
     return capture_native_media(staged)
 
 
-def restore_api_images(content, media):
+def restore_api_images(
+    content: list[dict[str, Any]], media: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
     """Build the transient wire image parts and preserve their replay references in text."""
     from gateway.session_ingress_media import restore_native_media
 
@@ -85,10 +87,10 @@ def restore_api_images(content, media):
             continue
         reference = next(references, None)
         try:
-            path = Path(restore_native_media([reference])[0]) if reference else None
+            path = Path(restore_native_media([reference])[0]) if reference is not None else None
         except AuthorityRefusal:
             path = None
-        raw = _read_native_image(path) if path else None
+        raw = _read_native_image(path) if path is not None else None
         if path is None or raw is None:
             parts.append({"type": "text", "text": "[Image no longer retained]"})
             continue
@@ -135,7 +137,7 @@ def rehydrate_api_images(content, media):
         reference = by_digest.get(url[len(RETAINED):]) if url.startswith(RETAINED) else None
         if url.startswith(RETAINED):
             try:
-                path = Path(restore_native_media([reference])[0]) if reference else None
+                path = Path(restore_native_media([reference])[0]) if reference is not None else None
             except AuthorityRefusal:
                 path = None
             if path is None:
