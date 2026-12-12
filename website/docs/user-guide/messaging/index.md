@@ -519,7 +519,7 @@ Send a message while the agent is working to correct the active turn:
 
 By default, messaging a busy agent redirects its active turn (a running foreground terminal command is moved to the background rather than killed, so your message is read immediately). Two other modes are available:
 
-- `queue` — follow-up messages wait and run as the next turn after the current task finishes. Each follow-up (text, voice note, video, document) gets its own turn in arrival order; only a rapid photo burst is merged into one album turn.
+- `queue` — follow-up messages wait until the current task finishes and run in arrival order. Rapid messages from the same sender can be grouped into one turn, including text bursts and photo albums.
 - `steer` — follow-up messages are injected into the current run via `/steer`, arriving at the agent after the next tool call. No interrupt, no new turn. Falls back to `queue` behavior if the agent hasn't started yet.
 
 A steer carries text only, so a message with an attachment (a photo, file or video, including one captioned `/steer ...`) is queued with its attachment as the next turn instead. With no agent running, `/queue` or `/steer` as an attachment's caption (bare, or with text) sends the attachment as a normal message.
@@ -536,7 +536,9 @@ display:
   busy_text_hard_cap_seconds: 1.0    # never hold merged busy text longer than this
 ```
 
-All four keys are read from each profile's own `config.yaml`, so multiplexed profiles keep independent busy policies; there is no process-environment override.
+The gateway reads both timers from each profile's `config.yaml`. Each new message in a burst restarts the quiet window, but the hard cap runs from the first message. The earlier deadline closes the batch. For example, a `15`-second quiet window with the default `1`-second cap still closes after at most `1` second.
+
+Use `hermes config get display.busy_text_debounce_seconds` and `hermes config get display.busy_text_hard_cap_seconds` to check configured values. Older configurations can also set `display.busy_text_mode` to `queue` or `interrupt` to override the text behavior of `display.busy_input_mode`.
 
 The first time you message a busy agent on any platform, Hermes appends a one-line reminder to the busy-ack explaining the knob (`"💡 First-time tip — …"`). The reminder fires once per install — a flag under `onboarding.seen.busy_input_prompt` latches it. Delete that key to see the tip again.
 
