@@ -15,7 +15,7 @@ from typing import Any, Dict, List, Optional
 
 from agent.tool_dispatch_helpers import make_tool_result_message
 from agent.tool_result_classification import tool_may_have_side_effect
-from agent.message_metadata import drop_typed_ask
+from agent.message_metadata import drop_typed_ask, typed_ask_text
 from agent.turn_context import drop_stale_api_content
 from hermes_cli.timefmt import coerce_epoch
 
@@ -223,7 +223,11 @@ def strip_stale_dangerous_confirmations(
     cleaned: list[dict[str, Any]] = []
     for msg in agent_history:
         ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
-        if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
+        if ts is None:
+            cleaned.append(msg)
+            continue
+        authored = is_dangerous_confirmation(msg.get("content")) or is_dangerous_confirmation(typed_ask_text(msg))
+        if not authored and not is_dangerous_confirmation(msg.get("api_content")):
             cleaned.append(msg)
             continue
         # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to
@@ -234,14 +238,12 @@ def strip_stale_dangerous_confirmations(
         if 0 <= age <= expiry_seconds:
             cleaned.append(msg)
             continue
-        logger.debug(
-            "Redacting stale dangerous-confirmation text in user message (age=%.1fs, expiry=%.1fs): %r",
-            age, expiry_seconds, (msg.get("content") or "")[:80],
-        )
         redacted = dict(msg)
-        redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
-        # The api_content sidecar carries the exact bytes sent — the confirmation itself; replaying it would undo the redaction.
+        # Recalled or plugin text can quote a confirmation. Discard that API copy without losing the user's ask.
         drop_stale_api_content(redacted)
-        drop_typed_ask(redacted)  # the stamp holds the same confirmation text
+        if authored:
+            logger.debug("Redacting stale confirmation (age=%.1fs, expiry=%.1fs)", age, expiry_seconds)
+            redacted["content"] = _EXPIRED_CONFIRMATION_SENTINEL
+            drop_typed_ask(redacted)
         cleaned.append(redacted)
     return cleaned
