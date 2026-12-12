@@ -26,6 +26,15 @@ regenerate the prompt snapshots from the resulting code. Retire this section
 once the edits are gone. Any future local prompt override needs a fresh decision
 from Elliot.
 
+## HERMES-FORK-033: Refresh gateway identity on every status write
+
+Intent: a reused `gateway_state.json` must identify the current gateway so
+`expected_home` accepts the launch home and rejects the previous home.
+Approved by Elliot on 2026-12-12. `gateway/status.py` merges the full PID record,
+including `hermes_home` and `pidns` (null on Windows), preserving platform state.
+Regression: `tests/gateway/test_status.py`. Retire when upstream refreshes the
+same identity fields. Rollback: revert this change.
+
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 
 Intent: a timed-out or interrupted Windows foreground terminal command never leaves
