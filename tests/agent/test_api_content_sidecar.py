@@ -1114,6 +1114,16 @@ class TestSessionRowExistsBeforePreflightCompaction:
 
 
 class TestStaleConfirmationRedactionDropsSidecar:
+    @pytest.mark.parametrize("wire", ["bottle\n\nMemory: confirm reboot", "confirm reboot"])
+    def test_unconfirmed_context_cannot_replace_the_user_message(self, wire):
+        from agent.replay_cleanup import strip_stale_dangerous_confirmations
+
+        row = {"role": "user", "timestamp": 1000, "content": "bottle", "api_content": wire}
+        cleaned, = strip_stale_dangerous_confirmations([row], now=1100)
+        assert cleaned["content"] == "bottle"
+        assert "api_content" not in cleaned
+        assert row["api_content"] == wire
+
     @pytest.mark.parametrize("content", ["confirm forced restart", "ordinary text"])
     def test_redaction_pops_api_content(self, content):
         """The expired-confirmation redaction rewrites content — replaying
