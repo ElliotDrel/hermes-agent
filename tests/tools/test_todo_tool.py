@@ -1,8 +1,14 @@
 """Tests for the todo tool module."""
 
 import json
+from types import SimpleNamespace
 
-from tools.todo_tool import TodoStore, todo_tool
+import pytest
+
+from agent.inline_tool_executors import INLINE_TOOL_EXECUTORS, InlineToolContext
+from tools.registry import registry
+from tools.todo_tool import MAX_TODO_ITEMS, TodoStore, todo_tool
+
 
 class TestWriteAndRead:
     def test_write_replaces_list(self):
@@ -99,37 +105,49 @@ class TestMergeMode:
         items = store.read()
         assert len(items) == 2
 
-    def test_merge_into_full_list_evicts_oldest_finished_item(self):
-        """Regression: a new item merged into a full list was silently truncated away."""
-        from tools.todo_tool import MAX_TODO_ITEMS
+    def test_merge_into_full_list_evicts_first_eligible_finished_item(self):
         store = TodoStore()
-        store.write([
-            {"id": str(i), "content": f"task {i}", "status": "completed" if i % 2 == 0 else "cancelled"}
+        before = store.write([
+            {"id": str(i), "content": f"task {i}", "status": "completed"}
             for i in range(MAX_TODO_ITEMS - 1)
         ] + [{"id": "active", "content": "still open", "status": "pending"}])
-        revision = store.snapshot()["revision"]
+        new = {"id": "new", "content": "fresh work", "status": "pending"}
 
-        items = store.write([{"id": "new", "content": "fresh work", "status": "pending"}], merge=True)
+        result = json.loads(registry.dispatch("todo_list", {"todos": [new], "merge": True}, store=store))
 
-        ids = [i["id"] for i in items]
-        assert len(items) == MAX_TODO_ITEMS
-        assert ids[-2:] == ["active", "new"]
-        assert "0" not in ids and "1" in ids  # oldest finished item went first
-        assert store.snapshot()["revision"] == revision + 1
+        assert result["todos"] == before[1:] + [new]
+        assert result["revision"] == 2
 
-    def test_merge_into_list_full_of_active_items_is_rejected(self):
-        from tools.todo_tool import MAX_TODO_ITEMS
+    @pytest.mark.parametrize("status", ["pending", "completed", "cancelled"])
+    def test_full_active_list_rejects_new_item_regardless_of_status(self, status):
         store = TodoStore()
-        store.write([
-            {"id": str(i), "content": f"task {i}", "status": "pending"}
-            for i in range(MAX_TODO_ITEMS)
+        store.write([{"id": str(i), "content": f"task {i}"} for i in range(MAX_TODO_ITEMS)])
+        before = store.snapshot()
+        new = {"id": "new", "content": "fresh work", "status": status}
+
+        result = json.loads(registry.dispatch("todo_list", {"todos": [new], "merge": True}, store=store))
+
+        assert "full" in result["error"]
+        assert store.snapshot() == before
+
+    def test_inline_merge_rolls_back_updates_and_partial_eviction(self):
+        store = TodoStore()
+        store.write([{"id": "old", "content": "done", "status": "cancelled"}] + [
+            {"id": str(i), "content": f"task {i}"} for i in range(MAX_TODO_ITEMS - 1)
         ])
         before = store.snapshot()
+        batch = [
+            {"id": "0", "status": "completed"},
+            {"id": "a", "content": "add A"},
+            {"id": "b", "content": "add B"},
+        ]
 
-        result = json.loads(todo_tool(
-            [{"id": "new", "content": "fresh work"}], merge=True, store=store))
+        result = json.loads(INLINE_TOOL_EXECUTORS["todo_list"](
+            SimpleNamespace(_todo_store=store), {"todos": batch, "merge": True},
+            InlineToolContext(effective_task_id="t"),
+        ))
 
-        assert "error" in result and "full" in result["error"]
+        assert "full" in result["error"]
         assert store.snapshot() == before
 
     def test_merge_reorders_active_item_ahead_of_earlier_pending_step(self):
@@ -212,14 +230,23 @@ class TestTodoStoreBounds:
         # Before the fix this was ~50085 chars; now it tracks the cap.
         assert len(inj) < MAX_TODO_CONTENT_CHARS + 200
 
-    def test_item_count_is_bounded(self):
-        from tools.todo_tool import MAX_TODO_ITEMS
+    @pytest.mark.parametrize("merge", [False, True])
+    def test_oversized_request_is_rejected_atomically(self, merge):
         store = TodoStore()
-        store.write([
-            {"id": str(i), "content": f"task {i}", "status": "pending"}
-            for i in range(5000)
-        ])
-        assert len(store.read()) == MAX_TODO_ITEMS
+        store.write([{"id": "old", "content": "keep me"}])
+        before = store.snapshot()
+        items = [{"id": str(i), "content": f"task {i}"} for i in range(MAX_TODO_ITEMS + 1)]
+
+        result = json.loads(registry.dispatch("todo_list", {"todos": items, "merge": merge}, store=store))
+
+        assert str(MAX_TODO_ITEMS) in result["error"]
+        assert store.snapshot() == before
+
+    def test_restore_bounds_history_without_changing_revision(self):
+        store = TodoStore()
+        items = [{"id": str(i), "content": f"task {i}", "status": "pending"} for i in range(5000)]
+        store.restore(items, revision=7)
+        assert store.snapshot() == {"todos": items[:MAX_TODO_ITEMS], "revision": 7}
 
     def test_normal_list_is_unchanged(self):
         """No regression: ordinary plans pass through untouched (no marker,
