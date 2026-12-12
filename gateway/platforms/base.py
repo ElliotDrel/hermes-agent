@@ -164,6 +164,8 @@ def _reply_anchor_for_event(event) -> str | None:
         # A synthetic wake's message_id is its producer identity, not a platform id (Telegram int()s
         # it; #52694). A Slack reaction handoff is a new top-level message, not a thread reply.
         return None
+    if platform == "discord" and isinstance(event, MessageEvent) and event.member_ids:
+        return event.member_ids[-1]
     if platform == "telegram" and thread_id:
         # Forum topics route by topic metadata (no reply); DM-topic lanes reply to the triggering
         # message — replying to the topic seed/anchor can render outside the active lane.
@@ -2421,6 +2423,36 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             dm_thread_key_source(source, extra, lambda: session_db_for_source(store, source)), group_sessions_per_user=extra.get("group_sessions_per_user", True),
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
 
+    def pending_input_ids(self) -> set[str]:
+        """Backfill must never replay an input still owned by the profile's FIFO."""
+        from gateway.session_authorities import active_authority, owner_scope
+        from gateway.session_persistence import authority_persistence
+        authority = active_authority(self.gateway_runner)
+        if authority is None:
+            return set()
+        with owner_scope(authority):
+            admissions = authority_persistence(authority).admissions
+            pending = frozenset({"queued", "started", "unknown"})
+            ids = set()
+            for sid in admissions.pending_targets(statuses=pending):
+                for row in admissions.list(session_id=sid):
+                    data = row.payload.get("native_text_v1", {}).get("event", {})
+                    if row.status in pending and data.get("message_id"):
+                        ids.update(data.get("member_ids") or [data["message_id"]])
+            return ids
+
+    def resume_presentation(self, event: MessageEvent):
+        """Restore a display when no live sender survived the admission."""
+        return None
+
+    def reserve_input(self, event, member, present, idle_delay):
+        from gateway.session_ingress_burst import reserve
+        if event.allow_gateway_control:
+            coerce_plaintext_gateway_command(event)
+        if self._message_handler and self._shared_runtime_owns_input(event) and not self._drop_unresolved(event):
+            return reserve(self, event, member, present, idle_delay)
+        return None
+
     def _text_batch_key(self, event: MessageEvent) -> str:
         """Session-scoped key for text batching (subclasses may override)."""
         return self._event_session_key(event) + dm_thread_batch_suffix(event.source, self.config.extra)
@@ -2612,9 +2644,6 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         callers leave it). Used by the stream consumer's fresh-final cleanup to remove stale
         previews.
 
-        Used by the stream consumer's fresh-final cleanup path (see openclaw/openclaw#72038) to remove
-        long-lived preview messages after sending the completed reply as a fresh message so the platform's
-        visible timestamp reflects completion time.
         """
         return False
 
@@ -4400,7 +4429,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
             if event.presentation and delivery_attempted:
-                event.presentation.verdict = DeliveryVerdict.DELIVERED if delivery_succeeded else DeliveryVerdict.FAILED
+                event.presentation.record_send(DeliveryVerdict.DELIVERED if delivery_succeeded else DeliveryVerdict.FAILED)
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),
                 event=event) or "")

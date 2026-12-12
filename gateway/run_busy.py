@@ -839,6 +839,8 @@ class GatewayBusySessionMixin:
             running.clear_turn_origin()  # a person's input joined it: no longer only a Hermes wake's
         if running is not None and running is not event:
             running.absorb_turn_input(event)
+            if isinstance(running, MessageEvent) and running.presentation:
+                running.presentation.join(event)
         if turn.event is not None and turn.event is not event:
             turn.event.absorb_reply_expected(event)
             if turn.ctx is not None:

@@ -11,12 +11,14 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, List, Optional
 
 from agent.session_activity import AwakeIdleMeter
+from gateway.platforms.event import TurnPresentation
 
 
 @dataclass
 class TurnContext:
     # read-only turn identity / wiring
     source: Any = None
+    presentation: TurnPresentation | None = None
     reply_expected: Optional[bool] = None
     # Scheduled heartbeats are proactive work, not replies to the source message that
     # registered the watch.  Their routine delivery surfaces stay quiet.

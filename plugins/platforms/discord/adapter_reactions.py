@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from dataclasses import replace
 from typing import Any
 
-from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.platforms.event import DeliveryVerdict, MessageEvent, ProcessingOutcome
+from plugins.platforms.discord.receipt_progress import Working
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +46,13 @@ class DiscordReactionsMixin:
         """Reactions enabled via ``extra.reactions`` (YAML, per profile) or ``DISCORD_REACTIONS``."""
         return self._extra_or_env_flag("reactions", "DISCORD_REACTIONS", "true", truthy=False)
 
+    async def _reaction_target_for(self, member):
+        try:
+            channel = await self._resolve_channel(member.channel_id)
+            return channel.get_partial_message(int(member.message_id))
+        except (OSError, ValueError, TimeoutError):
+            return None
+
     async def _reaction_target(self, event: MessageEvent) -> Any:
         """The message to react to: the live one, or a partial message built from the event's ids when
         it has none (a queued message restored from the session queue), best effort."""
@@ -71,8 +80,17 @@ class DiscordReactionsMixin:
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""
-        if event.presentation:
-            event.presentation.finish(event.presentation.verdict)
+        if isinstance(event.presentation, Working):
+            display = event.presentation
+            event = replace(event, member_ids=tuple(m.message_id for m in display.batch.members))
+            verdict = display.verdict
+            if outcome == ProcessingOutcome.CANCELLED:
+                verdict = DeliveryVerdict.CANCELLED
+            if verdict != DeliveryVerdict.DELIVERED and outcome == ProcessingOutcome.SUCCESS:
+                outcome = ProcessingOutcome.FAILURE
+            await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
+            display.finish(verdict)
+            return
         await asyncio.to_thread(self._record_discord_processing_complete, event, outcome)
         if event.presentation or not self._reactions_enabled():
             return

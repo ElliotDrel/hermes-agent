@@ -313,7 +313,7 @@ from gateway.platforms.base import (
     cache_document_from_bytes_async, SUPPORTED_DOCUMENT_TYPES, _TEXT_INJECT_EXTENSIONS,
     _prefix_within_utf16_limit, utf16_len, validate_inbound_media_size,
 )
-from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome
+from gateway.platforms.event import MessageEvent, MessageType, ProcessingOutcome, Receipt
 from utils.url_safety import is_safe_url
 from gateway.platforms._shared import (
     decode_json_list_literal as _decode_json_list_literal, env_is_connected as _env_is_connected,
@@ -1181,7 +1181,7 @@ from plugins.platforms.discord.adapter_command_sync import DiscordCommandSyncMix
 from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesMixin, SemanticThreadRenames
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
-from plugins.platforms.discord.receipt_progress import Working
+from plugins.platforms.discord.receipt_progress import Displays, preview
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
@@ -1213,6 +1213,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
+        self._working = Displays(self)
         # Last successful application_info() for self._client; cleared whenever the client is replaced.
         self._app_info: Any = None
         self._ready_event = asyncio.Event()
@@ -2487,6 +2488,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             logger.info("[%s] Missed-message backfill enabled but no channels configured", self.name)
             await self._finish_recovery_scan(scan_id, "skipped", dict(scanned=0, missed=0, dispatched=0))
             return
+        owned = await asyncio.to_thread(self.pending_input_ids)
         max_dispatches = self._missed_message_backfill_max_dispatches()
         counts = dict(scanned=0, missed=0, dispatched=0)
         try:
@@ -2495,7 +2497,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 message_id = str(getattr(message, "id", ""))
                 self._record_discord_message_seen(message, status="discovered")
                 # Live events may race this REST scan: check without claiming; ingress owns the dedup write.
-                if self._dedup.contains(message_id):
+                if message_id in owned or self._dedup.contains(message_id):
                     continue
                 if not await self._should_backfill_discord_message(message):
                     continue
@@ -2819,51 +2821,44 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._with_discord_recovery_db(_op)
 
     def _record_discord_processing_start(self, event: MessageEvent, *, emoji_ack: bool) -> None:
-        if not self._missed_message_backfill_enabled():
-            return
-        message = event.raw_message
-        self._record_discord_message_seen(message, status="processing")
-        message_id = str(getattr(message, "id", "") or getattr(event, "message_id", "") or "")
-        if not message_id:
-            return
-        now = self._utc_now_iso()
-
-        def _op(conn):
-            conn.execute(
-                "UPDATE discord_messages SET status='processing', emoji_ack=?, updated_at=? WHERE message_id=?",
-                (1 if emoji_ack else 0, now, message_id),
-            )
-        self._with_discord_recovery_db(_op)
+        self._record_members(event, "processing")
 
     def _record_discord_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
+        status = {ProcessingOutcome.SUCCESS: "responded", ProcessingOutcome.CANCELLED: "cancelled",
+                  ProcessingOutcome.FAILURE: "failed"}[outcome]
+        self._record_members(event, status)
+
+    def _record_members(self, event, status):
         if not self._missed_message_backfill_enabled():
             return
-        message_id = str(getattr(getattr(event, "raw_message", None), "id", "") or getattr(event, "message_id", "") or "")
-        if not message_id:
-            return
+        source = event.source
+        if source:
+            channel, thread, parent = source.chat_id, source.thread_id, source.parent_chat_id
+        else:
+            channel, thread, parent = self._message_channel_ids(event.raw_message)
         now = self._utc_now_iso()
-        if outcome == ProcessingOutcome.SUCCESS:
-            # SUCCESS means the base delivered the final (or the stream already had). Attribute it
-            # to the inbound id here: streamed/edited finals, fresh-final sends and media-only replies
-            # carry no reply anchor (reply_to_mode "off" never does), so the send-path ledger writer
-            # cannot mark the row and backfill would re-dispatch it on every reconnect (#113631).
-            def _complete(conn):
-                conn.execute(
-                    "UPDATE discord_messages SET status='responded', replied=1, updated_at=? WHERE message_id=?",
-                    (now, message_id),
-                )
-            self._with_discord_recovery_db(_complete)
-            return
-        status = "cancelled" if outcome == ProcessingOutcome.CANCELLED else "failed"
 
-        def _op(conn):
-            conn.execute(
-                "UPDATE discord_messages "
-                "SET status=CASE WHEN status='responded' THEN status ELSE ? END, "
-                "updated_at=? WHERE message_id=?",
-                (status, now, message_id),
-            )
-        self._with_discord_recovery_db(_op)
+        def record(conn):
+            conn.executemany("""
+                INSERT INTO discord_messages
+                    (message_id, channel_id, thread_id, parent_channel_id, author_id, status, replied, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(message_id) DO UPDATE SET
+                    status=excluded.status, replied=excluded.replied, updated_at=excluded.updated_at
+                WHERE status != 'responded' AND
+                    (excluded.status = 'responded' OR status NOT IN ('failed','cancelled'))
+            """, [(mid, channel, thread, parent, source.user_id if source else None, status,
+                   int(status == "responded"), now) for mid in event.message_ids])
+        self._with_discord_recovery_db(record)
+
+    def resume_presentation(self, event):
+        if not event.internal and event.message_id and event.message_id.isdecimal():
+            member = preview(event, ())
+            display = self._working.open(self._event_session_key(event), event, member, "idle")
+            for mid in event.message_ids[1:]:
+                display.receive(Receipt(mid, event.source.chat_id, mid))
+            return display
+        return None
 
     async def _record_response_async(
         self, reply_to, result: SendResult, content: str, final: bool, metadata: Optional[dict[str, Any]] = None,
@@ -3246,7 +3241,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             return result
         except Exception as e:  # pragma: no cover - defensive logging
             logger.error("[%s] Failed to edit Discord message %s: %s", self.name, message_id, e, exc_info=True)
-            return SendResult(success=False, error=str(e))
+            limited = self._is_discord_rate_limit(e)
+            return SendResult(success=False, error=str(e), retryable=limited or _is_discord_transport_error(e),
+                              retry_after=self._extract_discord_retry_after(e) if limited else None)
 
     @staticmethod
     def _is_reply_reference_rejected(err: Exception) -> bool:
@@ -6026,10 +6023,37 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else None,
         )
-        working = None
-        if msg_type != MessageType.COMMAND and not source.is_bot and self._message_handler:
-            working = Working(self, effective_channel, source, normalized_content, all_attachments)
-            await asyncio.sleep(0)  # let the POST start before even a cached attachment GET
+        event = MessageEvent(text=normalized_content, message_type=msg_type, source=source,
+                             raw_message=message, message_id=str(message.id), timestamp=message.created_at)
+        delay = self._text_batch_delay_seconds if msg_type == MessageType.TEXT and not recovered else 0
+        ready = None
+        if msg_type != MessageType.COMMAND and not source.is_bot:
+            if delay and len(normalized_content) >= self._SPLIT_THRESHOLD:
+                delay = self._text_batch_split_delay_seconds
+            ready = self.reserve_input(event, preview(event, all_attachments), self._working.open, delay)
+        prepared = None
+        try:
+            if ready is not None:
+                await asyncio.sleep(0)  # start the standalone POST before any attachment GET
+            prepared = await self._prepare_input(event, all_attachments, mention_prefix,
+                                                 source.chat_type != "dm" and require_mention and not is_free_channel and not in_bot_thread)
+        finally:
+            if ready is not None and not ready.done():
+                if prepared is None:
+                    event.presentation.drop(event.message_id)
+                ready.set_result(prepared)
+        if prepared is None:
+            return False
+        if ready is None:
+            if delay:
+                self._enqueue_text_event(event)
+            else:
+                await self.handle_message(event)
+        return True
+
+    async def _prepare_input(self, event, all_attachments, mention_prefix, mention_gap):
+        message, source, normalized_content = event.raw_message, event.source, event.text
+        thread_id = source.thread_id
         media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
             all_attachments)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
@@ -6042,9 +6066,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not _is_dm and self._discord_history_backfill():
             # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
             # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
-            _has_mention_gap = require_mention and not is_free_channel and not in_bot_thread
             _is_reply = message.reference is not None
-            if (_has_mention_gap or is_thread or _is_reply) and auto_threaded_channel is None:
+            if (mention_gap or thread_id or _is_reply) and not source.auto_thread_created:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
                     reply_target=self._reply_target(message.reference) if _is_reply else None,
@@ -6060,7 +6083,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     getattr(message.author, "id", "unknown"),
                     getattr(message.channel, "id", "unknown"),
                 )
-                return False
+                return None
             event_text = "(The user sent a message with no text content)"
         _chan = message.channel
         _parent_id = str(getattr(_chan, "parent_id", "") or "")
@@ -6073,26 +6096,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             reply_to_id = str(message.reference.message_id)
             if message.reference.resolved:
                 reply_to_text = getattr(message.reference.resolved, "content", None) or None
-        event = MessageEvent(
-            text=event_text, message_type=msg_type, source=source, raw_message=message, presentation=working,
-            message_id=str(message.id), media_urls=media_urls, media_types=media_types,
-            media_text_inlined=media_text_inlined,
-            reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
-            timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context,
-        )
-        if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
-            event._bot_tag_debounce = True  # type: ignore[attr-defined]
-
-        # Track participation so follow-ups in this thread don't need @mention.
         if thread_id:
             await self._threads.mark_async(thread_id)
-        # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
-        if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0):
-            self._enqueue_text_event(event)
-        else:
-            await self.handle_message(event)
-        return True
+        event.text, event.media_urls, event.media_types = event_text, media_urls, media_types
+        event.media_text_inlined, event.channel_context = media_text_inlined, _channel_context
+        event.auto_skill, event.channel_prompt = _skills, _channel_prompt
+        event.reply_to_message_id, event.reply_to_text = reply_to_id, reply_to_text
+        if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
+            event._bot_tag_debounce = True
+        return event
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:
         """A bot handoff's continuation chunks arrive at Discord's send rate (~1/s), so a

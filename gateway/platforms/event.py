@@ -73,10 +73,71 @@ class DeliveryVerdict(Enum):
     CANCELLED = "cancelled"
 
 
+class BatchPhase(Enum):
+    OPEN = "open"
+    SEALED = "sealed"
+    QUEUED = "queued"
+    RUNNING = "running"
+    AWAITING_DELIVERY = "awaiting_delivery"
+    SETTLED = "settled"
+    DROPPED = "dropped"
+
+
+@dataclass(frozen=True)
+class Receipt:
+    message_id: str
+    channel_id: str
+    preview: str
+
+
+@dataclass(frozen=True)
+class Batch:
+    route: str
+    members: tuple[Receipt, ...]
+    phase: BatchPhase = BatchPhase.OPEN
+    number: int = 0
+    seq: int | None = None
+    generation: int | None = None
+
+
 class TurnPresentation:
     """One input's optional display, shared by its executing copy and delivery owner."""
 
     verdict = DeliveryVerdict.NO_REPLY
+
+    def record_send(self, verdict: DeliveryVerdict) -> None:
+        if self.verdict != DeliveryVerdict.CANCELLED:
+            self.verdict = verdict
+
+    def join(self, event: "MessageEvent") -> None:
+        """A live turn accepted this event as steering."""
+
+    def activity(self, text: str) -> None:
+        """Publish an already filtered status or interim message."""
+
+    def tool(self, text: str) -> None:
+        """Publish a tool preview."""
+
+    def step(self, iteration: int, tokens: int, threshold: int) -> None:
+        """Refresh usage and iteration counters."""
+
+    def awaiting_delivery(self) -> None:
+        """Freeze the activity log while the sender settles."""
+
+    def receive(self, member: Receipt) -> None:
+        """Another input joined this batch."""
+
+    def seal(self) -> None:
+        """The sliding window closed, even if downloads are still running."""
+
+    def queued(self, seq: int) -> None:
+        """Admission is now durable."""
+
+    def start(self, generation: int) -> None:
+        """The executor picked up this batch."""
+
+    def drop(self, message_id: str | None = None) -> None:
+        """Withdraw one preparing input, or the whole unstarted batch."""
 
     def finish(self, verdict: DeliveryVerdict) -> None:
         """Release this turn's display after its final send has settled."""
@@ -296,19 +357,34 @@ class MessageEvent:
         (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
          self.reply_to_author_name, self.reply_to_is_own_message) = other.reply_context()
 
+    member_ids: tuple[str, ...] = field(default=(), kw_only=True)
+
+    @property
+    def message_ids(self) -> tuple[str, ...]:
+        return self.member_ids or ((self.message_id,) if self.message_id else ())
+
+    def _join_ids(self, other: "MessageEvent") -> None:
+        if not self.presentation:
+            return
+        ids = tuple(dict.fromkeys(self.message_ids + other.message_ids))
+        if len(ids) > 1:
+            self.member_ids = ids
+
     def absorb_debounced_text(self, other: "MessageEvent") -> None:
         """This held (debounced) turn now carries *other*'s text as well."""
         if other.text:
             self.text = f"{self.text}\n{other.text}" if self.text else other.text
+        self._join_ids(other)
         self.absorb_reply_expected(other)
         self.absorb_reply_context(other)  # reply_to_* stays the quote; answers anchor on message_id
-        if (latest_message_id := getattr(other, "message_id", None)) is not None:
+        if not self.presentation and (latest_message_id := other.message_id) is not None:
             self.message_id = str(latest_message_id)
 
     def absorb_turn_input(self, other: "MessageEvent") -> None:
         """One turn now carries *other*'s input too. A turn merged from two senders has no single
         actor: ``user_id`` "" exports none, so a narrowed approval binds to approvers and admins only
         instead of to the first sender while it carries the second sender's text."""
+        self._join_ids(other)
         self.absorb_reply_expected(other)
         if self.sender_id() != other.sender_id():
             self.user_id = self.user_name = ""

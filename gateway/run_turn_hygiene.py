@@ -801,6 +801,10 @@ class GatewayTurnHygieneMixin:
         if not plan.needs_compress:
             return self._bound_hygiene_payload(history, hs, session_entry)
 
+        from gateway.platforms.event import MessageEvent
+        display = event.presentation if isinstance(event, MessageEvent) else None
+        if display:
+            display.activity("Compressing context…")
         attempt = self._HygieneAttempt(agent=None, meta=self._event_thread_metadata(event, source), history=history)
         try:
             _hyg_model, _hyg_runtime = self._resolve_session_agent_runtime(
@@ -828,6 +832,8 @@ class GatewayTurnHygieneMixin:
         # A landed compression published a NEW transcript on attempt.history: leave it byte-identical.
         # Anything else (turn-hold, timeout, unwind, codex path) left the FULL uncompressed transcript
         # there — that is the fail-closed case (#111988).
+        if display:
+            display.activity("Context compressed" if attempt.history is not history else "Continuing with current context")
         if attempt.history is history:
             return self._bound_hygiene_payload(history, hs, session_entry)
         return attempt.history

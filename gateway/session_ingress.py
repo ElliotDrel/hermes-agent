@@ -5,7 +5,7 @@ from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 
-from gateway.platforms.event import MessageEvent, ProcessingOutcome
+from gateway.platforms.event import DeliveryVerdict, MessageEvent, ProcessingOutcome
 from gateway.session_envelope import restore_native
 from gateway.session_producer_lifecycle import (
     close_observed_turn, close_producer_turn, close_settled_turn, producer_turn)
@@ -544,7 +544,10 @@ async def deliver_response(adapter, event, session_key, response):
                                            metadata, ttl > 0, ttl, results.append)
         await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
                                            record_delivery=results.append)
-    return any(getattr(result, 'success', False) for result in results if result is not None)
+    sent = any(getattr(result, 'success', False) for result in results if result is not None)
+    if event.presentation:
+        event.presentation.record_send(DeliveryVerdict.DELIVERED if sent else DeliveryVerdict.FAILED)
+    return sent
 
 
 async def _run_own_post_delivery(adapter, session_key, event):
@@ -596,6 +599,8 @@ async def dispatch_shared_busy(adapter, event, session_key, *, durable=False):
             logger.error('[%s] Queued busy follow-up failed: %s', adapter.name, exc, exc_info=True)
             await adapter._notify_turn_error(delivery_event, exc)
         finally:
+            if event.presentation and not event._gateway_accepted:
+                event.presentation.drop()
             settle_busy_arrival(event)
             await close_observed_turn(event, delivered)
             # Clears the marker if no ledgered send did, then wakes the drain's bounded wait,

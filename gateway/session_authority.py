@@ -875,6 +875,10 @@ class SessionAuthority:
             event._gateway_accepted = True
             if row['status'] == 'queued' and (committed := getattr(event, '_on_commit', None)) is not None:
                 committed()  # a queued slash command's ack follows its commit (``_queue_command_turn``)
+            if event.presentation and row["status"] == "queued":
+                from gateway.session_ingress import _marker_adopters
+                _marker_adopters(self)[row["admission_id"]] = event
+                event.presentation.queued(row["seq"])
             mark_producer_admission(self, event, row)
         self._publish_pending(ref)
         return self._receipt(row)
@@ -1136,6 +1140,10 @@ class SessionAuthority:
         # Published once: a later exact retry re-collects media but never repeats the completion.
         self.cancel_obligations.discard(admission_id)
         self.native_waiters.discard(admission_id)
+        from gateway.session_ingress import _marker_adopters
+        adopter = _marker_adopters(self).get(admission_id)
+        if adopter and adopter.presentation:
+            adopter.presentation.drop()
         drop_producer_turn(self, admission_id)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():

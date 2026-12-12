@@ -365,7 +365,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         # delivery, or a final that arrives as commentary (codex app-server) suppresses the reply.
         want_interim_messages = (bool(ctx.interim_assistant_messages_enabled) and not ctx.scheduled_heartbeat
                                  and not held and not _finite_viewer_turn())
-        if want_stream_deltas or want_interim_messages:
+        if want_stream_deltas or (want_interim_messages and not (isinstance(ctx, TurnContext) and ctx.presentation)):
             try:
                 from gateway.stream_consumer import GatewayStreamConsumer
                 adapter = self._runner._delivery_adapter_for(ctx.source)
@@ -455,7 +455,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
                 if not already_streamed:
                     stts.on_delta(text)
                     stts.on_delta(None)
-            if unseen:
+            if unseen or (not already_streamed and self._present(text)):
                 return
             if stream_consumer is not None:
                 # The agent's own streaming may be feeding an execution observer rather than this
