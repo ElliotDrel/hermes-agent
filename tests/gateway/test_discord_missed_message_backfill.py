@@ -403,7 +403,7 @@ def test_final_delivery_remains_complete_after_processing_hook(adapter):
         message_id=str(message.id),
     )
 
-    adapter._record_discord_processing_start(event, emoji_ack=False)
+    adapter._record_members(event, "processing")
     adapter._record_discord_response(
         reply_to="91",
         result=SimpleNamespace(success=True, message_id="9004"),
@@ -491,13 +491,13 @@ def test_success_outcome_completes_row_without_reply_anchor(adapter):
     message = make_message(message_id=93)
     event = MessageEvent(text=message.content, message_type=MessageType.TEXT, raw_message=message, message_id="93")
 
-    adapter._record_discord_processing_start(event, emoji_ack=False)
+    adapter._record_members(event, "processing")
     adapter._record_discord_processing_complete(event, ProcessingOutcome.SUCCESS)
     assert adapter._discord_message_is_persistently_complete("93") is True
 
     failed = make_message(message_id=94)
     failed_event = MessageEvent(text=failed.content, message_type=MessageType.TEXT, raw_message=failed, message_id="94")
-    adapter._record_discord_processing_start(failed_event, emoji_ack=False)
+    adapter._record_members(failed_event, "processing")
     adapter._record_discord_processing_complete(failed_event, ProcessingOutcome.FAILURE)
     assert adapter._discord_message_is_persistently_complete("94") is False
 
@@ -570,3 +570,21 @@ async def test_stored_cursor_cannot_widen_scan_window_or_leak_into_threads(adapt
         pass
     assert not isinstance(channel.seen_after[-1], dt.datetime)  # newer cursor narrows (discord.Object)
     assert thread.seen_after[-1] == window_floor
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [ProcessingOutcome.FAILURE, ProcessingOutcome.CANCELLED])
+async def test_reconnect_does_not_repeat_an_executed_batch(adapter, outcome):
+    from gateway.platforms.event import Batch, Receipt
+    from plugins.platforms.discord.receipt_progress import Working
+
+    members = (Receipt("81", "1", "apple"), Receipt("82", "1", "rice"))
+    card = MagicMock(retain=False)
+    display = Working(card, Batch("route", members))
+    event = MessageEvent(text="apple\nrice", message_id="81", raw_message=make_message(message_id=81),
+                         member_ids=("81", "82"), presentation=display)
+    display.start()
+    await adapter.on_processing_complete(event, outcome)
+    for mid in (81, 82):
+        assert not adapter._discord_message_is_persistently_complete(str(mid))
+        assert not await adapter._should_backfill_discord_message(make_message(message_id=mid))

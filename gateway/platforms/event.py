@@ -10,7 +10,7 @@ import unicodedata
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
-from typing import Any, Dict, List, Optional, cast
+from typing import Any, Dict, List, Optional, Protocol, cast
 
 from gateway.session import SessionSource
 
@@ -97,10 +97,9 @@ class Batch:
     phase: BatchPhase = BatchPhase.OPEN
     number: int = 0
     seq: int | None = None
-    generation: int | None = None
 
 
-class TurnPresentation:
+class TurnPresentation(Protocol):
     """One input's optional display, shared by its executing copy and delivery owner."""
 
     verdict = DeliveryVerdict.NO_REPLY
@@ -109,38 +108,18 @@ class TurnPresentation:
         if self.verdict != DeliveryVerdict.CANCELLED:
             self.verdict = verdict
 
-    def join(self, event: "MessageEvent") -> None:
-        """A live turn accepted this event as steering."""
-
-    def activity(self, text: str) -> None:
-        """Publish an already filtered status or interim message."""
-
-    def tool(self, text: str) -> None:
-        """Publish a tool preview."""
-
-    def step(self, iteration: int, tokens: int, threshold: int) -> None:
-        """Refresh usage and iteration counters."""
-
-    def awaiting_delivery(self) -> None:
-        """Freeze the activity log while the sender settles."""
-
-    def receive(self, member: Receipt) -> None:
-        """Another input joined this batch."""
-
-    def seal(self) -> None:
-        """The sliding window closed, even if downloads are still running."""
-
-    def queued(self, seq: int) -> None:
-        """Admission is now durable."""
-
-    def start(self, generation: int) -> None:
-        """The executor picked up this batch."""
-
-    def drop(self, message_id: str | None = None) -> None:
-        """Withdraw one preparing input, or the whole unstarted batch."""
-
-    def finish(self, verdict: DeliveryVerdict) -> None:
-        """Release this turn's display after its final send has settled."""
+    def join(self, event: "MessageEvent") -> None: ...
+    def activity(self, text: str) -> None: ...
+    def tool(self, text: str) -> None: ...
+    def step(self, iteration: int, tokens: int, threshold: int) -> None: ...
+    def awaiting_delivery(self) -> None: ...
+    def receive(self, member: Receipt) -> None: ...
+    def seal(self) -> None: ...
+    def queued(self, seq: int) -> None: ...
+    def start(self) -> None: ...
+    def drop(self, message_id: str | None = None) -> None: ...
+    def cancel(self, event: "MessageEvent") -> None: ...
+    def finish(self, verdict: DeliveryVerdict) -> None: ...
 
 
 class ProcessingOutcome(Enum):

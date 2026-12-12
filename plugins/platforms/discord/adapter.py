@@ -1234,7 +1234,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         self._client: Optional[commands.Bot] = None
         self._working = Displays(self)
         self._thread_retry: dict[int, float] = {}
-        archive = str(self.config.extra.get("thread_auto_archive_duration", 10080))
+        archive = str(self.config.extra.get("auto_thread_archive_duration", 10080))
         self._auto_thread_archive_duration: ArchiveMinutes = next(
             (value for value in VALID_THREAD_AUTO_ARCHIVE_MINUTES if str(value) == archive), 10080)
         self._titles = ThreadTitles(self)
@@ -2581,7 +2581,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 and not self._self_is_explicitly_mentioned(message)
             ):
                 return False
-        admitted, role_authorized = self._discord_message_admission(message, claim=False)
+        admitted, role_authorized = self._discord_message_admission(message, claim=True)
         if not admitted:
             return False
         return await self._handle_message(message, role_authorized=role_authorized, recovered=True)
@@ -2846,12 +2846,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             )
         self._with_discord_recovery_db(_op)
 
-    def _record_discord_processing_start(self, event: MessageEvent, *, emoji_ack: bool) -> None:
-        self._record_members(event, "processing")
-
     def _record_discord_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         status = {ProcessingOutcome.SUCCESS: "responded", ProcessingOutcome.CANCELLED: "cancelled",
                   ProcessingOutcome.FAILURE: "failed"}[outcome]
+        # A model may already have written through a tool. Retrying a Discord send must never rerun it.
+        if event.presentation and outcome != ProcessingOutcome.SUCCESS:
+            status = "unconfirmed"
         self._record_members(event, status)
 
     def _record_members(self, event, status):
@@ -2872,7 +2872,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 ON CONFLICT(message_id) DO UPDATE SET
                     status=excluded.status, replied=excluded.replied, updated_at=excluded.updated_at
                 WHERE status != 'responded' AND
-                    (excluded.status = 'responded' OR status NOT IN ('failed','cancelled'))
+                    (excluded.status = 'responded' OR status NOT IN ('failed','cancelled','unconfirmed'))
             """, [(mid, channel, thread, parent, source.user_id if source else None, status,
                    int(status == "responded"), now) for mid in event.message_ids])
         self._with_discord_recovery_db(record)
@@ -2957,7 +2957,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             row = conn.execute(
                 "SELECT status, updated_at FROM discord_messages WHERE message_id=?", (message_id,),
             ).fetchone()
-            return bool(row and row[0] in {"queued", "processing"} and row[1] >= cutoff)
+            return bool(row and (row[0] == "unconfirmed" or row[0] in {"queued", "processing"} and row[1] >= cutoff))
         return bool(self._with_discord_recovery_db(_op, default=True))
 
     def _discord_message_attempts_exhausted(self, message_id: str) -> bool:
@@ -3220,7 +3220,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         tick would re-split, looping forever (the Telegram #48648 lesson).
         """
         if not self._client:
-            return SendResult(success=False, error="Not connected")
+            return SendResult(success=False, error="Not connected", retryable=True)
         try:
             channel = await self._resolve_channel(chat_id)
             msg = channel.get_partial_message(int(message_id))
@@ -5277,9 +5277,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                     thread = await seed_msg.create_thread(name=thread_name, auto_archive_duration=self._auto_thread_archive_duration, reason=reason)
                     return self._stamp_auto_thread_name(thread, thread_name)
                 except Exception as fallback_error:
-                    if seed_msg is not None and self._is_discord_rate_limit(fallback_error):
+                    if self._is_discord_rate_limit(fallback_error):
                         failure = self._limit_thread(parent, fallback_error)
-                        await self.delete_message(str(parent), str(seed_msg.id))
+                        if seed_msg is not None:
+                            await self.delete_message(str(parent), str(seed_msg.id))
                         return failure
                     last_fallback_error = fallback_error
                     if attempt == 0:
@@ -5894,6 +5895,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if hasattr(message, "message_snapshots") and message.message_snapshots:
             snapshot_text_parts = []
             for snap in message.message_snapshots:
+                if is_draft(getattr(snap, "content", "") or ""):
+                    continue
                 if getattr(snap, "content", None):
                     snapshot_text_parts.append(snap.content.strip())
                 snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
@@ -5984,11 +5987,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                             notify_error,
                         )
                     return False
-        referenced_attachments = []
-        reference = getattr(message, "reference", None)
-        resolved_reference = getattr(reference, "resolved", None) if reference else None
-        if resolved_reference is not None and not is_draft(resolved_reference.content or ""):
-            referenced_attachments = list(getattr(resolved_reference, "attachments", []) or [])
+        reference = message.reference
+        target = self._reply_target(reference)
+        if target is not None and (str(target.id) in self._nonconversational_messages
+                                   or is_draft(getattr(target, "content", "") or "")):
+            target = None
+        referenced_attachments = list(getattr(target, "attachments", []) or [])
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):
             msg_type = MessageType.COMMAND
@@ -6029,10 +6033,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 getattr(auto_threaded_channel, "_hermes_auto_thread_initial_name", None)
                 or self._derive_auto_thread_name(message.content or "")
             ) if auto_threaded_channel is not None else (
-                cast("DiscordThread", effective_channel).name if is_thread and self.config.extra.get("auto_title_manual_threads") is True else None),
+                cast("DiscordThread", effective_channel).name if is_thread and self.config.extra.get("rename_manual_threads") is True else None),
         )
         event = MessageEvent(text=normalized_content, message_type=msg_type, source=source,
-                             raw_message=message, message_id=str(message.id), timestamp=message.created_at)
+                             raw_message=message, message_id=str(message.id), timestamp=message.created_at,
+                             reply_to_message_id=str(target.id) if target else None,
+                             reply_to_text=getattr(target, "content", None) or None)
         delay = self._text_batch_delay_seconds if msg_type == MessageType.TEXT and not recovered else 0
         ready = None
         if msg_type != MessageType.COMMAND and not source.is_bot:
@@ -6041,8 +6047,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             ready = self.reserve_input(event, preview(event, all_attachments), self._working.open, delay)
         prepared = None
         try:
-            if ready is not None:
-                await asyncio.sleep(0)  # start the standalone POST before any attachment GET
+            if ready is not None and all_attachments:
+                await self._working.before_download(event.presentation)
             prepared = await self._prepare_input(event, all_attachments, mention_prefix,
                                                  source.chat_type != "dm" and require_mention and not is_free_channel and not in_bot_thread)
         finally:
@@ -6074,7 +6080,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         if not _is_dm and self._discord_history_backfill():
             # Backfill on a gap: mention-gated channels, any thread (processing/restart gaps), any
             # reply (hydrate context around the referenced message). DMs/fresh auto-threads: nothing.
-            _is_reply = message.reference is not None
+            _is_reply = event.reply_to_message_id is not None
             if (mention_gap or thread_id or _is_reply) and not source.auto_thread_created:
                 _backfill_text = await self._fetch_channel_context(
                     message.channel, before=message,
@@ -6098,18 +6104,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
-        reply_to_id = None
-        reply_to_text = None
-        if message.reference:
-            reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved and not is_draft(message.reference.resolved.content or ""):
-                reply_to_text = message.reference.resolved.content or None
         if thread_id:
             await self._threads.mark_async(thread_id)
         event.text, event.media_urls, event.media_types = event_text, media_urls, media_types
         event.media_text_inlined, event.channel_context = media_text_inlined, _channel_context
         event.auto_skill, event.channel_prompt = _skills, _channel_prompt
-        event.reply_to_message_id, event.reply_to_text = reply_to_id, reply_to_text
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True
         return event
@@ -6927,15 +6926,6 @@ _YAML_WEBSOCKET_LIVENESS_KEYS = (
 )
 
 
-def _thread_settings(discord_cfg: dict) -> dict:
-    settings = {}
-    for key, alias in (("auto_title_manual_threads", "rename_manual_threads"),
-                       ("thread_auto_archive_duration", "auto_thread_archive_duration")):
-        if key in discord_cfg or alias in discord_cfg:
-            settings[key] = discord_cfg.get(key, discord_cfg.get(alias))
-    return settings
-
-
 def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     """Translate ``config.yaml`` ``discord:`` keys into env vars (``apply_yaml_config_fn``).
     The adapter reads ``DISCORD_*`` via ``os.getenv()`` at ~50 sites, so this hook owns YAML→env;
@@ -6952,7 +6942,8 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
     def _csv(value) -> str:
         return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
-    seeded_extra = _thread_settings(discord_cfg)
+    seeded_extra = {key: discord_cfg[key] for key in ("rename_manual_threads", "auto_thread_archive_duration")
+                    if key in discord_cfg}
     for key, env_key in _YAML_BOOL_ENV_KEYS:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]  # original type: the shared-key loop seeds bools as bools

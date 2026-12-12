@@ -394,7 +394,8 @@ class GatewayTurnProgressMixin:
         if not isinstance(ctx, TurnContext) or not ctx.presentation:
             return False
         publish = ctx.presentation.tool if kind == "tool" else ctx.presentation.activity
-        ctx._loop_for_step.call_soon_threadsafe(publish, _redact_gateway_user_facing_secrets(text))
+        with suppress(RuntimeError):  # the loop can close before a final worker callback
+            ctx._loop_for_step.call_soon_threadsafe(publish, _redact_gateway_user_facing_secrets(text))
         return True
 
     def _progress_emit(self, msg: str) -> None:
@@ -1110,8 +1111,9 @@ class GatewayTurnProgressMixin:
         self._publish_execution("agent.step", {"iteration": iteration})
         if isinstance(ctx, TurnContext) and ctx.presentation and ctx.agent_holder[0]:
             compressor = ctx.agent_holder[0].context_compressor
-            ctx._loop_for_step.call_soon_threadsafe(ctx.presentation.step, iteration,
-                                                   compressor.last_total_tokens, compressor.threshold_tokens)
+            with suppress(RuntimeError):
+                ctx._loop_for_step.call_soon_threadsafe(ctx.presentation.step, iteration,
+                                                       compressor.last_total_tokens, compressor.threshold_tokens)
         if iteration > 1 and local_viewer_turn(self):
             # Each step after the first follows a finished API call: main's CLI repainted its status
             # bar from the agent's counters right then (the last call is covered at turn end).

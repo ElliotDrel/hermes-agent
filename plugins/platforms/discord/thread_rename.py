@@ -28,7 +28,7 @@ class ThreadTitles:
 
     async def _edit(self, tid: int, name: str, expected: str | None) -> bool:
         client = self.adapter._client
-        thread = client.get_channel(tid) or await client.fetch_channel(tid)
+        thread = await client.fetch_channel(tid)
         if expected is not None and thread.name != expected:
             return False
         if thread.name == name:
@@ -89,12 +89,10 @@ class ThreadTitles:
         expected = await asyncio.to_thread(store.sessions.get, session_id) if store else None
         if not expected or expected.ended_at is not None:
             return "No active session to rename."
-        if not name:
-            name = await asyncio.to_thread(self.adapter.suggest_session_title, source, session_id)
+        name = await asyncio.to_thread(self.adapter.session_title, source, session_id, name)
         if not name or not 1 <= len(name) <= 100:
             return "Could not generate a title. Try /rename with a name of 1 to 100 characters."
-        latest = await self.adapter._client.http.get_channel(tid)
-        if latest["name"] != original or not await self._edit(tid, name, original):
+        if not await self._edit(tid, name, original):
             return "The thread name changed during the request. Please retry."
         try:
             saved = await asyncio.to_thread(store.sessions.rename_if_current, expected, name)

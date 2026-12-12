@@ -6,12 +6,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import Platform, PlatformConfig
-from gateway.platforms.event import Batch, DeliveryVerdict, MessageEvent, Receipt
+from gateway.platforms.base import merge_pending_message_event
+from gateway.platforms.event import Batch, DeliveryVerdict, MessageEvent, MessageType, Receipt
 from gateway.session import SessionSource
 from gateway.session_envelope import restore_native
 from plugins.platforms.discord.adapter import DiscordAdapter
 from plugins.platforms.discord.progress_render import Activity, render
-from plugins.platforms.discord.receipt_progress import Displays, preview
+from plugins.platforms.discord.receipt_progress import Displays, Working, preview
 
 
 def test_queue_overflow_links_and_activity_fit():
@@ -53,7 +54,7 @@ async def test_late_working_post_requires_confirmed_delivery(verdict):
     adapter.send, adapter.delete_message = post, AsyncMock(return_value=True)
     turn = Displays(adapter).open("test", event, preview(event, ()), "idle")
     await asyncio.wait_for(posted.wait(), 2)
-    turn.start(1)
+    turn.start()
     turn.awaiting_delivery()
     turn.finish(verdict)
     release.set()
@@ -62,3 +63,32 @@ async def test_late_working_post_requires_confirmed_delivery(verdict):
         adapter.delete_message.assert_awaited_once_with("11", "45")
     else:
         adapter.delete_message.assert_not_awaited()
+
+
+def test_skipped_documents_keep_both_notices_and_member_ids():
+    head = MessageEvent(text="Skipped breakfast.pdf", message_type=MessageType.DOCUMENT, message_id="41")
+    head.presentation = Working(None, Batch("r", (Receipt("41", "2", head.text),)))
+    second = MessageEvent(text="Skipped dinner.pdf", message_type=MessageType.DOCUMENT, message_id="42")
+    pending = {"r": head}
+    merge_pending_message_event(pending, "r", second, merge_text=True)
+    assert pending["r"].message_ids == ("41", "42")
+    assert pending["r"].text.splitlines() == ["Skipped breakfast.pdf", "Skipped dinner.pdf"]
+
+
+@pytest.mark.asyncio
+async def test_new_input_restarts_failed_publisher():
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter.send = AsyncMock(side_effect=[SimpleNamespace(success=False), SimpleNamespace(success=True, message_id="31")])
+    adapter.delete_message = AsyncMock(return_value=True)
+    adapter._reactions_enabled = lambda: False
+    source = SessionSource(platform=Platform.DISCORD, chat_id="11", chat_type="group")
+    event = MessageEvent(text="apple", message_id="23", source=source)
+    first = adapter._working.open("r", event, preview(event, ()), "idle")
+    await first.card.publisher
+    second = adapter._working.open("r", event, Receipt("24", "11", "rice"), "busy")
+    await asyncio.wait_for(second.card.published.wait(), 2)
+    assert adapter.send.await_count == 2
+    first.finish(DeliveryVerdict.DELIVERED)
+    second.finish(DeliveryVerdict.DELIVERED)
+    await asyncio.wait_for(second.card.publisher, 3)
+    adapter.delete_message.assert_awaited_once_with("11", "31")

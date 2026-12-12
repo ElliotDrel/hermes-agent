@@ -1033,7 +1033,7 @@ def test_regeneration_uses_clean_recent_history(fake_llm):
 
     fake_llm.push_aux(Text("Counting Breakfast Calories"))
     rows = [row("user", "x" * 12000), row("tool", "private"), row("user", "/skill private"),
-            row("user", "[Triggering message id: private]"), row("assistant", "Have more oats")]
+            row("user", "[System note: private]"), row("user", "[Triggering message id: private]"), row("assistant", "Have more oats")]
     assert generate_from_history(rows) == "Counting Breakfast Calories"
     messages = fake_llm.aux_requests()[-1]["messages"]
     assert "Title Case" in messages[0]["content"]

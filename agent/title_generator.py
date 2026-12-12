@@ -613,7 +613,7 @@ def generate_from_history(rows) -> Optional[str]:
                 or row.display_kind or not isinstance(row.content, str)):
             continue
         text = row.content.strip()
-        if not text or text.startswith(("/", "[Triggering message id:", "<", "[SYSTEM", "[Skill", "# Skill")):
+        if not text or text.startswith((*_MACHINE_PREFIXES, "/", "[Triggering message id:", "<", "[SYSTEM", "[Skill", "# Skill")):
             continue
         lines.append(f"{row.role}: {text}")
     return generate_title("", history="\n".join(lines)) if lines else None

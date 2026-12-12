@@ -364,6 +364,7 @@ def _ensure_discord_mock() -> None:
 
     for name in ("discord", "discord.ext", "discord.ext.commands"):
         sys.modules[name] = discord_mod
+    sys.modules["discord.errors"] = SimpleNamespace(DiscordException=type("DiscordException", (Exception,), {}))
     sys.modules["discord.ext"] = ext_mod
     sys.modules["discord.ext.commands"] = commands_mod
 

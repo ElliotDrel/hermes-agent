@@ -460,7 +460,8 @@ async def test_rename_thread_edits_only_when_current_name_matches(adapter):
         name="raw user prompt",
         edit=AsyncMock(return_value=SimpleNamespace(name="Semantic Session Title")),
     )
-    adapter._client.get_channel = lambda _id: thread
+    adapter._client.get_channel = lambda _id: SimpleNamespace(name="stale name")
+    adapter._client.fetch_channel.return_value = thread
 
     result = await adapter.rename_thread(
         "999",
@@ -697,12 +698,14 @@ async def test_thread_limit_and_draft_receipts(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_reply_cannot_import_draft_photos(adapter, monkeypatch):
+@pytest.mark.parametrize("content", [" /draft: private", "Working: private"])
+async def test_reply_cannot_import_draft_or_progress(adapter, monkeypatch, content):
     monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
     monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
     message = _fake_message(_FakeTextChannel(), content="eat this")
     message.reference = SimpleNamespace(message_id=30, resolved=SimpleNamespace(
-        id=30, content=" /draft: private", attachments=[SimpleNamespace(filename="private.jpg")]))
+        id=30, content=content, attachments=[SimpleNamespace(filename="private.jpg", content_type="image/jpeg")]))
+    adapter._nonconversational_messages = {"30"} if "Working" in content else set()
     adapter.handle_message = AsyncMock()
     adapter._collect_attachment_media = AsyncMock(return_value=([], [], [], []))
     await adapter._handle_message(message)

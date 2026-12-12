@@ -614,7 +614,7 @@ See the [Session Model](#session-model-in-discord) section above for the full im
 
 #### Working and the queue
 
-Hermes posts a linked **Working** message before downloading attachments. The same post shows progress and the next three batches. A confirmed final reply retires it when the queue drains. Interrupted turns and unconfirmed replies leave it visible.
+Hermes posts a linked **Working** message before downloading attachments. The same post shows progress and the next three batches. A confirmed final reply retires it when the queue drains. Interrupted turns and unconfirmed replies leave it visible. Check the result before resending. Startup backfill skips these turns because tools may have already run.
 
 With `display.busy_input_mode` set to `queue`, follow-ups from the same sender share a batch until the pause configured by `display.busy_text_debounce_seconds` or the limit in `display.busy_text_hard_cap_seconds`. The hourglass marks an open batch. Numbers 1 through 10 stay until execution. Later batches have no number.
 
@@ -624,7 +624,7 @@ Start a draft with `draft`, `drafts`, `/draft` or `/drafts`, followed by whitesp
 
 Use `/rename [name]` inside a Discord thread. Supply 1–100 characters or omit the name to generate a title from recent conversation text. Generation uses `auxiliary.title_generation`. Hermes confirms Discord's edit before saving the session title. A concurrent manual session title takes precedence.
 
-Set `discord.rename_manual_threads` to `true` to allow automatic titles on existing threads. Manual and tool-created threads default to seven days. Set `discord.auto_thread_archive_duration` to `60`, `1440`, `4320` or `10080` minutes for automatic and handoff threads. Invalid values fall back to seven days. The keys `discord.auto_title_manual_threads` and `discord.thread_auto_archive_duration` take precedence when both spellings are present.
+Set `discord.rename_manual_threads` to `true` to allow automatic titles on existing threads. Manual and tool-created threads default to seven days. Set `discord.auto_thread_archive_duration` to `60`, `1440`, `4320` or `10080` minutes for automatic and handoff threads. Invalid values fall back to seven days.
 
 A thread creation rate limit pauses automatic creation in that parent channel for Discord's retry window. After the warning, resend the message once the window expires.
 

@@ -1143,7 +1143,7 @@ class SessionAuthority:
         from gateway.session_ingress import _marker_adopters
         adopter = _marker_adopters(self).get(admission_id)
         if adopter and adopter.presentation:
-            adopter.presentation.drop()
+            adopter.presentation.cancel(adopter)
         drop_producer_turn(self, admission_id)
         waiter = self.waiters.pop(admission_id, None)
         if waiter is not None and not waiter.done():

@@ -46,7 +46,7 @@ def conversation(monkeypatch: pytest.MonkeyPatch) -> Conversation:
     parent = SimpleNamespace(id=700, name="ops", topic=None, guild=SimpleNamespace(id=1, name="Hermes Server"))
     thread = _Thread(parent)
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
-    adapter._client = SimpleNamespace(user=SimpleNamespace(id=999), get_channel=lambda _id: thread)
+    adapter._client = SimpleNamespace(user=SimpleNamespace(id=999), fetch_channel=AsyncMock(return_value=thread))
     adapter._text_batch_delay_seconds = 0
     adapter._discord_history_backfill = lambda: False
     adapter._auto_create_thread = AsyncMock(return_value=thread)
@@ -153,7 +153,7 @@ async def test_manual_rename_claim_and_confirmation(conversation, tmp_path):
     from plugins.platforms.discord.thread_rename import rename
 
     adapter, _, thread, turn = conversation
-    adapter.config.extra["auto_title_manual_threads"] = True
+    adapter.config.extra["rename_manual_threads"] = True
     await turn(thread, 103)
     assert adapter.handle_message.await_args.args[0].source.auto_thread_initial_name == OPENING
     store = open_persistence(profile_scope(home=tmp_path))
@@ -176,7 +176,7 @@ async def test_manual_rename_claim_and_confirmation(conversation, tmp_path):
     adapter.send = notice
     try:
         store.sessions.create(NewSession(session_id=session, source="discord"))
-        request = asyncio.create_task(command(TITLE))
+        request = asyncio.create_task(command("Database  outage"))
         await asyncio.wait_for(acknowledged.wait(), 3)
         assert "already in progress" in await command("Another")
         assert not await adapter.rename_thread("800", "Automatic", only_if_current_name=OPENING)

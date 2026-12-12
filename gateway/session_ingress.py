@@ -544,8 +544,8 @@ async def deliver_response(adapter, event, session_key, response):
                                            metadata, ttl > 0, ttl, results.append)
         await adapter._deliver_attachments(event, extracted, metadata, anything_sent=bool(results),
                                            record_delivery=results.append)
-    sent = any(result.success for result in results if result is not None)
-    if event.presentation:
+    sent = any(getattr(result, "success", False) for result in results if result is not None)
+    if event.presentation and not extracted.text_content:
         event.presentation.record_send(DeliveryVerdict.DELIVERED if sent else DeliveryVerdict.FAILED)
     return sent
 

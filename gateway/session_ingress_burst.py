@@ -33,7 +33,7 @@ class _Burst:
     timer: asyncio.Task | None = None
     commit: asyncio.Task | None = None
     absorbed: list = field(default_factory=list)
-    preparing: dict[str, asyncio.Future] = field(default_factory=dict)
+    preparing: list[asyncio.Future] = field(default_factory=list)
     idle_delay: float | None = None
     stop_epoch: int = 0
 
@@ -52,7 +52,7 @@ def pending_input_ids(adapter) -> set[str]:
         for sid in admissions.pending_targets(statuses=pending):
             for row in admissions.list(session_id=sid):
                 data = row.payload.get("native_text_v1", {}).get("event", {})
-                if row.status in pending and data.get("message_id"):
+                if data.get("message_id"):
                     ids.update(data.get("member_ids") or [data["message_id"]])
         return ids
 
@@ -75,13 +75,15 @@ def reserve(adapter, event, member, present, idle_delay):
                                     idle_delay=None if busy else idle_delay, stop_epoch=runner._route_stop_epoch(key))
         burst.done.add_done_callback(_report_refusal)
     else:
+        burst.head.absorb_reply_context(event)
         event.presentation = burst.head.presentation
         event.presentation.receive(member)
         if burst.idle_delay is not None:
             burst.idle_delay = idle_delay
     if burst.idle_delay is None:
         stamp_busy_arrival(adapter, event)
-    ready = burst.preparing[member.message_id] = asyncio.get_running_loop().create_future()
+    ready = asyncio.get_running_loop().create_future()
+    burst.preparing.append(ready)
     burst.last_ts = now
     _arm(adapter, key, burst)
     if burst.idle_delay == 0 or (busy and adapter._busy_text_mode != "queue"):
@@ -108,9 +110,11 @@ async def _prepare_reserved(adapter, key, burst):
     from gateway.session_ingress import dispatch_shared_busy
 
     display = burst.head.presentation
-    prepared = [event for event in await asyncio.gather(*burst.preparing.values()) if event is not None]
-    if not prepared or burst.stop_epoch != adapter.gateway_runner._route_stop_epoch(key):
-        display.drop()
+    prepared = [event for event in await asyncio.gather(*burst.preparing) if event is not None]
+    if not prepared:
+        return  # each failed preparation withdrew its own member
+    if burst.stop_epoch != adapter.gateway_runner._route_stop_epoch(key):
+        display.cancel(burst.head)
         return
     head, *rest = prepared
     for event in rest:
@@ -121,8 +125,10 @@ async def _prepare_reserved(adapter, key, burst):
         # A standalone runner has no admission rows. Its owning task is the delivery barrier.
         if adapter._busy_text_mode == "queue" and (owner := adapter._session_tasks.get(key)):
             await asyncio.wait({owner})
-        if burst.stop_epoch == adapter.gateway_runner._route_stop_epoch(key):
-            await adapter.handle_message(head)
+        if burst.stop_epoch != adapter.gateway_runner._route_stop_epoch(key):
+            display.cancel(head)
+            return
+        await adapter.handle_message(head)
     elif burst.idle_delay is not None and key not in adapter._active_sessions:
         # A following reservation must also wait for the first turn's media capture and commit.
         from gateway.session_ingress import busy_commit
@@ -138,7 +144,6 @@ async def _prepare_reserved(adapter, key, burst):
         await dispatch_shared_busy(adapter, head, key, durable=True)
     if not head._gateway_accepted:
         display.drop()
-
 
 
 def _kind(adapter, event):
@@ -330,6 +335,6 @@ def discard_busy_burst(adapter, session_key):
     if burst is not None:
         burst.timer.cancel()
         if burst.preparing:
-            burst.head.presentation.drop()
+            burst.head.presentation.cancel(burst.head)
         settle_busy_arrival(burst.head, discarded=True)
         burst.done.done() or burst.done.set_result(None)

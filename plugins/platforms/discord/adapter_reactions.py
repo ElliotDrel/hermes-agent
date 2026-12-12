@@ -17,7 +17,7 @@ class DiscordReactionsMixin:
     _client: Any
     _extra_or_env_flag: Any
     _resolve_channel: Any
-    _record_discord_processing_start: Any
+    _record_members: Any
     _record_discord_processing_complete: Any
 
     async def _add_reaction(self, message: Any, emoji: str) -> bool:
@@ -46,13 +46,6 @@ class DiscordReactionsMixin:
         """Reactions enabled via ``extra.reactions`` (YAML, per profile) or ``DISCORD_REACTIONS``."""
         return self._extra_or_env_flag("reactions", "DISCORD_REACTIONS", "true", truthy=False)
 
-    async def _reaction_target_for(self, member):
-        try:
-            channel = await self._resolve_channel(member.channel_id)
-            return channel.get_partial_message(int(member.message_id))
-        except (OSError, ValueError, TimeoutError):
-            return None
-
     async def _reaction_target(self, event: MessageEvent) -> Any:
         """The message to react to: the live one, or a partial message built from the event's ids when
         it has none (a queued message restored from the session queue), best effort."""
@@ -62,21 +55,23 @@ class DiscordReactionsMixin:
         source = event.source
         # An auto-thread's starter message lives in the parent channel, not in the thread.
         channel_id = source.parent_chat_id if source.auto_thread_created else source.chat_id
+        return await self._partial_message(channel_id, event.message_id)
+
+    async def _partial_message(self, channel_id, message_id):
         try:
             channel = await self._resolve_channel(channel_id)
-            return channel.get_partial_message(int(event.message_id))
+            return channel.get_partial_message(int(message_id))
         except Exception:
-            logger.debug("[%s] No reaction target for message %s", self.name, event.message_id, exc_info=True)
+            logger.debug("[%s] No reaction target for message %s", self.name, message_id, exc_info=True)
             return None
 
     async def on_processing_start(self, event: MessageEvent) -> None:
         """Add an in-progress reaction and record durable handling state."""
-        acked = False
         if not event.presentation and self._reactions_enabled():
             message = await self._reaction_target(event)
             if hasattr(message, "add_reaction"):
-                acked = await self._add_reaction(message, "👀")
-        await asyncio.to_thread(self._record_discord_processing_start, event, emoji_ack=acked)
+                await self._add_reaction(message, "👀")
+        await asyncio.to_thread(self._record_members, event, "processing")
 
     async def on_processing_complete(self, event: MessageEvent, outcome: ProcessingOutcome) -> None:
         """Swap the in-progress reaction for final reaction and durable state."""

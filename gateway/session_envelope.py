@@ -264,7 +264,7 @@ async def prepare_native(runner, event):
 def _member_ids(ids, message_id):
     if (not isinstance(ids, (tuple, list)) or len(ids) < 2
             or any(not isinstance(mid, str) or not mid.strip() or len(mid) > 256 for mid in ids)
-            or len(set(ids)) != len(ids) or message_id not in ids):
+            or len(set(ids)) != len(ids) or ids[0] != message_id):
         raise ValueError("invalid native message member IDs")
     return tuple(ids)
 

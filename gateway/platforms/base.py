@@ -1696,7 +1696,7 @@ def merge_pending_message_event(pending_messages: dict[str, MessageEvent], sessi
                     delattr(existing, attr)
             return
         both_text = existing_type == MessageType.TEXT and event.message_type == MessageType.TEXT
-        if merge_text and both_text:
+        if merge_text and (both_text or existing.presentation):
             if event.text:
                 existing.text = _append_text(existing.text, event.text)
             existing.absorb_turn_input(event)
@@ -2427,9 +2427,11 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         """Resolve session data for the routed conversation, including a satellite profile."""
         return session_db_for_source(self._session_store, source)
 
-    def suggest_session_title(self, source: SessionSource, session_id: str):
+    def session_title(self, source: SessionSource, session_id: str, requested: str):
         from agent.title_generator import generate_from_history
-        return generate_from_history(self.conversation_store(source).messages.read_transcript(session_id))
+        from persistence.conversation.sessions import sanitize_title
+        name = requested or generate_from_history(self.conversation_store(source).messages.read_transcript(session_id))
+        return sanitize_title(name)
 
     def pending_input_ids(self) -> set[str]:
         from gateway.session_ingress_burst import pending_input_ids
@@ -2442,7 +2444,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         from gateway.session_ingress_burst import reserve
         if event.allow_gateway_control:
             coerce_plaintext_gateway_command(event)
-        if self._message_handler and self.gateway_runner and not event.get_command() and not self._drop_unresolved(event):
+        if (self._message_handler and self.gateway_runner and not event.get_command()
+                and not self._drop_unresolved(event) and sender_may_see_activity(self, event)):
             return reserve(self, event, member, present, idle_delay)
         return None
 
@@ -4190,6 +4193,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             event, session_key, text_content, metadata,
             reply_to=_reply_anchor_for_event(event), is_ephemeral_response=is_ephemeral_response)
         record_delivery(result)
+        if event.presentation:
+            event.presentation.record_send(DeliveryVerdict.DELIVERED if result.success else DeliveryVerdict.FAILED)
         if ephemeral_ttl and ephemeral_ttl > 0 and result.success and result.message_id:
             delivery_adapter._schedule_ephemeral_delete(event.source.chat_id, result.message_id, ephemeral_ttl)
 
@@ -4414,7 +4419,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                     record_delivery=_record_delivery)
             await self._release_turn_marker(event)
             processing_ok = delivery_succeeded if delivery_attempted else not bool(response)
-            if event.presentation and delivery_attempted:
+            if event.presentation and delivery_attempted and event.presentation.verdict == DeliveryVerdict.NO_REPLY:
                 event.presentation.record_send(DeliveryVerdict.DELIVERED if delivery_succeeded else DeliveryVerdict.FAILED)
             self._streaming_tts_completed_turns.discard(self._streaming_tts_turn_key(
                 session_key, getattr(interrupt_event, "_hermes_run_generation", None),

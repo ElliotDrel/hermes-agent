@@ -42,8 +42,8 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
         return await download(request)
 
     monkeypatch.setattr(wire, "_attachment", delayed)
-    driver.start()
     try:
+        driver.start()
         monkeypatch.setattr(Route, "BASE", wire.api_base)
         monkeypatch.setattr(DiscordWebSocket, "DEFAULT_GATEWAY", yarl.URL(wire.gateway_url))
         for key, value in driver.gateway_env().items():

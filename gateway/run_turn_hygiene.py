@@ -671,6 +671,7 @@ class GatewayTurnHygieneMixin:
             "Session hygiene (codex app-server): %s (session=%s, mode=%s, ~%s tokens)",
             _hyg_codex_outcome, session_entry.session_id, _hyg_codex_auto, f"{plan.approx_tokens:,}",
         )
+        return _hyg_codex_outcome
 
     async def _hmwa_hygiene_build_agent(self, _hyg_model, _hyg_runtime, session_entry):
         """Build the detached hygiene ``AIAgent`` with the live session's system prompt. Returns
@@ -801,6 +802,7 @@ class GatewayTurnHygieneMixin:
         if not plan.needs_compress:
             return self._bound_hygiene_payload(history, hs, session_entry)
 
+        server_outcome = None
         display = event.presentation if isinstance(event, MessageEvent) else None
         if display:
             display.activity("Compressing context…")
@@ -811,7 +813,7 @@ class GatewayTurnHygieneMixin:
                 user_config=hs.data if isinstance(hs.data, dict) else None,
             )
             if str(_hyg_runtime.get("api_mode") or "").lower() == "codex_app_server":
-                await self._hmwa_hygiene_codex_compaction(hs, plan, history, session_entry, session_key, _hyg_runtime)
+                server_outcome = await self._hmwa_hygiene_codex_compaction(hs, plan, history, session_entry, session_key, _hyg_runtime)
             elif _hyg_runtime.get("api_key"):
                 # Pass the FULL transcript (tool results included) as the agent loop does: filtering
                 # to user/assistant starved the compressor (tool results are the bulk of context).
@@ -832,7 +834,8 @@ class GatewayTurnHygieneMixin:
         # Anything else (turn-hold, timeout, unwind, codex path) left the FULL uncompressed transcript
         # there — that is the fail-closed case (#111988).
         if display:
-            display.activity("Context compressed" if attempt.history is not history else "Continuing with current context")
+            compressed = server_outcome == "compacted" or attempt.history is not history
+            display.activity("Context compressed" if compressed else "Continuing with current context")
         if attempt.history is history:
             return self._bound_hygiene_payload(history, hs, session_entry)
         return attempt.history

@@ -177,7 +177,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from gateway.run_turn_setup_guard import run_preagent_setup
         display = event.presentation if isinstance(event, MessageEvent) else None
         if display:
-            display.start(run_generation)
+            display.start()
         setup, reply = await run_preagent_setup(self, event, source, _quick_key, run_generation)
         if setup is None:
             return reply
