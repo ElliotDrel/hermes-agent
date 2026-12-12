@@ -129,7 +129,7 @@ def process_tree(command, home, env):
         if job:
             ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(job))
         if proc is not None:
-            if not job:
+            if sys.platform != "win32":
                 with suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
             if proc.poll() is None:

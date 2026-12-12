@@ -6,6 +6,7 @@ import json
 import os
 import tempfile
 from contextlib import AsyncExitStack
+from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -148,7 +149,7 @@ async def main():
     if not args.offline:
         output.write_text(json.dumps({"complete": False}), encoding="utf-8")
         items = cases(args.cases, args.photos)
-        budget = Budget(args.max_turns, args.max_usd, os.environ["FOOD_MAX_USD_PER_M"],
+        budget = Budget(args.max_turns, Decimal(args.max_usd), Decimal(os.environ["FOOD_MAX_USD_PER_M"]),
                         int(os.environ["FOOD_CONTEXT"]))
         if budget.reserve > budget.limit:
             parser.error("--max-usd cannot cover one full-context reservation")

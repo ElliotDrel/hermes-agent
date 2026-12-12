@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from decimal import Decimal
 from pathlib import Path
 
 from tests.e2e.core.platforms._drv_discord import DiscordDriver
@@ -57,7 +58,7 @@ async def smoke(runtime, home: Path):
     wire = driver.standin
     channel = driver.group_chat_id
     env = driver.gateway_env()
-    budget = Budget(1, 1, 1, 128000)
+    budget = Budget(1, Decimal(1), Decimal(1), 128000)
     try:
         with FakeLLMServer(model, aux=lambda _: Text("Summary.")) as server:
             async with metered(budget, "fake-model", server.base_url, "local") as (url, key):
