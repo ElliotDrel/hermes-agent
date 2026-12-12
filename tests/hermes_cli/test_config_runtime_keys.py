@@ -65,6 +65,30 @@ def test_config_set_runtime_read_key_is_silent(key, value, hermes_home, capsys):
     assert not _set_notice(key, value, capsys)
 
 
+@pytest.mark.parametrize("field,value", [
+    ("busy_text_debounce_seconds", "15"),
+    ("busy_text_hard_cap_seconds", "20"),
+    ("busy_text_mode", "queue"),
+    ("busy_ack_enabled", "false"),
+])
+def test_busy_queue_settings_round_trip_without_notice(field, value, hermes_home, capsys):
+    key = f"display.{field}"
+    assert not _set_notice(key, value, capsys)
+    config_command(argparse.Namespace(config_command="get", key=key, json=False))
+    captured = capsys.readouterr()
+    assert captured.out.strip() == value
+    assert NOTICE not in captured.err
+
+
+def test_busy_queue_typo_still_warns(hermes_home, capsys):
+    key = "display.busy_text_debounce_second"
+    assert _set_notice(key, "15", capsys)
+    config_command(argparse.Namespace(config_command="get", key=key, json=False))
+    captured = capsys.readouterr()
+    assert captured.out.strip() == "15"
+    assert NOTICE in captured.err
+
+
 def _moa_key(name, field):
     return "moa.presets." + name.replace(".", r"\.") + "." + field
 
