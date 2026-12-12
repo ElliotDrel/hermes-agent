@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
 from agent.image_eviction_policy import (
-    USER_IMAGE_PLACEHOLDER, carry_user_image_id, images_all_within_many_image_limit,
+    USER_IMAGE_PLACEHOLDER, ImageCarrierContent, carry_user_image_id, images_all_within_many_image_limit,
     latched_retire_count, outbound_image_retire_count, user_image_id,
 )
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
@@ -469,9 +469,13 @@ def _tool_result_content(m: dict[str, Any]) -> Any:
 def _convert_tool_message_to_result(result: list[dict[str, Any]], m: dict[str, Any]) -> None:
     """Append a tool_result to ``result``, merging into a trailing tool_result user message when
     there is one. Mutates ``result`` in place."""
+    content = _tool_result_content(m)
+    if isinstance(content, list):
+        # The wire spelling is lossy: meal:1 and meal_1 both become meal_1.
+        content = ImageCarrierContent(content, m.get("tool_call_id"))
     tool_result = {
         "type": "tool_result", "tool_use_id": _sanitize_tool_id(m.get("tool_call_id", "")),
-        "content": _tool_result_content(m),
+        "content": content,
     }
     _carry_cache_control(tool_result, m, copy=True)
     last = result[-1] if result else {}
@@ -661,7 +665,8 @@ class _ImageCarrier:
 def _evict_old_screenshots(result: list[dict[str, Any]], retired_image_ids: set[str] | None = None) -> None:
     """Retire screenshot payloads once the request would cross the API's per-request image limit.
 
-    Mutates ``result`` in place. The block ceiling is conditional on the request's actual image
+    Mutates ``result`` in place and records newly retired IDs in ``retired_image_ids`` when supplied.
+    The block ceiling is conditional on the request's actual image
     dimensions (the strict 20 only when some image exceeds the many-image per-side cap), so this
     pass reads the headers of the ``source.data`` payloads it already holds. It sizes the block
     budget AND the byte budget, the latter because the auxiliary Anthropic client
@@ -685,8 +690,8 @@ def _evict_old_screenshots(result: list[dict[str, Any]], retired_image_ids: set[
                 inner = block["content"]
                 indices = [i for i, part in enumerate(inner) if _block_type(part) == "image"]
                 if indices:
-                    carriers.append(_ImageCarrier(inner, indices, "[screenshot removed to save context]",
-                                                  block.get("tool_use_id")))
+                    call_id = inner.occurrence_id if isinstance(inner, ImageCarrierContent) else block.get("tool_use_id")
+                    carriers.append(_ImageCarrier(inner, indices, "[screenshot removed to save context]", call_id))
             elif _block_type(block) == "image":
                 if msg.get("role") == "user":
                     user_images.append(index)
@@ -794,6 +799,8 @@ def convert_messages_to_anthropic(
 ) -> tuple[Optional[Any], list[dict]]:
     """Convert OpenAI-format messages to Anthropic format -> ``(system, messages)``. System is
     extracted into its own param (a string, or a block list when cache_control is present).
+    Pass the session's ``retired_image_ids`` to honor earlier retirements and record new ones
+    in the same set. Without it the image budget applies to this request alone.
     ``base_url``/``model`` drive thinking-signature policy — unknown third-party relays strip
     signatures (they cannot verify them); Kimi-family endpoints/models keep unsigned
     reasoning_content-derived blocks, which Kimi requires even when empty."""

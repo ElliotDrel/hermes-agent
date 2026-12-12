@@ -208,12 +208,12 @@ def outbound_image_retire_count(
     )
 
 
-class _UserImageContent(list):
+class ImageCarrierContent(list):
     """Request-local provenance, never a JSON field. Survives dict copies and deepcopy."""
 
     __slots__ = ("occurrence_id",)
 
-    def __init__(self, parts: list, occurrence_id: str) -> None:
+    def __init__(self, parts: list, occurrence_id: Optional[str]) -> None:
         super().__init__(parts)
         self.occurrence_id = occurrence_id
 
@@ -225,14 +225,14 @@ def user_image_id(message: dict[str, Any]) -> Optional[str]:
     if isinstance(uid, str) and uid:
         return f"user-image:{uid}"
     content = message.get("content")
-    return content.occurrence_id if isinstance(content, _UserImageContent) else None
+    return content.occurrence_id if isinstance(content, ImageCarrierContent) else None
 
 
 def carry_user_image_id(source: dict[str, Any], request: dict[str, Any]) -> None:
     """Keep the logical ID on a multimodal clone when dropping persistence fields."""
     parts = request.get("content")
     if request.get("role") == "user" and isinstance(parts, list) and (uid := user_image_id(source)):
-        request["content"] = _UserImageContent(parts, uid)
+        request["content"] = ImageCarrierContent(parts, uid)
 
 
 @dataclass(frozen=True)

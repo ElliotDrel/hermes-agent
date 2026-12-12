@@ -419,3 +419,29 @@ def test_both_send_passes_share_retirements_but_a_new_send_can_reuse_the_slot(ph
     assert fresh[0]["content"][1]["type"] in {"image", "image_url"}
     shifted = _send_photos(photo_agent, [{"role": "user", "content": "start"}, reply, old], second)
     assert shifted[-1]["content"][1] == {"type": "text", "text": "[image removed to save context]"}
+
+
+def test_anthropic_retirement_uses_the_original_tool_id_even_when_wire_ids_collide():
+    from agent.anthropic_message_convert import convert_messages_to_anthropic
+
+    def screenshot(call_id):
+        result = _screenshot_tool_messages(1, _png_data_url(2400, 8))[0]
+        result["tool_call_id"] = call_id
+        call = {"id": call_id, "type": "function", "function": {"name": "capture", "arguments": "{}"}}
+        return [{"role": "assistant", "content": "shot", "tool_calls": [call]}, result]
+
+    retired = set()
+    history = [{"role": "user", "content": "start"}, *screenshot("meal:1"),
+               _meal("photo-id-burst", OUTBOUND_IMAGE_LIMIT)]
+    _, wire = convert_messages_to_anthropic(history, retired_image_ids=retired)
+    assert "meal:1" not in json.dumps(wire)
+    assert evict_stale_outbound_tool_images(screenshot("meal:1"), retired) == 1
+    assert evict_stale_outbound_tool_images(screenshot("meal_1"), retired) == 0
+
+    retired.clear()
+    evict_stale_outbound_tool_images(deepcopy(history), retired)
+    for call_id, expected in (("meal:1", "text"), ("meal_1", "image")):
+        _, wire = convert_messages_to_anthropic([history[0], *screenshot(call_id)], retired_image_ids=retired)
+        result = wire[-1]["content"][0]
+        assert result["tool_use_id"] == "meal_1"
+        assert result["content"][-1]["type"] == expected
