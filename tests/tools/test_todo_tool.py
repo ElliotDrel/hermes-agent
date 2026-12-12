@@ -242,6 +242,33 @@ class TestTodoStoreBounds:
         assert str(MAX_TODO_ITEMS) in result["error"]
         assert store.snapshot() == before
 
+    @pytest.mark.parametrize("restored", [True, False])
+    def test_cycle_does_not_protect_finished_tasks_at_capacity(self, restored):
+        store = TodoStore()
+        items = [{"id": str(i), "content": "pending"} for i in range(MAX_TODO_ITEMS - 2)]
+        items.extend([
+            {"id": "x", "content": "first", "status": "completed"},
+            {"id": "y", "content": "second", "parent": "x", "status": "completed"},
+        ])
+        updates = [{"id": "new", "content": "incoming"}]
+        if restored:
+            items[-2]["parent"] = "y"
+        else:
+            updates.append({"id": "x", "parent": "y"})
+        restored_items = store.restore(items, revision=7)
+        assert "parent" not in restored_items[-2]
+        result = store.write(updates, merge=True)
+        assert len(result) == MAX_TODO_ITEMS
+        assert "new" in {item["id"] for item in result}
+
+    def test_malformed_merge_rolls_back_earlier_update(self):
+        store = TodoStore()
+        store.write([{"id": "a", "content": "first"}])
+        before = store.snapshot()
+        with pytest.raises(ValueError):
+            store.write([{"id": "a", "status": "completed"}, "junk"], merge=True)
+        assert store.snapshot() == before
+
     def test_restore_bounds_history_without_changing_revision(self):
         store = TodoStore()
         items = [{"id": str(i), "content": f"task {i}", "status": "pending"} for i in range(5000)]

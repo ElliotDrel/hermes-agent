@@ -47,10 +47,10 @@ class TodoStore:
                 self._items = self._fresh_items(todos)
                 if len(self._items) > MAX_TODO_ITEMS:
                     raise ValueError(f"Todo replacement exceeds {MAX_TODO_ITEMS} items. Send a shorter list.")
+                self._sanitize_parents(self._items)
         except ValueError:
             self._items = before  # rejected write must not leave a partial list behind
             raise
-        self._sanitize_parents(self._items)
         if self._items != before:
             self._revision += 1
         return self.read()
@@ -60,6 +60,8 @@ class TodoStore:
         existing = {item["id"]: item for item in self._items}
         touched: set[str] = set()
         for t in self._dedupe_by_id(todos):
+            if not isinstance(t, dict):
+                raise ValueError("Each todo must be an object.")
             item_id = str(t.get("id", "")).strip()
             if not item_id:
                 continue  # can't merge without an id
@@ -79,12 +81,13 @@ class TodoStore:
                 else:
                     cur.pop("parent", None)
         self._items = self._normalize_order(list(existing.values()))
+        if len(touched) > MAX_TODO_ITEMS:
+            raise ValueError(f"Todo merge exceeds {MAX_TODO_ITEMS} items. Send fewer tasks.")
+        self._sanitize_parents(self._items)
         self._evict_finished_over_cap(touched)
 
     def _evict_finished_over_cap(self, touched: set[str]) -> None:
         """Remove only untouched finished leaves, in list order. write() rolls back on failure."""
-        if len(touched) > MAX_TODO_ITEMS:
-            raise ValueError(f"Todo merge exceeds {MAX_TODO_ITEMS} items. Send fewer tasks.")
         while len(self._items) > MAX_TODO_ITEMS:
             # Removing the last child can make its parent eligible for the next slot.
             parents = {item.get("parent") for item in self._items}
@@ -114,6 +117,7 @@ class TodoStore:
     def restore(self, todos: list[dict[str, Any]], *, revision: Any = 0) -> list[dict[str, str]]:
         """Restore a trusted snapshot without manufacturing a new revision."""
         self._items = self._fresh_items(todos)[:MAX_TODO_ITEMS]
+        self._sanitize_parents(self._items)
         try:
             self._revision = max(0, int(revision or 0))
         except (TypeError, ValueError):
