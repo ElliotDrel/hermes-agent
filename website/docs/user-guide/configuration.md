@@ -2241,7 +2241,7 @@ The injected block covers:
 
 - **Tool persistence** — keep calling tools until the task is complete *and* verified; retry empty, partial, or suspiciously narrow lookup results with a broader or different query before concluding.
 - **Mandatory tool use** — arithmetic, hashes, dates, system state, and file facts always come from a tool, never from mental computation.
-- **External-write read-back** — read back the exact target unless the result verifies the saved values. A success flag or echoed input is insufficient. Recheck if a later change could affect the answer. Confirmed internal file edits need no extra read.
+- **External-write read-back** — read back the exact target unless the result verifies the saved values for that target. A success flag or echoed input is insufficient. Recheck if a later change could affect the answer. Confirmed internal file edits need no extra read.
 - **Count reconciliation** — declared totals (`total`, `reply_count`, `has_more`) are hard assertions; on mismatch, re-fetch or parse programmatically.
 - **Literal preservation** — never normalize or "repair" identifiers that fail a stated format; a successful lookup does not validate a malformed source token.
 - **Verification-gated completion** — "done" means every named acceptance criterion is verified, never a plausible subset.
