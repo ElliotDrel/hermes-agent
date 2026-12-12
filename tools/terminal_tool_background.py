@@ -189,8 +189,10 @@ def spawn_background_process(
             effective_pty=effective_pty, persist_on_release=persist_on_release,
             allow_cwd_fallback=not workdir,  # a named workdir is refused, never swapped for a parent
         )
-        result_data = {"output": "Background process started", "session_id": proc_session.id,
-                       "pid": proc_session.pid, "exit_code": 0, "error": None}
+        result_data: dict[str, Any] = {
+            "output": "Background process started", "session_id": proc_session.id,
+            "pid": proc_session.pid, "exit_code": 0, "error": None,
+        }
         if persist_on_release:
             result_data["persist_on_release"] = True
         if effective_cwd:
