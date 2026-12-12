@@ -1698,6 +1698,18 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "status": status, "command": session.command,
             **ProcessRegistry._exit_fields(session), **_completion_output(session)}
 
+    def _exited_kill_result(self, session: ProcessSession, consume_output: bool) -> dict:
+        # Detached descendants can outlive the main process in its systemd scope.
+        scope_stopped = self._stop_scope(session)
+        with session._lock:
+            result = self._exit_snapshot(session, "already_exited")
+            # A partial snapshot must leave the final notification eligible.
+            if consume_output and not self._reader_finalizing(session):
+                self._completion_consumed.add(session.id)
+        if not scope_stopped:
+            result["scope_stop_failed"] = session.systemd_unit
+        return result
+
     def kill_process(
         self, session_id: str, *, source: str = "process.kill", consume_output: bool = True,
     ) -> dict:
@@ -1710,25 +1722,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session is None:
             return _not_found(session_id)
         if session.exited:
-            # A double-forked descendant may still be alive in the systemd scope even
-            # though the main process exited — stop the scope to reap survivors.
-            # See #70716.
-            # If the worker was spawned in its own systemd scope (#70716), stop the entire unit to reap any
-            # double-forked descendants that were reparented inside the scope and survived the PID signal
-            # above (reviewer gap #2). ``systemctl --user stop`` sends SIGTERM to every process in the
-            # cgroup and escalates to SIGKILL after TimeoutStopSec. This is additive — the PID-based kill
-            # above already handled the main process; this catches stragglers.
-            scope_stopped = self._stop_scope(session)
-            with session._lock:
-                result = self._exit_snapshot(session, "already_exited")
-                finalizing = self._reader_finalizing(session)
-            if not scope_stopped:
-                result["scope_stop_failed"] = session.systemd_unit
-            # Only suppress the autonomous turn after its output is present in
-            # the explicit kill result, matching wait/log consumption.
-            if consume_output and not finalizing:
-                self._completion_consumed.add(session.id)
-            return result
+            return self._exited_kill_result(session, consume_output)
         try:
             early = self._signal_kill(session, consume_output)
             if early is not None:
@@ -1816,10 +1810,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 if session.pid:
                     os.kill(session.pid, signal.SIGTERM)
         elif (job := foreground_job(session.process)) is not None:
-            if not job.close():
-                # The reader can finish between kill_process's exit check and this signal.
-                with session._lock:
-                    return self._exit_snapshot(session, "already_exited")
+            # A concurrent kill can close the job before termination settles.
+            # Only a recorded exit can bypass the survivor check.
+            if not job.close() and session.exited:
+                return self._exited_kill_result(session, consume_output)
         elif session.process:
             # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
             # leaves Git Bash descendants behind.
