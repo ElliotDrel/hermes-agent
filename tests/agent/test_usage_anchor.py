@@ -127,6 +127,19 @@ class TestAnchorArithmetic:
 
 
 class TestAnchorInvalidation:
+    def test_only_provider_visible_text_identifies_a_priced_row(self):
+        priced = [_msg("user", "prompt with context"), _msg("assistant", "full reply")]
+        anchor = capture_usage_anchor(10_000, 20, priced)
+        replay = [
+            dict(priced[0], content="prompt", api_content="prompt with context"),
+            dict(priced[1], content="display reply", api_content="full reply"),
+        ]
+        assert anchored_context_tokens(replay, anchor) == 10_020
+        for index in (0, 1):
+            changed = replay.copy()
+            changed[index] = dict(replay[index], api_content="different provider text")
+            assert anchored_context_tokens(changed, anchor) is None
+
     def test_compaction_rewrite_fails_closed(self):
         messages = _history_with_images(4)
         anchor = capture_usage_anchor(30_000, 50, messages)

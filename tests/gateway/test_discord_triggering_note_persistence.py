@@ -2,16 +2,23 @@
 API-bound user message but must never be persisted as the user row's ``content``
 (every transcript surface rendered it as if the user typed it).
 """
+from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from openai.types.chat import ChatCompletion
 
+from agent.usage_anchor import anchored_context_tokens, persisted_anchor_tokens
 from gateway.config import GatewayConfig, Platform
 from gateway.platforms.event import MessageEvent
 from gateway.run import GatewayRunner
 from gateway.run_inbound import discord_triggering_note
-from gateway.session import SessionSource
+from gateway.run_turn_runner import TurnRunner
+from gateway.session import SessionSource, SessionStore
+from gateway.turn_context import TurnContext
+from hermes_constants import get_hermes_home
+from run_agent import AIAgent
 
 
 def _runner() -> GatewayRunner:
@@ -51,6 +58,82 @@ async def test_discord_note_rides_model_text_but_not_persisted_content(monkeypat
     relay_text = await runner._prepare_inbound_message_text(event=relay, source=source, history=[])
     _, relay_persist, _ = runner._hmwa_apply_message_timestamp(relay, relay_text)
     assert relay_persist == "plain relay turn" == relay_text
+
+
+async def _discord_turn(runner, source, entry, agent, text, message_id, *, reused=False):
+    rows = runner.session_store.load_transcript(entry.session_id)
+    event = MessageEvent(text=text, source=source, message_id=message_id)
+    model_text = await runner._prepare_inbound_message_text(event=event, source=source, history=rows)
+    message, authored, timestamp = runner._hmwa_apply_message_timestamp(event, model_text)
+    turn = TurnRunner(runner, TurnContext(
+        source=source, history=rows, user_config={}, session_key=entry.session_key,
+        session_id=entry.session_id, inbound_message_id=message_id, message=message,
+        persist_user_message=authored, persist_user_timestamp=timestamp,
+    ))
+    history, observed, _ = turn._load_turn_history(agent, reused)
+    result = turn._run_conversation_with_approval(agent, history, observed, *turn._prepare_turn_message(history))
+    assert result["completed"]
+    return result["messages"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cached", [False, True], ids=["resumed", "cached"])
+async def test_discord_usage_survives_authored_text_restore_and_reload(monkeypatch, cached):
+    monkeypatch.setattr("gateway.session._discord_tools_loaded", lambda: True)
+    monkeypatch.setattr("agent.title_generator.maybe_auto_title", lambda *args, **kwargs: None)
+    runner, source = _runner(), _discord_source()
+    requests = []
+
+    def open_session(stack):
+        store = runner.session_store = SessionStore(get_hermes_home() / "sessions", runner.config)
+        stack.callback(store.close_all_db_handles)
+        entry = store.get_or_create_session(source)
+        agent = AIAgent(
+            api_key="stub", base_url="http://127.0.0.1:1/v1", provider="openai-compat",
+            model="test-model", api_mode="chat_completions", platform="discord", enabled_toolsets=[],
+            quiet_mode=True, skip_context_files=True, skip_memory=True, skip_background_review=True,
+            save_trajectories=False, session_db=store.persistence, persistence=store.persistence,
+            session_id=entry.session_id,
+        )
+        agent._end_session_on_close = False
+        stack.callback(agent.close)
+        agent._cached_system_prompt = "Stable system prompt."
+
+        def respond(kwargs, **unused):
+            first = next(m for m in kwargs["messages"] if m["role"] == "user")
+            requests.append((first["content"], agent._request_pressure_anchored))
+            return ChatCompletion.model_validate({
+                "id": "chatcmpl-stub", "object": "chat.completion", "created": 1, "model": "test-model",
+                "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "Done."}}],
+                "usage": {"prompt_tokens": 12_000, "completion_tokens": 37, "total_tokens": 12_037},
+            })
+
+        monkeypatch.setattr(agent, "_interruptible_streaming_api_call", respond)
+        monkeypatch.setattr(agent, "_interruptible_api_call", respond)
+        return entry, agent
+
+    with ExitStack() as stack:
+        entry, agent = open_session(stack)
+        sid = entry.session_id
+        mid = "123456789012345678"
+        final = await _discord_turn(runner, source, entry, agent, "first", mid)
+        anchor = agent._usage_anchor
+        wire = requests[0][0]
+        assert wire.startswith(discord_triggering_note(mid))
+        if not cached:
+            stack.close()
+            entry, agent = open_session(stack)
+            assert entry.session_id == sid
+        store = runner.session_store
+        rows = store.load_transcript(sid)
+        for messages in (final, rows):
+            user = next(m for m in messages if m["role"] == "user")
+            assert user["content"] == "first"
+            assert user["api_content"] == wire
+        idle = persisted_anchor_tokens(store.persistence, sid, rows, persistence=store.persistence)
+        await _discord_turn(runner, source, entry, agent, "second", "123456789012345679", reused=cached)
+        assert requests == [(wire, False), (wire, True)]
+        assert idle == anchored_context_tokens(final, anchor) == 12_037
 
 
 @pytest.mark.asyncio

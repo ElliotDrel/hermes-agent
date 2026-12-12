@@ -22,6 +22,7 @@ import logging
 from typing import Any, Dict, List, Optional
 
 from persistence.workers.vocabulary import CONTEXT_ROUTE_MODEL_CONFIG_KEY, USAGE_ANCHOR_MODEL_CONFIG_KEY
+from session_rules.turns import substitute_api_content
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,8 @@ def message_fingerprint(msg: Any) -> Optional[str]:
     if not isinstance(msg, dict):
         return None
     payload = {k: msg.get(k) for k in _FINGERPRINT_KEYS if msg.get(k) is not None}
+    # Finalization can restore authored text while replay keeps sending the original API text.
+    substitute_api_content(payload)
     try:
         raw = json.dumps(payload, sort_keys=True, default=str, ensure_ascii=True, separators=(",", ":"))
     except (TypeError, ValueError):

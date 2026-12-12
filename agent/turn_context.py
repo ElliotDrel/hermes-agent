@@ -21,7 +21,7 @@ from agent.conversation_compression import recover_rotated_compression_session
 from agent.iteration_budget import IterationBudget
 from agent.memory_context import build_memory_context_block, sanitize_context
 from agent.memory_provider import is_trivial_prompt
-from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text
+from session_rules.turns import VOICE_ASIDE_DISPLAY_METADATA_KEY, flatten_message_text, substitute_api_content
 from agent.lsp.deferred import forward_to_agent as forward_lsp_verdicts
 from agent.plugin_live_notes import pop_plugin_notices
 from agent.skills_index_delta import stage_skills_index_note
@@ -137,15 +137,6 @@ def compose_user_api_content(
         return None
     injection = compose_multimodal_context_part(ext_prefetch_cache, plugin_user_context)
     return None if injection is None else content + "\n\n" + injection
-
-
-def substitute_api_content(api_msg: dict[str, Any]) -> Optional[str]:
-    """Pop the ``api_content`` sidecar and substitute it into ``content`` (keeps the
-    prompt-cache prefix byte-stable). Returns the popped sidecar, or ``None``."""
-    sidecar = api_msg.pop("api_content", None)
-    if isinstance(sidecar, str) and sidecar and api_msg.get("role") in ("user", "assistant"):
-        api_msg["content"] = sidecar
-    return sidecar
 
 
 def extract_api_content_sidecar(msg: Mapping[str, Any]) -> Optional[str]:
@@ -1592,37 +1583,22 @@ def build_api_messages(
         # timestamp) are local bookkeeping: strict OpenAI backends reject unknown keys
         # and only chat-completions strips underscore keys. The token estimator drops
         # the same set, so it never prices bytes the provider never receives.
-        _api_content = api_msg.pop("api_content", None)
+        replayed = substitute_api_content(api_msg)
         for key in PERSISTENCE_ONLY_MESSAGE_FIELDS:
             api_msg.pop(key, None)
         # display_metadata just went; keep its replay price for the request estimate (popped after it).
         if isinstance(api_msg, dict) and (_replay_tokens := stamped_reasoning_tokens(msg)):
             api_msg[REQUEST_REASONING_TOKENS] = _replay_tokens
 
-        # Inject ephemeral context (memory prefetch + pre_llm_call user hooks)
-        # at API time only; `messages` is untouched beyond the api_content stamp.
-        if msg is current_turn_message and msg.get("role") == "user":
-            if isinstance(_api_content, str) and _api_content:
-                # Reuse the prologue's stamp so sidecar and wire cannot drift
-                # and every pass this turn sends identical bytes.
-                api_msg["content"] = _api_content
-            else:
-                # Callers that bypass the prologue stamping: compose live.
-                _composed = compose_user_api_content(
-                    api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
-                )
-                if _composed is not None and _backfill_committed_api_content(
-                    agent, msg, _composed, moa_config=moa_config
-                ):
-                    api_msg["content"] = _composed
-        elif (
-            isinstance(_api_content, str) and _api_content
-            and msg.get("role") in ("user", "assistant")
-        ):
-            # Historical row: replay the exact bytes sent live so the prompt-cache
-            # prefix stays byte-stable. User rows carry the injection sidecar; user
-            # and assistant rows may carry a sanitize-divergence sidecar.
-            api_msg["content"] = _api_content
+        # Only callers that bypassed the prologue stamp need to compose live.
+        if not replayed and msg is current_turn_message and msg.get("role") == "user":
+            _composed = compose_user_api_content(
+                api_msg.get("content", ""), ext_prefetch_cache, plugin_user_context
+            )
+            if _composed is not None and _backfill_committed_api_content(
+                agent, msg, _composed, moa_config=moa_config
+            ):
+                api_msg["content"] = _composed
 
         # Replay stored reasoning on every carrier the active route reads (and strip the
         # rest): message_sanitization.reasoning_replay_route owns the decision.
