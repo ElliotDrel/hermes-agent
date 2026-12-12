@@ -798,19 +798,15 @@ def test_native_vision_turn_persists_a_renderable_image_ref(tmp_path):
     can render after a restart."""
     from unittest.mock import MagicMock
 
+    from PIL import Image
+
     from agent.image_routing import build_native_content_parts
     from run_agent import AIAgent
 
     img_dir = tmp_path / "Application Support" / "composer-images"
     img_dir.mkdir(parents=True)
     img = img_dir / "cat.png"
-    img.write_bytes(
-        bytes.fromhex(
-            "89504e470d0a1a0a0000000d494844520000000100000001080600000"
-            "01f15c4890000000a49444154789c6360000002000100ffff0300000600"
-            "0557bfabd40000000049454e44ae426082"
-        )
-    )
+    Image.new("RGB", (1, 1)).save(img)
     native_parts, skipped = build_native_content_parts("what is in this photo?", [str(img)])
     assert not skipped
 

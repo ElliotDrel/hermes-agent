@@ -17,7 +17,7 @@ from tests.waiting import async_wait_until
 from tests.gateway.session_claims import claim
 from tests.fixtures.storage_seed import seed_session
 
-PNG = base64.b64encode(b'\x89PNG\r\n\x1a\n' + b'\x00' * 64).decode()
+PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/p9sAAAAASUVORK5CYII='
 
 
 def _turn_runner(owner, ref):
@@ -53,7 +53,7 @@ async def test_api_images_are_committed_media_in_canonical_history(api, owner):
     args = dict(session_id='vision', request_id='img-1', user_message=content, conversation_history=[])
     _, ref, row = admit_api_turn(api, **args)
     media = row['payload']['api_turn_v1']['media']
-    assert len(media) == 1 and media[0]['size'] == 72
+    assert len(media) == 1 and media[0]['size'] == len(base64.b64decode(PNG))
     # An exact retry commits the same bytes to the same reference: no admission conflict.
     assert admit_api_turn(api, **args)[2]['admission_id'] == row['admission_id']
     seen = {}
