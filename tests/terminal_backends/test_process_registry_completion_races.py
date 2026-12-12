@@ -14,6 +14,7 @@ from typing import Any, cast
 import pytest
 
 from gateway import systemd_scope
+from hermes_cli.local_runtime.processes import _WindowsJob
 import terminal_backends.process_registry as module
 from terminal_backends.process_registry import ProcessRegistry, ProcessSession
 
@@ -187,6 +188,48 @@ def test_wait_returns_the_final_tail_when_the_reader_drains_slowly(tmp_path, mon
     finally:
         release.set()
         registry.kill_all(source="test")
+
+
+@pytest.mark.platforms("windows")
+def test_overlapping_job_kill_checks_for_survivors():
+    """Closing a job starts termination. A second kill can arrive before the root exits."""
+    registry = ProcessRegistry()
+    job = _WindowsJob()
+    proc = SimpleNamespace(_hermes_windows_job=job, pid=123, poll=lambda: None)
+    session = _session("proc_job_closing", process=proc)
+    registry._running[session.id] = session
+    assert registry._signal_kill(session, consume_output=False) is None
+
+    result = registry.kill_process(session.id)
+
+    assert result["status"] == "error"
+    assert result["survivors"] == [proc.pid]
+    assert not session.exited
+    assert not registry.is_completion_consumed(session.id)
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("consume", [True, False])
+def test_job_released_during_kill_returns_final_output(monkeypatch, consume):
+    registry = ProcessRegistry()
+    job = _WindowsJob()
+    proc = SimpleNamespace(_hermes_windows_job=job, stdout=None, stderr=None, stdin=None)
+    session = _session("proc_job_released", process=proc, notify_on_complete=True)
+    registry._running[session.id] = session
+    close = job.close
+
+    def reader_finishes_before_close():
+        session.append_output("FINAL")
+        registry._finish_exited(session, 0)
+        return close()
+
+    monkeypatch.setattr(job, "close", reader_finishes_before_close)
+    result = registry.kill_process(session.id, consume_output=consume)
+
+    assert result["status"] == "already_exited"
+    assert result["exit_code"] == 0
+    assert result["output"] == "FINAL"
+    assert registry.is_completion_consumed(session.id) is consume
 
 
 def test_kill_with_a_failed_scope_stop_keeps_the_session_running(monkeypatch):

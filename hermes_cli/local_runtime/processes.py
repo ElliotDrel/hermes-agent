@@ -5,11 +5,16 @@ from __future__ import annotations
 from collections.abc import Mapping
 import ctypes
 from ctypes import wintypes
+import logging
 import subprocess
 import sys
 import threading
 
 import psutil
+
+
+WINDOWS_FOREGROUND_JOB_ENV = "_HERMES_WINDOWS_FOREGROUND_JOB"
+_KILL_ON_JOB_CLOSE = 0x2000
 
 
 class _BasicLimits(ctypes.Structure):
@@ -63,28 +68,66 @@ class _WindowsJob:
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            limits = _ExtendedLimits()
             # Neither BREAKAWAY_OK nor SILENT_BREAKAWAY_OK: descendants stay contained.
-            limits.BasicLimitInformation.LimitFlags = 0x2000  # KILL_ON_JOB_CLOSE
-            if not self._api.SetInformationJobObject(
-                    self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
-                raise ctypes.WinError(ctypes.get_last_error())
+            self._set_limits(_KILL_ON_JOB_CLOSE)
         except BaseException:
             self.close()
             raise
+
+    def _set_limits(self, flags: int) -> None:
+        limits = _ExtendedLimits()
+        limits.BasicLimitInformation.LimitFlags = flags
+        if not self._api.SetInformationJobObject(self._handle, 9, ctypes.byref(limits), ctypes.sizeof(limits)):
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def assign(self, proc: subprocess.Popen) -> None:
         # Popen retains the original process handle, avoiding a PID-reuse race.
         if not self._api.AssignProcessToJobObject(self._handle, int(proc._handle)):
             raise ctypes.WinError(ctypes.get_last_error())
 
-    def close(self) -> None:
-        """Terminate the contained tree; repeated closes are harmless."""
+    def close(self) -> bool:
+        """Terminate the contained tree, returning whether we still owned it."""
         with self._lock:
-            if self._handle is not None:
-                if not self._api.CloseHandle(self._handle):
-                    raise ctypes.WinError(ctypes.get_last_error())
-                self._handle = None
+            if self._handle is None:
+                return False
+            self._close_handle()
+            return True
+
+    def release(self) -> None:
+        """Disarm the job after normal exit so background services can outlive the shell."""
+        with self._lock:
+            if self._handle is None:
+                return
+            try:
+                self._set_limits(0)
+            except OSError:
+                # Closing the armed handle here would kill a successfully started service.
+                logging.getLogger(__name__).warning(
+                    "Could not disarm foreground job. Background children may stop when Hermes exits.",
+                    exc_info=True)
+                return
+            try:
+                self._close_handle()
+            except OSError:
+                logging.getLogger(__name__).warning("Could not close disarmed foreground job", exc_info=True)
+
+    def _close_handle(self) -> None:
+        if not self._api.CloseHandle(self._handle):
+            raise ctypes.WinError(ctypes.get_last_error())
+        self._handle = None
+
+
+def spawn_foreground(cmd, **kwargs) -> subprocess.Popen[str]:
+    """Keep Windows containment attached to the process across registry handoff."""
+    proc, job = spawn_server(cmd, **kwargs)
+    if job is not None:
+        proc._hermes_windows_job = job  # ty: ignore[missing-attribute]  # Hermes-owned Popen metadata
+    return proc
+
+
+def foreground_job(proc: subprocess.Popen | None) -> _WindowsJob | None:
+    job = getattr(proc, "_hermes_windows_job", None)
+    return job if isinstance(job, _WindowsJob) else None
 
 
 _CREDENTIAL_ENV_MARKERS = ("_API_KEY", "_TOKEN", "_SECRET", "PASSWORD", "_CREDENTIALS")
@@ -147,5 +190,5 @@ def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Pope
                     for stream in (proc.stdin, proc.stdout, proc.stderr):
                         if stream is not None:
                             stream.close()
-                    proc._handle.Close()
+                    proc._handle.Close()  # ty: ignore[missing-attribute]  # CPython Windows process handle
         raise

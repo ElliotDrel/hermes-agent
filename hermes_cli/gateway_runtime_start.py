@@ -9,11 +9,13 @@ import sys
 
 from hermes_cli._subprocess_compat import (
     _WINDOWS_GATEWAY_BREAKAWAY_ENV,
+    windows_detach_flags_without_breakaway,
     windows_detach_popen_kwargs,
 )
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
 from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.local_runtime.processes import WINDOWS_FOREGROUND_JOB_ENV
 
 
 def _noop_reap_in_background(_proc: subprocess.Popen) -> None:
@@ -138,7 +140,7 @@ def on_demand_run_flags(sessions_only: bool = False) -> tuple[str, ...]:
 
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
                             force: bool = False, sessions_only: bool = False) -> subprocess.Popen | GatewayJob:
-    """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
+    """Request a daemon. A Windows foreground job keeps custody until its shell exits normally.
 
     No --replace, persistence, login changes, elevation, shell, or inherited stdio.
     The gateway runtime's own exclusive ownership fence arbitrates racing starts.
@@ -166,13 +168,19 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from terminal_backends.local import gateway_child_env
     env = gateway_child_env(home, base=dict(os.environ))
+    spawn_options = windows_detach_popen_kwargs()  # detached-spawn: ok — the gateway outlives this launcher
+    inside_foreground_job = False
     if sys.platform == "win32":
         from hermes_cli.gateway_windows import windowless_gateway_restart_spec
         command, _, overlay = windowless_gateway_restart_spec(command)
         if not overlay:
             raise RuntimeStartError("windows_interpreter_unavailable")
         env.update(overlay)
-        env[_WINDOWS_GATEWAY_BREAKAWAY_ENV] = "1"
+        inside_foreground_job = os.environ.get(WINDOWS_FOREGROUND_JOB_ENV) == "1"
+        env.pop(WINDOWS_FOREGROUND_JOB_ENV, None)
+        if inside_foreground_job:
+            spawn_options["creationflags"] = windows_detach_flags_without_breakaway()
+        env[_WINDOWS_GATEWAY_BREAKAWAY_ENV] = "0" if inside_foreground_job else "1"
     env.update(HERMES_HOME=str(home), HERMES_GATEWAY_DETACHED="1", PYTHONIOENCODING="utf-8")
     # Profile selection is the explicit home, not the invoking client's display
     # name. Launch-only approval/context/config flags ride the launching session's frozen
@@ -198,11 +206,11 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
         try:
             child = subprocess.Popen(command, cwd=root, env=env, close_fds=True,
                                      stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                     # detached-spawn: ok — a gateway daemon launch must outlive its launcher
-                                     **windows_detach_popen_kwargs())
+                                     **spawn_options)
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
-            reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
+            reason = ("windows_breakaway_unavailable" if sys.platform == "win32" and not inside_foreground_job
+                      else "spawn_failed")
             raise RuntimeStartError(reason, detail=os_refusal(exc)) from exc
     # The caller only polls the daemon while it starts. A dashboard or attached client can outlive
     # an idle-exit daemon, which would then stay a zombie of that client.

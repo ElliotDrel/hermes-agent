@@ -22,6 +22,7 @@ _IS_WINDOWS = platform.system() == "Windows"
 from terminal_backends.hosted_scope import hosted_scope, producer_fields
 from terminal_backends.local import _append_dropped_path_entries, _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env, _terminal_env, routed_terminal_base
 from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli.local_runtime.processes import foreground_job
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -1156,6 +1157,8 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return was_running
 
     def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
+        if (job := foreground_job(session.process)) is not None:
+            job.release()
         self._release_finished_handles(session)
         self._write_checkpoint()
         if was_running and session.notify_on_complete:
@@ -1496,18 +1499,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return next(iter(matches.values())) if len(matches) == 1 else None
 
     def _reconcile_local_exit(self, session: ProcessSession) -> None:
-        """Reconcile ``session.exited`` against the real child state.
-        The reader flips ``exited`` only at EOF; when the direct child has exited but a
-        descendant (e.g. a daemon from ``hermes update``) holds the pipe open, poll()
-        would report "running" forever. If ``Popen.poll()`` has an exit code, drain
-        readable bytes non-blocking and flip ``exited``. No-op for env/PTY, exited and
-        detached sessions.
+        """Record a direct child's exit even if its descendant still holds stdout open (#17327).
 
-        The reader thread (`_reader_loop`) sets `session.exited = True` only in its `finally` block, which
-        runs when `stdout.read()` returns EOF. If the direct `Popen` child has exited but a descendant
-        process (e.g. a daemon spawned by `hermes update` restarting the gateway) is still holding the
-        stdout pipe open, the reader blocks forever and poll() keeps returning "running" indefinitely (issue
-        #17327 — 74 polls over 7 minutes on Feishu).
+        Reconcile without blocking on EOF so poll/wait can finish before the last pipe writer exits.
         """
         if session is None or session.exited:
             return
@@ -1704,6 +1698,18 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             "status": status, "command": session.command,
             **ProcessRegistry._exit_fields(session), **_completion_output(session)}
 
+    def _exited_kill_result(self, session: ProcessSession, consume_output: bool) -> dict:
+        # Detached descendants can outlive the main process in its systemd scope.
+        scope_stopped = self._stop_scope(session)
+        with session._lock:
+            result = self._exit_snapshot(session, "already_exited")
+            # A partial snapshot must leave the final notification eligible.
+            if consume_output and not self._reader_finalizing(session):
+                self._completion_consumed.add(session.id)
+        if not scope_stopped:
+            result["scope_stop_failed"] = session.systemd_unit
+        return result
+
     def kill_process(
         self, session_id: str, *, source: str = "process.kill", consume_output: bool = True,
     ) -> dict:
@@ -1716,25 +1722,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         if session is None:
             return _not_found(session_id)
         if session.exited:
-            # A double-forked descendant may still be alive in the systemd scope even
-            # though the main process exited — stop the scope to reap survivors.
-            # See #70716.
-            # If the worker was spawned in its own systemd scope (#70716), stop the entire unit to reap any
-            # double-forked descendants that were reparented inside the scope and survived the PID signal
-            # above (reviewer gap #2). ``systemctl --user stop`` sends SIGTERM to every process in the
-            # cgroup and escalates to SIGKILL after TimeoutStopSec. This is additive — the PID-based kill
-            # above already handled the main process; this catches stragglers.
-            scope_stopped = self._stop_scope(session)
-            with session._lock:
-                result = self._exit_snapshot(session, "already_exited")
-                finalizing = self._reader_finalizing(session)
-            if not scope_stopped:
-                result["scope_stop_failed"] = session.systemd_unit
-            # Only suppress the autonomous turn after its output is present in
-            # the explicit kill result, matching wait/log consumption.
-            if consume_output and not finalizing:
-                self._completion_consumed.add(session.id)
-            return result
+            return self._exited_kill_result(session, consume_output)
         try:
             early = self._signal_kill(session, consume_output)
             if early is not None:
@@ -1821,6 +1809,11 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             except Exception:
                 if session.pid:
                     os.kill(session.pid, signal.SIGTERM)
+        elif (job := foreground_job(session.process)) is not None:
+            # A concurrent kill can close the job before termination settles.
+            # Only a recorded exit can bypass the survivor check.
+            if not job.close() and session.exited:
+                return self._exited_kill_result(session, consume_output)
         elif session.process:
             # Tree kill: on Windows Popen.terminate() only kills the shell wrapper and
             # leaves Git Bash descendants behind.
