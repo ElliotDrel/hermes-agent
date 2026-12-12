@@ -27,7 +27,7 @@ So the block ceiling is CONDITIONAL on the request's actual dimensions: the stri
 only when some image exceeds ``MANY_IMAGE_DIMENSION_LIMIT``, when the stricter per-side cap is
 live and the retire genuinely protects the request; otherwise the ceiling is the hard count
 ``OUTBOUND_IMAGE_HARD_LIMIT``. The hard ceilings above 20 are real but distant (100 images per
-request on 200K-context models, 600 otherwise) and the 32 MB request-size limit usually binds
+request on 200K-context models, 600 otherwise) and the Nous 10 MB request-size limit usually binds
 first, which the byte budget guards with headroom for text. Classification reads image HEADERS
 only — never a full decode of every base64 payload per request — and treats unreadable or unknown
 dimensions as unsafe, so a payload this module cannot measure keeps today's strict trigger.

@@ -1,4 +1,8 @@
+import base64
+from io import BytesIO
+
 import pytest
+from PIL import Image
 from acp.schema import (
     ImageContentBlock,
     ResourceContentBlock,
@@ -8,16 +12,20 @@ from acp.schema import (
 from acp_adapter.server import HermesACPAgent, _content_blocks_to_openai_user_content
 
 def test_acp_image_blocks_convert_to_openai_multimodal_content():
+    buffer = BytesIO()
+    Image.new("RGB", (512, 512)).save(buffer, format="PNG", compress_level=0)
+    assert len(buffer.getvalue()) > 512 * 1024
+    encoded = base64.b64encode(buffer.getvalue()).decode()
     content = _content_blocks_to_openai_user_content([
         TextContentBlock(type="text", text="What is in this image?"),
-        ImageContentBlock(type="image", data="aGVsbG8=", mimeType="image/png"),
+        ImageContentBlock(type="image", data=encoded, mimeType="image/png"),
     ])
 
     assert content == [
         {"type": "text", "text": "What is in this image?"},
         {
             "type": "image_url",
-            "image_url": {"url": "data:image/png;base64,aGVsbG8="},
+            "image_url": {"url": f"data:image/png;base64,{encoded}"},
         },
     ]
 

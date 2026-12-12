@@ -24,7 +24,12 @@ def normalized_image_name(source_digest: str, normalized_digest: str, mime: str)
 
 
 def is_normalized_image_name(name: str, digest: str) -> bool:
-    return name[4:36] == digest[:32] and _NORMALIZED_IMAGE_NAME.fullmatch(name) is not None
+    return (name[4:36] == digest[:32] and _NORMALIZED_IMAGE_NAME.fullmatch(name) is not None
+            or is_native_image_name(name, digest))
+
+
+def is_native_image_name(name: str, digest: str) -> bool:
+    return len(digest) == 64 and name in (f"native_{digest[:32]}.jpg", f"native_{digest[:32]}.png")
 
 
 def data_url_bytes(url):

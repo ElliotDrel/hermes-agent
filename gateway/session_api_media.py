@@ -5,8 +5,10 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from agent.image_routing import _read_native_image, normalize_image, retained_image
+from persistence.core.errors import AuthorityRefusal
 from session_rules.api_payloads import (
-    MIME_EXT, RETAINED, data_url_bytes, is_normalized_image_name, normalized_image_name,
+    MIME_EXT, RETAINED, data_url_bytes, normalized_image_name,
 )
 from utils import atomic_write_bytes
 
@@ -25,11 +27,9 @@ def _image_urls(content):
 def commit_api_images(content):
     """Stage every inline ``data:`` image deterministically (same bytes -> same path, so an
     exact retry keeps its admission digest) and commit the bytes as immutable media."""
-    from agent.image_routing import normalize_image
     from gateway.platforms.base import get_image_cache_dir
     from gateway.platforms.base import get_inbound_media_max_bytes
     from gateway.session_ingress_media import capture_native_media, native_inputs_root, sniff_image_mime
-    from persistence.core.errors import AuthorityRefusal
     # The bytes decide the committed type: SDKs often label JPEG bytes ``data:image/png`` and
     # main forwarded those to the provider; only bytes that are no supported image are refused.
     images = [(sniff_image_mime(decoded[1]), decoded[1])
@@ -68,12 +68,9 @@ def commit_api_images(content):
 
 def restore_api_images(content, media):
     """Build the transient wire image parts and preserve their replay references in text."""
-    from agent.image_routing import NativeImage, _guess_mime, _read_native_image, normalize_image
     from gateway.session_ingress_media import restore_native_media
 
-    from persistence.core.errors import AuthorityRefusal
-
-    references = iter(media)
+    references = iter(media or ())
     hints = []
     parts: list[dict[str, Any]] = []
     for part in content:
@@ -87,21 +84,20 @@ def restore_api_images(content, media):
             parts.append(dict(part))
             continue
         reference = next(references, None)
-        if reference is None:
-            continue
         try:
-            path = Path(restore_native_media([reference])[0])
+            path = Path(restore_native_media([reference])[0]) if reference else None
         except AuthorityRefusal:
-            logger.warning("Could not restore retained API image: %s", reference['path'])
+            path = None
+        raw = _read_native_image(path) if path else None
+        if path is None or raw is None:
+            parts.append({"type": "text", "text": "[Image no longer retained]"})
             continue
-        raw = _read_native_image(path)
-        if raw is None:
+        image = retained_image(path, raw)
+        if image is None:
+            parts.append({"type": "text", "text": "[Image could not be decoded]"})
             continue
-        mime = _guess_mime(path, raw)
-        image = NativeImage(raw, mime) if is_normalized_image_name(path.name, path.parent.name) else normalize_image(raw, mime)
-        if image is not None:
-            hints.append(f'[Image attached at: {path}]')
-            parts.append({**part, 'image_url': {**image_url, 'url': image.data_url()}})
+        hints.append(f'[Image attached at: {path}]')
+        parts.append({**part, 'image_url': {**image_url, 'url': image.data_url()}})
     if not hints:
         return parts
     text = next((part for part in parts if part.get('type') == 'text'), None)
@@ -131,7 +127,6 @@ def rehydrate_api_images(content, media):
     if not isinstance(content, list):
         return content
     from gateway.session_ingress_media import restore_native_media
-    from persistence.core.errors import AuthorityRefusal
     by_digest = {reference['sha256']: reference for reference in media or ()}
     mimes = {ext: mime for mime, ext in MIME_EXT.items()}
     parts = []

@@ -264,9 +264,9 @@ def test_unfixable_upload_breach_under_byte_pressure_fits_and_still_steps():
     kept = [n - c for n, c in zip(span, counts)]
     assert all(MB + MB * k <= OUTBOUND_IMAGE_BUDGET_BYTES for k in kept)
     assert all(k >= min(n, OUTBOUND_IMAGE_FLOOR) for n, k in zip(span, kept))
-    # bytes allow 6 carriers, floor is 3 -> a 4-carrier quantum, so at most one move per 4 images
+    # bytes allow 7 carriers, floor is 3 -> a 5-carrier quantum, so at most one move per 5 images
     moves = sum(a != b for a, b in itertools.pairwise(counts))
-    assert moves <= -(-(len(span) - OUTBOUND_IMAGE_FLOOR) // 4)
+    assert moves <= -(-(len(span) - OUTBOUND_IMAGE_FLOOR) // 5)
 
 
 def _mixed_tool_history(sizes: list[int], uploads: int) -> list[dict]:

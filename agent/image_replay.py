@@ -26,6 +26,8 @@ import logging
 import re
 from pathlib import Path
 from typing import Any, Optional
+
+from agent.image_routing import _read_native_image, retained_image
 from session_rules.turns import _IMAGE_PART_TYPES
 
 logger = logging.getLogger(__name__)
@@ -75,9 +77,7 @@ def _retained_data_url(ref: str) -> Optional[str]:
     """Data URL for a retained local image this profile still holds unchanged, else ``None``."""
     if not ref:
         return None
-    from agent.image_routing import NativeImage, _guess_mime, _read_native_image, normalize_image
     from gateway.session_ingress_media import native_inputs_root
-    from session_rules.api_payloads import is_normalized_image_name
 
     path = Path(ref)
     if path.parent.parent != native_inputs_root() or path.is_symlink() or path.parent.is_symlink():
@@ -85,8 +85,7 @@ def _retained_data_url(ref: str) -> Optional[str]:
     raw = _read_native_image(path)
     if raw is None or hashlib.sha256(raw).hexdigest() != path.parent.name:
         return None
-    mime = _guess_mime(path, raw)
-    image = NativeImage(raw, mime) if is_normalized_image_name(path.name, path.parent.name) else normalize_image(raw, mime)
+    image = retained_image(path, raw)
     return image.data_url() if image else None
 
 

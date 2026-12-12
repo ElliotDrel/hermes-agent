@@ -10,6 +10,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 import hashlib
 import json
+from itertools import chain
 import logging
 import os
 from pathlib import Path
@@ -22,6 +23,8 @@ from hermes_dir_acl import make_user_dir
 
 from persistence.authority.vocabulary import ADMITTED_REQUEST_CONFLICT
 from persistence.core.errors import AuthorityRefusal
+from hermes_constants import get_hermes_home
+from session_rules.api_payloads import is_native_image_name, is_normalized_image_name
 from utils import fsync_directory
 
 logger = logging.getLogger(__name__)
@@ -424,7 +427,8 @@ def hosted_document_references(request_id, payload):
     for value in _HOSTED_DOCUMENT_RE.findall(payload['text']):
         path = Path(value)
         if (path.is_absolute() and path.parent.parent == root and _SHA256_NAME.fullmatch(path.parent.name)
-                and not _API_IMAGE_NAME.fullmatch(path.name)):
+                and not _API_IMAGE_NAME.fullmatch(path.name)
+                and not is_normalized_image_name(path.name, path.parent.name)):
             references.append({'path': value, 'sha256': path.parent.name})
     return references
 
@@ -502,13 +506,17 @@ def sweep_settled_media(store, *, now=None):
     _last_sweep[key] = now
     cutoff = now - MEDIA_CACHE_MAX_AGE_HOURS * 3600
     stale = {}
-    for media in store.admissions.settled_media():
-        for reference in media:
-            try:
-                if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
-                    stale[reference['path']] = reference
-            except OSError:
-                continue
+    # Normalized native copies are named by transcript hints, outside the API admission lifecycle.
+    root = _media_root()
+    copies = ({"path": str(path), "sha256": path.parent.name}
+              for path in root.glob("*/native_*") if is_native_image_name(path.name, path.parent.name))
+    settled = chain.from_iterable(store.admissions.settled_media())
+    for reference in chain(settled, copies if store.scope.profile_dir == get_hermes_home().resolve() else ()):
+        try:
+            if Path(reference['path']).stat(follow_symlinks=False).st_mtime < cutoff:
+                stale[reference['path']] = reference
+        except OSError:
+            continue
     return release_unheld_media(store, list(stale.values()), retain_history=False) if stale else 0
 
 
@@ -521,8 +529,6 @@ def collect_unheld_api_images(store):
     Candidates are enumerated from the ACTIVE home's media root while ownership is decided by
     *store*, a storage interface handle: a sweep whose store belongs to another profile would see
     every image here as unowned, so it collects nothing."""
-    from hermes_constants import get_hermes_home
-    from session_rules.api_payloads import is_normalized_image_name
     from persistence.core.errors import STORE_FAILURES
     from persistence_assembly import store_location
     if store.scope.profile_dir != get_hermes_home().resolve():

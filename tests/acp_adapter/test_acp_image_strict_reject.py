@@ -1,12 +1,21 @@
 """An ACP image part admission cannot carry degrades to a text note; the user's text still runs (B2-12)."""
 import base64
+from io import BytesIO
+
+from PIL import Image
 
 import pytest
 from acp.schema import ImageContentBlock, ResourceContentBlock, TextContentBlock
 
 from acp_adapter.gateway_server import GatewayACPAgent
 
-PNG = b"\x89PNG\r\n\x1a\n" + b"0" * 32
+def _photo(fmt):
+    buffer = BytesIO()
+    Image.new("RGB", (16, 12)).save(buffer, format=fmt)
+    return buffer.getvalue()
+
+
+PNG = _photo("PNG")
 BMP = b"BM" + b"0" * 64
 
 
@@ -29,7 +38,7 @@ def _blocks(tmp_path, case):
         return [ResourceContentBlock(type='resource_link', uri=(tmp_path / 'pic.bmp').as_uri(), name='pic.bmp')]
     if case == 'oversize':
         return [ImageContentBlock(type='image', data=base64.b64encode(PNG).decode(), mimeType='image/png')]
-    return [ImageContentBlock(type='image', data=base64.b64encode(b'\xff\xd8\xff' + b'0' * 32).decode(), mimeType='')]
+    return [ImageContentBlock(type='image', data=base64.b64encode(_photo("JPEG")).decode(), mimeType='')]
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,11 @@ from io import BytesIO
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple
 
+from agent.file_safety import raise_if_read_blocked
+from hermes_dir_acl import make_user_dir
+from session_rules.api_payloads import MIME_EXT, is_normalized_image_name
+from utils import atomic_write_bytes
+
 logger = logging.getLogger(__name__)
 
 
@@ -566,20 +571,23 @@ def normalize_image(raw: bytes, mime: str) -> Optional[NativeImage]:
         from PIL import Image, ImageOps
     except ImportError:
         logger.warning("Pillow unavailable for native image normalization")
-        return original if accepted else None
+        return None
 
     if not accepted:
-        with suppress(ImportError):
+        with suppress(ImportError, OSError, RuntimeError):
             import pillow_heif
 
             pillow_heif.register_heif_opener()
-        with suppress(ImportError):
+        with suppress(ImportError, OSError, RuntimeError):
             import_module("pillow_avif")  # Registers its Pillow decoder.
 
     try:
         with Image.open(BytesIO(raw)) as source:
+            if Image.MAX_IMAGE_PIXELS and source.width * source.height > Image.MAX_IMAGE_PIXELS:
+                logger.warning("Native image exceeds Pillow's safe pixel count")
+                return None
+            oriented = source.getexif().get(274, 1) != 1
             source.load()
-            oriented = 274 in source.getexif()
             if (accepted and not oriented and max(source.size) <= _EMBED_MAX_DIMENSION
                     and 4 * ((len(raw) + 2) // 3) + 100 <= _RESIZE_TARGET_BYTES):
                 return original
@@ -598,13 +606,11 @@ def normalize_image(raw: bytes, mime: str) -> Optional[NativeImage]:
         data, out_mime = _resize_vision_pixels(pixels, preferred, _RESIZE_TARGET_BYTES, _EMBED_MAX_DIMENSION)
     except (OSError, ValueError) as exc:
         logger.warning("Could not re-encode native image: %s", exc)
-        return original if accepted else None
+        return None
     return NativeImage(data, out_mime)
 
 
 def _read_native_image(path: Path) -> Optional[bytes]:
-    from agent.file_safety import raise_if_read_blocked
-
     try:
         raise_if_read_blocked(str(path))
         return path.read_bytes() if path.is_file() else None
@@ -613,15 +619,20 @@ def _read_native_image(path: Path) -> Optional[bytes]:
         return None
 
 
-def _retain_normalized_image(image: NativeImage, raw: bytes) -> Path:
+def retained_image(path: Path, raw: bytes) -> Optional[NativeImage]:
+    """Use the already verified normalized copy directly, including after a reload."""
+    mime = _guess_mime(path, raw)
+    if is_normalized_image_name(path.name, path.parent.name):
+        return NativeImage(raw, mime)
+    return normalize_image(raw, mime)
+
+
+def _retain_normalized_image(image: NativeImage) -> Path:
     from gateway.session_ingress_media import native_inputs_store
-    from hermes_dir_acl import make_user_dir
-    from session_rules.api_payloads import normalized_image_name
-    from utils import atomic_write_bytes
 
     directory = native_inputs_store() / hashlib.sha256(image.data).hexdigest()
     make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-    target = directory / normalized_image_name(hashlib.sha256(raw).hexdigest(), directory.name, image.mime)
+    target = directory / f"native_{directory.name[:32]}{MIME_EXT[image.mime]}"
     if directory.is_symlink() or target.is_symlink():
         raise ValueError("linked normalized image")
     atomic_write_bytes(target, image.data, mode=0o600)
@@ -652,12 +663,11 @@ def build_native_content_parts(
             continue
         if image.data is not raw:
             try:
-                path = _retain_normalized_image(image, raw)
+                path = _retain_normalized_image(image)
             except (OSError, ValueError) as exc:
                 logger.warning("Could not retain normalized image %s: %s", path, exc)
-                mime = _guess_mime(path, raw)
-                if mime in _accepted_mimes():
-                    image = NativeImage(raw, mime)
+                skipped.append(raw_path)
+                continue
         attached.append((image.data_url(), f"[Image attached at: {path}]"))
     attached += [(u, f"[Image attached: {u}]") for u in ((u or "").strip() for u in image_urls or []) if u]
 

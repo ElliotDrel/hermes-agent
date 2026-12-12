@@ -259,3 +259,21 @@ def test_growing_session_drops_replayed_images_in_sticky_batches(tmp_path):
         assert len(replayed) >= min(3, len(rows))
         previous = rows
     assert rewrites <= -(-10 // 3)
+
+
+def test_native_compatibility_encoding_and_storage_failure(tmp_path, monkeypatch):
+    photo = tmp_path / "print.tiff"
+    Image.new("CMYK", (2500, 500)).save(photo)
+    parts, skipped = build_native_content_parts("print", [str(photo)])
+    assert not skipped
+    assert parts[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+    def unavailable(image):
+        raise OSError("storage unavailable")
+
+    monkeypatch.setattr("agent.image_routing._retain_normalized_image", unavailable)
+    jpeg = tmp_path / "large.jpg"
+    Image.new("RGB", (2500, 500)).save(jpeg)
+    parts, skipped = build_native_content_parts("photo", [str(jpeg)])
+    assert skipped == [str(jpeg)]
+    assert not any(part["type"] == "image_url" for part in parts)

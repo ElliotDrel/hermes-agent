@@ -842,6 +842,12 @@ class TestResizeImageForVision:
             )
             expected = "jpeg" if mode == "P" else "png"
             assert result.startswith(f"data:image/{expected};base64,"), mode
+            if mode in {"LA", "RGBA"}:
+                img.putalpha(255)
+                img.save(path, "PNG")
+                opaque = _resize_image_for_vision(path, mime_type="image/png", max_base64_bytes=16 * 1024,
+                                                  max_dimension=1568, force_jpeg=True)
+                assert opaque.startswith("data:image/jpeg;base64,"), mode
 
 
 # ---------------------------------------------------------------------------

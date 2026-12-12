@@ -468,7 +468,7 @@ def _resize_image_for_vision(image_path: Path, mime_type: Optional[str] = None,
         preferred = "PNG" if (mime_type or _determine_mime_type(image_path)) == "image/png" and not force_jpeg else "JPEG"
         raw, out_mime = _resize_vision_pixels(img, preferred, max_base64_bytes, max_dimension, scale_out)
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
-        logger.info("Pillow cannot open image for resizing: %s", exc)
+        logger.info("Pillow could not decode, resize or encode the image: %s", exc)
         return _raw()
     return f"data:{out_mime};base64,{base64.b64encode(raw).decode('ascii')}"
 
@@ -488,7 +488,7 @@ def _resize_vision_pixels(
     pil_format, out_mime = ("PNG", "image/png") if is_png else ("JPEG", "image/jpeg")
     if transparent:
         img = alpha.convert("RGBA")
-    elif not is_png and img.mode not in {"RGB", "L"}:
+    elif img.mode not in {"RGB", "L"} and not (is_png and img.mode in {"RGBA", "LA", "P"}):
         img = img.convert("RGB")
     quality_steps = (None,) if is_png else (85, 70, 50)
     orig_dims = prev_dims = (img.width, img.height)
