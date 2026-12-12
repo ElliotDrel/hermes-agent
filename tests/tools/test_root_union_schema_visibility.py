@@ -249,6 +249,8 @@ def test_mcp_normalization_keeps_a_root_required_field_that_only_a_union_arm_dec
            "anyOf": [{"type": "object", "properties": {"a": {"type": "string"}}},
                      {"type": "object", "properties": {"b": {"type": "integer"}}}]}
     normalized = _normalize_mcp_input_schema(raw)
+    assert normalized["required"] == ["a"]
+    assert set(normalized["properties"]) == {"a", "b"}
     schema = {"name": "mcp_required_probe", "description": "Probe.", "parameters": normalized}
 
     exposed = sanitize_tool_schemas([{"type": "function", "function": schema}])[0]["function"]["parameters"]

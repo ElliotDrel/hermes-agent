@@ -9,6 +9,7 @@ import re
 from typing import Any, List
 from tools.ansi_strip import strip_tool_metadata_text
 from tools.mcp_tool_common import mcp_field
+from tools.schema_sanitizer import _preserve_root_union_properties, collapse_const_unions, strip_nullable_unions
 
 logger = logging.getLogger("tools.mcp_tool")
 
@@ -112,11 +113,10 @@ def _repair_object_shape(node, *, _object_root=False):
                 repaired["properties"] = {}
             # Always a list: a missing/non-list ``required`` reads as ``null`` on strict
             # OpenAI-compatible backends (#56123); ``[]`` is valid everywhere (Gemini included).
+            if _object_root:  # MCP sampling sends this schema directly.
+                repaired = _preserve_root_union_properties(repaired)
             required = repaired.get("required")
-            props = repaired.get("properties") or {}
-            if _object_root:  # root-union arm fields are exposed later: don't prune the names they own
-                from tools.schema_sanitizer import _preserve_root_union_properties
-                props = _preserve_root_union_properties(repaired).get("properties", props)
+            props = repaired["properties"]
             repaired["required"] = ([r for r in required if isinstance(r, str) and r in props]
                                     if isinstance(required, list) else [])
     return repaired
@@ -139,7 +139,6 @@ def _normalize_mcp_input_schema(schema: dict | None) -> dict:
     """
     if not schema:
         return dict(_EMPTY_OBJECT_SCHEMA)
-    from tools.schema_sanitizer import collapse_const_unions, strip_nullable_unions
     normalized = _rewrite_local_refs(schema)
     normalized = strip_nullable_unions(normalized, keep_nullable_hint=True)
     normalized = collapse_const_unions(normalized)
