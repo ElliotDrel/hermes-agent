@@ -9,8 +9,8 @@ import sys
 
 from hermes_cli._subprocess_compat import (
     _WINDOWS_GATEWAY_BREAKAWAY_ENV,
-    windows_detach_flags,
     windows_detach_flags_without_breakaway,
+    windows_detach_popen_kwargs,
 )
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
 from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
@@ -168,7 +168,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from terminal_backends.local import gateway_child_env
     env = gateway_child_env(home, base=dict(os.environ))
-    creation_flags = windows_detach_flags()  # detached-spawn: ok — the gateway outlives this launcher
+    spawn_options = windows_detach_popen_kwargs()  # detached-spawn: ok — the gateway outlives this launcher
     inside_foreground_job = False
     if sys.platform == "win32":
         from hermes_cli.gateway_windows import windowless_gateway_restart_spec
@@ -179,7 +179,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
         inside_foreground_job = os.environ.get(WINDOWS_FOREGROUND_JOB_ENV) == "1"
         env.pop(WINDOWS_FOREGROUND_JOB_ENV, None)
         if inside_foreground_job:
-            creation_flags = windows_detach_flags_without_breakaway()
+            spawn_options["creationflags"] = windows_detach_flags_without_breakaway()
         env[_WINDOWS_GATEWAY_BREAKAWAY_ENV] = "0" if inside_foreground_job else "1"
     env.update(HERMES_HOME=str(home), HERMES_GATEWAY_DETACHED="1", PYTHONIOENCODING="utf-8")
     # Profile selection is the explicit home, not the invoking client's display
@@ -206,7 +206,7 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
         try:
             child = subprocess.Popen(command, cwd=root, env=env, close_fds=True,
                                      stdin=subprocess.DEVNULL, stdout=output, stderr=output,
-                                     creationflags=creation_flags)
+                                     **spawn_options)
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
             reason = ("windows_breakaway_unavailable" if sys.platform == "win32" and not inside_foreground_job
