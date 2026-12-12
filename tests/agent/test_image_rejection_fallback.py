@@ -243,7 +243,7 @@ class TestStripImagesDropsStaleApiContent:
     @staticmethod
     def _wire(msg):
         """What the next turn actually sends for this history message."""
-        from agent.turn_context import substitute_api_content
+        from session_rules.turns import substitute_api_content
 
         api_msg = msg.copy()
         substitute_api_content(api_msg)

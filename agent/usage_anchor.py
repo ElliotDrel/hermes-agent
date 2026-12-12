@@ -21,6 +21,8 @@ import json
 import logging
 from typing import Any, Dict, List, Optional
 
+from session_rules.turns import substitute_api_content
+
 logger = logging.getLogger(__name__)
 
 USAGE_ANCHOR_MODEL_CONFIG_KEY = "_usage_anchor"
@@ -39,8 +41,6 @@ def message_fingerprint(msg: Any) -> Optional[str]:
     if not isinstance(msg, dict):
         return None
     if "api_content" in msg:
-        from agent.turn_context import substitute_api_content
-
         msg = dict(msg)
         substitute_api_content(msg)
     payload = {k: msg.get(k) for k in _FINGERPRINT_KEYS if msg.get(k) is not None}

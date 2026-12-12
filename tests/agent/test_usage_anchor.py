@@ -128,7 +128,7 @@ class TestAnchorArithmetic:
 
 class TestAnchorInvalidation:
     def test_wire_content_matches_sqlite_round_trip(self, tmp_path):
-        from agent.turn_context import substitute_api_content
+        from session_rules.turns import substitute_api_content
         from persistence_assembly import open_persistence, profile_scope
         from tests.fixtures.storage_read import conversation
         from tests.fixtures.storage_seed import seed_messages, seed_session

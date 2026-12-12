@@ -203,7 +203,7 @@ class TestRealEarlyFlushAndOverrideLifecycle:
             conv = conversation(db, sid)
             assert conv[0]["content"] == clean_text
             assert conv[0]["api_content"] == api_text
-            from agent.turn_context import substitute_api_content
+            from session_rules.turns import substitute_api_content
             substitute_api_content(conv[0])
             assert conv[0]["content"] == api_text
         finally:
