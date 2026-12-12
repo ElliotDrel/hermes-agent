@@ -729,12 +729,18 @@ async def test_reservation_sees_the_quote_before_media_preparation(adapter, monk
     monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
     message = _fake_message(_FakeTextChannel(), content="another serving")
     message.reference = SimpleNamespace(message_id=30, resolved=SimpleNamespace(id=30, content="oats"))
+    message.attachments = [SimpleNamespace(filename="meal.jpg", content_type="image/jpeg")]
     seen = []
 
     def reserve(event, *args):
-        seen.append(event.reply_context()[:2])
+        seen.append(("reserve", *event.reply_context()[:2]))
+
+    async def collect(attachments):
+        seen.append(("download", attachments[0].filename))
+        return [], [], [], []
 
     adapter.reserve_input = reserve
+    adapter._collect_attachment_media = collect
     adapter.handle_message = AsyncMock()
     await adapter._handle_message(message)
-    assert seen == [("30", "oats")]
+    assert seen == [("reserve", "30", "oats"), ("download", "meal.jpg")]
