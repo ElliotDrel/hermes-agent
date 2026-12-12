@@ -7335,8 +7335,11 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         return ",".join(str(v) for v in value) if isinstance(value, list) else str(value)
 
     seeded_extra = {}
-    if "thread_auto_archive_duration" in discord_cfg:
-        seeded_extra["thread_auto_archive_duration"] = discord_cfg["thread_auto_archive_duration"]
+    # Existing fork profiles may still use the original spellings.
+    for key, legacy in (("thread_auto_archive_duration", "auto_thread_archive_duration"),
+                        ("auto_title_manual_threads", "rename_manual_threads")):
+        if key in discord_cfg or legacy in discord_cfg:
+            seeded_extra[key] = discord_cfg.get(key, discord_cfg.get(legacy))
     for key, env_key in _YAML_BOOL_ENV_KEYS:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]  # original type: the shared-key loop seeds bools as bools
@@ -7378,8 +7381,6 @@ def _apply_yaml_config(yaml_cfg: dict, discord_cfg: dict) -> dict | None:
         if key in discord_cfg:
             seeded_extra[key] = discord_cfg[key]
             _env_default(env_key, str(discord_cfg[key]).lower())
-    if "auto_title_manual_threads" in discord_cfg:
-        seeded_extra["auto_title_manual_threads"] = discord_cfg["auto_title_manual_threads"]
     backfill_cfg = discord_cfg.get("missed_message_backfill")
     if isinstance(backfill_cfg, dict):
         seeded_extra["missed_message_backfill"] = dict(backfill_cfg)

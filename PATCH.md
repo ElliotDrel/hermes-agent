@@ -585,8 +585,8 @@ no main-model bytes; skipping it avoids persisting extra history metadata). Cons
 (existing scaffold heuristic). `auto_title_manual_threads` is config-only; the old
 `DISCORD_RENAME_MANUAL_THREADS` env fallback is dropped (non-secret config belongs in
 config.yaml). Renamed 2026-11-29 from `discord.rename_manual_threads` to the name the upstream
-candidate uses (#131114); an operator config that still has the old key silently loses the
-opt-in (migration checklist under HERMES-FORK-013). Residual risk: as above, plus the adjacent-test fixtures that faked
+candidate uses (#131114). The YAML bridge accepts the original spelling (see HERMES-FORK-013).
+Residual risk: as above, plus the adjacent-test fixtures that faked
 `thread.edit` now fake `rename_once`. Rollback: revert the 012 commit.
 v0.23.2 verification: 277 passed, 0 failed across the 10 rename/title files
 (rename transaction, thread rename, rename command, title generator, regenerated
@@ -644,18 +644,16 @@ Superseded 2026-11-29 (Elliot approved the fork-maintenance corrections): the ke
 `discord.auto_thread_archive_duration`, the code default `10080`, `/thread` had a fixed
 `10080` default and `tools/discord_tool.py` defaulted `create_thread` and its schema text to
 `10080`. The key now matches the name both upstream candidates use (#81172, #159071); the
-tool and its schema text are back to the upstream `1440`, which also removes the one-time
-cached-prefix change that schema text caused. The model-facing tool does not read the
+tool and its schema text are back to the upstream `1440`. Activation changes the cached
+prefix once for conversations that expose this tool. The model-facing tool does not read the
 setting, so tool-created threads archive after one day unless the call passes
 `auto_archive_duration`.
-Operator migration (documented only; this branch changed no live config): in the live
+Optional migration (this branch changed no live config): in the live
 `config.yaml`, replace `discord.auto_thread_archive_duration: 10080` with
 `discord.thread_auto_archive_duration: 10080`, and replace
 `discord.rename_manual_threads: true` with `discord.auto_title_manual_threads: true` if set.
-Do both when activating this branch. The old keys are ignored, so until then retention falls
-back to one day and manual-thread titling turns off.
-Residual risk: an unmigrated config silently reverts to one-day retention. Rollback: revert
-this correction and restore the old keys.
+The YAML bridge still reads the old keys. Each new key takes precedence when both are set.
+Rollback: revert this correction and use the old keys.
 v0.23.2 verification: 90 passed, 0 failed across the five Discord slash/tool/yaml/
 auto-thread suites (serial per-file runner); the 1440 literals were at adapter
 4468/4753/5283/5384/5396/5504/5517 and discord_tool 379/520/610. Re-verified 2026-11-29 on

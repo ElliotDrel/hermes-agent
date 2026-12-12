@@ -666,9 +666,10 @@ async def test_manual_thread_follows_the_configured_archive_duration(adapter, co
     parent = SimpleNamespace(create_thread=AsyncMock(return_value=SimpleNamespace(id=555, send=AsyncMock())))
     adapter._resolve_interaction_channel = AsyncMock(return_value=parent)
     adapter._thread_parent_channel = MagicMock(return_value=parent)
-    result = await adapter._create_thread(
-        SimpleNamespace(user=None), name="Planning", auto_archive_duration=explicit)
-    assert result.get("success"), result
+    interaction = SimpleNamespace(user=None, response=SimpleNamespace(defer=AsyncMock()),
+                                  followup=SimpleNamespace(send=AsyncMock()))
+    options = {} if explicit is None else {"auto_archive_duration": explicit}
+    await adapter._handle_thread_create_slash(interaction, name="Planning", **options)
     assert parent.create_thread.await_args.kwargs["auto_archive_duration"] == expected
 
 

@@ -472,6 +472,11 @@ Messages sent in existing threads or DMs are unaffected by this setting. Channel
 
 #### `discord.thread_auto_archive_duration`
 
+Existing fork profiles can keep `discord.auto_thread_archive_duration` and
+`discord.rename_manual_threads`. When editing your profile, use
+`discord.thread_auto_archive_duration` and `discord.auto_title_manual_threads`
+respectively. The new names win if both are present.
+
 **Type:** integer (minutes) — **Default:** `1440` (one day)
 
 How long an auto-created, handoff or `/thread` thread stays idle before Discord archives it; an explicit `/thread auto_archive_duration` wins. Valid values are Discord's own `60`, `1440`, `4320` and `10080`; anything else falls back to `1440`. The Discord tool's `create_thread` keeps its own `1440` default.
