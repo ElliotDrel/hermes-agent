@@ -38,6 +38,24 @@ class _Burst:
     stop_epoch: int = 0
 
 
+def pending_input_ids(adapter) -> set[str]:
+    """Backfill must never replay an input still owned by the profile's FIFO."""
+    from gateway.session_authorities import active_authority, owner_scope
+    from gateway.session_persistence import authority_persistence
+    authority = active_authority(adapter.gateway_runner)
+    if authority is None:
+        return set()
+    with owner_scope(authority):
+        admissions = authority_persistence(authority).admissions
+        pending = frozenset({"queued", "started", "unknown"})
+        ids = set()
+        for sid in admissions.pending_targets(statuses=pending):
+            for row in admissions.list(session_id=sid):
+                data = row.payload.get("native_text_v1", {}).get("event", {})
+                if row.status in pending and data.get("message_id"):
+                    ids.update(data.get("member_ids") or [data["message_id"]])
+        return ids
+
 def reserve(adapter, event, member, present, idle_delay):
     """Claim arrival order before preparation. Only the existing commit chain may dispatch."""
     key = adapter._event_session_key(event)
@@ -98,7 +116,13 @@ async def _prepare_reserved(adapter, key, burst):
         merge_pending_message_event({key: head}, key, event, merge_text=True)
         if burst.idle_delay is None:
             note_busy_merged(head, event)
-    if burst.idle_delay is not None and key not in adapter._active_sessions:
+    if not adapter._shared_runtime_owns_input(head):
+        # A standalone runner has no admission rows. Its owning task is the delivery barrier.
+        if adapter._busy_text_mode == "queue" and (owner := adapter._session_tasks.get(key)):
+            await asyncio.wait({owner})
+        if burst.stop_epoch == adapter.gateway_runner._route_stop_epoch(key):
+            await adapter.handle_message(head)
+    elif burst.idle_delay is not None and key not in adapter._active_sessions:
         # A following reservation must also wait for the first turn's media capture and commit.
         from gateway.session_ingress import busy_commit
         committed = asyncio.get_running_loop().create_future()

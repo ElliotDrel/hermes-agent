@@ -2424,22 +2424,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             thread_sessions_per_user=extra.get("thread_sessions_per_user", False), profile=self._session_key_profile(source))
 
     def pending_input_ids(self) -> set[str]:
-        """Backfill must never replay an input still owned by the profile's FIFO."""
-        from gateway.session_authorities import active_authority, owner_scope
-        from gateway.session_persistence import authority_persistence
-        authority = active_authority(self.gateway_runner)
-        if authority is None:
-            return set()
-        with owner_scope(authority):
-            admissions = authority_persistence(authority).admissions
-            pending = frozenset({"queued", "started", "unknown"})
-            ids = set()
-            for sid in admissions.pending_targets(statuses=pending):
-                for row in admissions.list(session_id=sid):
-                    data = row.payload.get("native_text_v1", {}).get("event", {})
-                    if row.status in pending and data.get("message_id"):
-                        ids.update(data.get("member_ids") or [data["message_id"]])
-            return ids
+        from gateway.session_ingress_burst import pending_input_ids
+        return pending_input_ids(self)
 
     def resume_presentation(self, event: MessageEvent):
         """Restore a display when no live sender survived the admission."""
@@ -2449,7 +2435,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         from gateway.session_ingress_burst import reserve
         if event.allow_gateway_control:
             coerce_plaintext_gateway_command(event)
-        if self._message_handler and self._shared_runtime_owns_input(event) and not self._drop_unresolved(event):
+        if self._message_handler and self.gateway_runner and not event.get_command() and not self._drop_unresolved(event):
             return reserve(self, event, member, present, idle_delay)
         return None
 
@@ -2497,15 +2483,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         return self._dispatch_text_batch(event) if event is not None else asyncio.sleep(0)
 
     async def _flush_text_batch(self, key: str) -> None:
-        """Wait for the quiet period, then dispatch the batch for ``key``.
-
-        Two races share this body. (1) ``_enqueue_text_event`` cancels the prior flush task
-        on each new chunk; when ``Task.cancel()`` lands after ``sleep()`` already completed,
-        CancelledError is delivered at the *next* await — after a superseded task would have
-        popped the event, so the successor finds nothing and the message is lost. The identity
-        check therefore runs synchronously between the sleep and the pop. (2) A cancel that
-        lands while the dispatch is in flight would abort the agent turn (#12444), so the
-        dispatch is shielded and the outer CancelledError swallowed."""
+        """Only the latest timer can pop a batch. Check ownership before any await, then shield
+        dispatch so a late timer cancellation cannot abort the turn (#12444)."""
         current_task = asyncio.current_task()
         try:
             await asyncio.sleep(self._text_batch_delay_for(self._pending_text_batches.get(key)))
@@ -4482,15 +4461,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _requeue_backoff_delay(self, session_key: str, pending_event: MessageEvent,
                                dispatched_event: MessageEvent) -> float:
-        """Delay before re-dispatching the queued follow-up.
-
-        Only the event this task just dispatched coming straight back backs off: the same
-        ``message_id``, or for an id-less event the same ``timestamp`` (rewrite-hook
-        ``dataclasses.replace`` copies keep both; a genuine new message gets a fresh timestamp).
-        The handler put it back because the session is busy elsewhere, and re-dispatching it at
-        once hot-loops for the whole busy window (#123229). Any other follow-up resets the counter
-        and runs immediately. The first bounce stays immediate (restart auto-resume relies on one
-        self-bounce), then back off exponentially to a cap. Defers, never drops."""
+        """Defer repeated bounces of the same message (or timestamp for id-less messages).
+        Restart resume needs one immediate bounce. A genuinely new input resets the backoff (#123229)."""
         # The identical object always matches too: its id equals itself, and when empty the
         # timestamp comparison does.
         same = (pending_event.message_id == dispatched_event.message_id
@@ -4545,18 +4517,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
 
     def _cleanup_finished_session_task(
         self, session_key: str, interrupt_event: Optional[asyncio.Event]) -> None:
-        """Release a finished owner task's guard, dropping its ``_session_tasks`` entry ONLY if the
-        guard was released: after a concurrent guard swap the done-task entry lets
-        ``_session_task_is_stale`` heal the orphan.
-
-        Release-then-conditional-delete is the #48300 fix: when a concurrent path (reset/new command, drain
-        handoff) swapped ``_active_sessions[key]`` to a different guard, ``_release_session_guard`` skips on
-        the guard mismatch and the lock stays installed. If we deleted ``_session_tasks`` unconditionally
-        (the old order), ``_session_task_is_stale`` would later see no owner task and report "not stale", so
-        the orphaned guard would never be healed — a permanent session deadlock. Keeping the done-task entry
-        when the guard survives lets the on-entry self-heal detect the stale lock and clear it on the next
-        inbound message.
-        """
+        """Drop the owner task only if its guard was released. After a concurrent guard swap
+        the stale-lock check needs the finished task to detect and heal the orphan (#48300)."""
         self._release_session_guard(session_key, guard=interrupt_event)
         if session_key not in self._active_sessions:
             self._session_tasks.pop(session_key, None)

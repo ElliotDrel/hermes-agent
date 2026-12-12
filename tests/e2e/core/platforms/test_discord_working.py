@@ -24,7 +24,9 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
     pytest.importorskip("discord")
     from discord.gateway import DiscordWebSocket
     from discord.http import Route
+    from gateway.control_socket import GatewayControlServer
     from gateway.run import GatewayRunner
+    from gateway.session_authority import initialize_session_authority
 
     driver = DiscordDriver()
     wire, channel = driver.standin, driver.group_chat_id
@@ -50,13 +52,17 @@ async def test_working_precedes_download_and_leaves_only_the_reply(monkeypatch):
         with FakeLLMServer(meals, aux=lambda _: Text("Fruit")) as model:
             path = write_hermes_home(home, model.base_url) / "config.yaml"
             config = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
-            config.update(driver.gateway_config(), updates={"check": False})
+            config.update(driver.gateway_config(), updates={"check": False}, terminal={"cwd": str(home)},
+                          platform_toolsets={"discord": ["file"]})
+            config["agent"]["image_input_mode"] = "native"
             config["platforms"]["discord"]["extra"]["require_mention"] = False
             config["display"] = {"streaming": False, "busy_input_mode": "queue",
                                  "busy_text_debounce_seconds": 2, "busy_text_hard_cap_seconds": 10}
             config["platforms"]["discord"]["extra"]["missed_message_backfill"] = {"enabled": True}
             path.write_text(yaml.safe_dump(config), encoding="utf-8")
             runner = GatewayRunner()
+            runner.session_control_server = GatewayControlServer(home)
+            await initialize_session_authority(runner, profile_id="default", instance_id="test-discord")
             assert await runner.start()
             try:
                 for food, files in (("plums", []), ("", [wire.attachment("pear.png", PNG, "image/png")])):
