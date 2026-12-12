@@ -4,6 +4,7 @@ import sqlite3
 from contextlib import closing, contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic
 
 RESULTS = Path(__file__).parent / "results"
 
@@ -16,10 +17,17 @@ def readonly(path: Path) -> sqlite3.Connection:
 
 @contextmanager
 def snapshot(source: Path):
-    RESULTS.mkdir(exist_ok=True)
-    with TemporaryDirectory(dir=RESULTS) as scratch:
+    with TemporaryDirectory() as scratch:
         path = Path(scratch) / "snapshot.db"
         with closing(readonly(source)) as live, closing(sqlite3.connect(path)) as target:
-            live.backup(target, pages=256, sleep=0.05)
+            deadline = monotonic() + 300
+
+            def progress(status, remaining, total):
+                if monotonic() >= deadline:
+                    raise TimeoutError("Database snapshot timed out")
+
+            # Pin a single WAL snapshot across steps, even as new commits arrive.
+            live.execute("BEGIN")
+            live.backup(target, pages=2048, progress=progress, sleep=0.05)
         with closing(readonly(path)) as db:
             yield db

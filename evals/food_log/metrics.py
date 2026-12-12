@@ -25,7 +25,10 @@ def usage(db, session):
         for key in TOKENS:
             total[key] += row[key] or 0
         price = row["estimated_cost_usd"]
-        if price is None:
+        # Auxiliary storage coalesces absent prices to zero and records no status.
+        if row is not session and not price:
+            price = row["actual_cost_usd"] or None
+        elif price is None:
             price = row["actual_cost_usd"]
         total["unpriced"] += int(price is None and bool(row["api_call_count"]))
         total["usd"] += price or 0
@@ -46,6 +49,7 @@ def rates(total, tools, turns):
         "turns": turns,
         "cache_hit_ratio": cached / inputs if inputs else None,
         "usd": None if total["unpriced"] else round(total["usd"], 8),
+        "known_usd": round(total["usd"], 8),
         **{key: round(total[key], 3) for key in TOKENS},
         "per_turn": {
             **{k: round(total[k] / turns, 6) for k in TOKENS},
