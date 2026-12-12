@@ -32,8 +32,13 @@ Intent: a reused `gateway_state.json` must identify the current gateway so
 `expected_home` accepts the launch home and rejects the previous home.
 Approved by Elliot on 2026-12-12. `gateway/status.py` merges the full PID record,
 including `hermes_home` and `pidns` (null on Windows), preserving platform state.
-Regression: `tests/gateway/test_status.py`. Retire when upstream refreshes the
-same identity fields. Rollback: revert this change.
+The restart regression in `tests/gateway/test_status.py` failed on `e5638089ee`
+and passed on `d8b0c5237a` on Windows. Related suites had 100 passes, 3 skips
+and 3 failures (Unix `ps` and two launchd cases). All three also failed on
+unchanged `live` at `e5638089ee`. Linux was not tested.
+Retire when upstream refreshes the same identity fields. To roll back, revert
+the PR #18 merge with `git revert -m 1 <merge-sha>` to undo both the fix
+(`d8b0c5237a`) and its ledger update.
 
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 
