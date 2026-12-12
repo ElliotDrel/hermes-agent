@@ -11,7 +11,10 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple
 
-from agent.image_eviction_policy import USER_IMAGE_PLACEHOLDER, images_all_within_many_image_limit, outbound_image_retire_count
+from agent.image_eviction_policy import (
+    USER_IMAGE_PLACEHOLDER, carry_user_image_id, images_all_within_many_image_limit,
+    latched_retire_count, outbound_image_retire_count, user_image_id,
+)
 from agent.anthropic_thinking_policy import anthropic_thinking_route, route_replays_prior_thinking
 
 logger = logging.getLogger(__name__)
@@ -652,9 +655,10 @@ class _ImageCarrier:
     parts: list[dict[str, Any]]
     indices: list[int]
     placeholder: str
+    occurrence_id: Optional[str]
 
 
-def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
+def _evict_old_screenshots(result: list[dict[str, Any]], retired_image_ids: set[str] | None = None) -> None:
     """Retire screenshot payloads once the request would cross the API's per-request image limit.
 
     Mutates ``result`` in place. The block ceiling is conditional on the request's actual image
@@ -681,14 +685,15 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
                 inner = block["content"]
                 indices = [i for i, part in enumerate(inner) if _block_type(part) == "image"]
                 if indices:
-                    carriers.append(_ImageCarrier(inner, indices, "[screenshot removed to save context]"))
+                    carriers.append(_ImageCarrier(inner, indices, "[screenshot removed to save context]",
+                                                  block.get("tool_use_id")))
             elif _block_type(block) == "image":
                 if msg.get("role") == "user":
                     user_images.append(index)
                 else:
                     reserved.append(_wire_image(block))
         if user_images:
-            carriers.append(_ImageCarrier(content, user_images, USER_IMAGE_PLACEHOLDER))
+            carriers.append(_ImageCarrier(content, user_images, USER_IMAGE_PLACEHOLDER, user_image_id(msg)))
 
     sources = [[_wire_image(carrier.parts[i]) for i in carrier.indices] for carrier in carriers]
     retire = outbound_image_retire_count(
@@ -702,6 +707,7 @@ def _evict_old_screenshots(result: list[dict[str, Any]]) -> None:
             [*(image.data for image in reserved), *(image.data for images in sources for image in images)]
         ),
     )
+    retire = latched_retire_count(retire, [c.occurrence_id for c in carriers], retired_image_ids)
     for carrier in carriers[len(carriers) - retire:]:
         for index in carrier.indices:
             original = carrier.parts[index]
@@ -783,7 +789,8 @@ def _convert_system_content(content: Any) -> Any:
 
 
 def convert_messages_to_anthropic(
-    messages: list[dict], base_url: str | None = None, model: str | None = None
+    messages: list[dict], base_url: str | None = None, model: str | None = None,
+    *, retired_image_ids: set[str] | None = None,
 ) -> tuple[Optional[Any], list[dict]]:
     """Convert OpenAI-format messages to Anthropic format -> ``(system, messages)``. System is
     extracted into its own param (a string, or a block list when cache_control is present).
@@ -801,9 +808,11 @@ def convert_messages_to_anthropic(
         elif role == "tool":
             _convert_tool_message_to_result(result, m)
         else:
-            result.append(_convert_user_message(m.get("content", "")))
+            user = _convert_user_message(m.get("content", ""))
+            carry_user_image_id(m, user)
+            result.append(user)
     _strip_orphaned_tool_blocks(result)
-    _evict_old_screenshots(result)
+    _evict_old_screenshots(result, retired_image_ids)
     result = _merge_consecutive_roles(result)
     _ensure_leading_user_turn(result)
     _manage_thinking_signatures(result, base_url, model)

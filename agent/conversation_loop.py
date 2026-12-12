@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
+from agent.image_eviction_policy import carry_user_image_id
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1406,10 +1407,12 @@ def _apply_context_engine_selection(
     # Require a NON-EMPTY list of dicts: ``all([])`` is ``True``, so a ``[]`` from a
     # buggy engine would otherwise replace the request instead of failing open.
     if isinstance(selected, list) and selected and all(isinstance(m, dict) for m in selected):
-        # The engine may hand back the ``conversation_messages`` clones (or its own dicts) that still
-        # carry persistence-only fields; the request copy was stripped BEFORE this hook, so strip the
-        # selection too or those fields reach the provider. Dicts without them pass through as-is.
+        # A selection from canonical history needs the same private image identity
+        # and persistence-field sweep as the original request.
         stripped = [without_persistence_fields(m) for m in selected]
+        for source, request in zip(selected, stripped):
+            if source is not request:
+                carry_user_image_id(source, request)
         return selected if all(a is b for a, b in zip(stripped, selected)) else stripped
     logger.warning(
         "Context engine select_context returned an invalid value "

@@ -44,6 +44,7 @@ from agent.request_compat import apply_stream_policy, request_compat_inputs, res
 from agent.model_metadata import is_local_endpoint
 from agent.process_transport import waits_like_local
 from session_rules.turns import flatten_message_text
+from agent.image_eviction_policy import carry_user_image_id, outbound_retired_image_ids
 from agent.message_metadata import PERSISTENCE_ONLY_MESSAGE_FIELDS, append_message, data_use_requirement, stamp_message_timestamp
 from agent.message_sanitization import (
     _sanitize_messages_surrogates, _sanitize_surrogates, _repair_tool_call_arguments,
@@ -1371,6 +1372,7 @@ def _build_anthropic_kwargs(agent, api_messages, tools_for_api, reasoning_config
     ephemeral_out = _consume_ephemeral_max_output(agent)
     anthropic_kwargs = agent._get_transport().build_kwargs(model=agent.model,
         messages=agent._prepare_anthropic_messages_for_api(api_messages), tools=tools_for_api,
+        retired_image_ids=outbound_retired_image_ids(agent),
         max_tokens=ephemeral_out if ephemeral_out is not None else agent.max_tokens,
         reasoning_config=reasoning_config, is_oauth=agent._is_anthropic_oauth,
         preserve_dots=agent._anthropic_preserve_dots(),
@@ -2062,16 +2064,10 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
         # "contains item with unknown key name"); it stays on user/assistant.
         if api_msg.get("role") == "tool":
             api_msg.pop("name", None)
-        # api_content holds the exact bytes the main loop sent; substituting (not popping)
-        # keeps the summary's prefix identical instead of re-prefilling the largest context.
-        # Strict OpenAI-compatible gateways (Fireworks-backed OpenCode Go, Mistral, Moonshot/Kimi) reject
-        # any message key outside the Chat Completions schema. The main loop drops these via
-        # ChatCompletionsTransport.convert_messages(), but the summary path hand-builds messages and calls
-        # chat.completions.create() directly, bypassing the transport — so mirror that sanitization here:
-        # tool_name (SQLite FTS bookkeeping), the codex_* reasoning carriers, timestamp (preserved on
-        # gateway user replay entries for the stale-confirmation expiry check — #47868 rejection class), and
-        # every Hermes-internal underscore-prefixed scaffolding key.
+        # This path can bypass transport sanitization. Keep the main loop's exact
+        # replay bytes and private image identity without sending persistence fields.
         substitute_api_content(api_msg)
+        carry_user_image_id(msg, api_msg)
         if needs_sanitize:
             agent._sanitize_tool_calls_for_strict_api(api_msg, model=sanitize_model)
         api_messages.append(api_msg)
@@ -2087,7 +2083,7 @@ def _iteration_summary_api_messages(agent, messages: list) -> list:
     # Compression/resume can orphan a tool result whose parent tool_call was summarized away.
     api_messages = agent._sanitize_api_messages(api_messages)
     # Same send-path vision eviction as the main loop (#89296).
-    from agent.context_compressor import evict_stale_outbound_tool_images, outbound_retired_image_ids
+    from agent.context_compressor import evict_stale_outbound_tool_images
     evict_stale_outbound_tool_images(api_messages, outbound_retired_image_ids(agent))
     # Same per-model image strip as turn_api_request.build_api_request: this path builds
     # api_messages by hand and calls _build_api_kwargs directly, so a model recorded in

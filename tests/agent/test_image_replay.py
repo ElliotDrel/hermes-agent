@@ -117,12 +117,13 @@ def test_user_images_retire_in_both_send_passes_and_resends_are_fresh(tmp_path):
     buf = BytesIO()
     image.save(buf, format="PNG")
     live, _ = _live_turn(tmp_path, "detailed.png", "meal", data=buf.getvalue())
-    history = [message for n in range(4) for message in (live, {"role": "assistant", "content": f"meal {n}"})]
+    history: list[dict] = [message for n in range(4) for message in (
+        {**live, "message_uid": f"photo-{n}"}, {"role": "assistant", "content": f"meal {n}"})]
     wire = deepcopy(history)
     retired: set[str] = set()
     evict_stale_outbound_tool_images(wire, retired)
     assert wire[0]["content"][1]["text"] == "[image removed to save context]"
-    assert wire[-2] == live
+    assert wire[-2] == history[-2]
     assert sum(len(part["image_url"]["url"]) for row in wire if row["role"] == "user"
                for part in row["content"] if part["type"] == "image_url") <= 8_000_000
     _, direct = convert_messages_to_anthropic(history)
@@ -132,14 +133,14 @@ def test_user_images_retire_in_both_send_passes_and_resends_are_fresh(tmp_path):
                if block["type"] == "image") <= 8_000_000
 
     sparse = deepcopy(wire)
-    sparse[0] = deepcopy(live)
+    sparse[0] = deepcopy(history[0])
     for row in sparse[1:]:
         if row["role"] == "user":
             row["content"] = "the older upload left the replay window"
-    sparse.append(deepcopy(live))
+    sparse.append({**live, "message_uid": "fresh-send"})
     evict_stale_outbound_tool_images(sparse, retired)
     assert sparse[0]["content"][1]["text"] == "[image removed to save context]"
-    assert sparse[-1] == live
+    assert sparse[-1]["content"] == live["content"]
 
 
 def test_replay_window_is_resolved_once_per_turn(tmp_path):

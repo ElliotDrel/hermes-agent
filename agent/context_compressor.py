@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from agent.image_eviction_policy import (
-    USER_IMAGE_PLACEHOLDER, OutboundImageCarrier, outbound_retired_image_ids, plan_outbound_image_retirement,
+    USER_IMAGE_PLACEHOLDER, OutboundImageCarrier, plan_outbound_image_retirement, user_image_id,
 )
 from agent.compression_marker import (
     ELISION_MARKER_MAX_LEN,
@@ -1440,7 +1440,8 @@ def evict_stale_outbound_tool_images(api_messages: list[dict[str, Any]], retired
         msg = api_messages[i]
         sources = _image_payload(msg) if isinstance(msg, dict) else []
         if sources and msg.get("role") in {"tool", "user"}:
-            carriers.append(OutboundImageCarrier(i, msg["role"], msg.get("tool_call_id"), sources))
+            occurrence = user_image_id(msg) if msg["role"] == "user" else msg.get("tool_call_id")
+            carriers.append(OutboundImageCarrier(i, occurrence, sources))
         else:
             reserved.extend(sources)
     retire = plan_outbound_image_retirement(carriers, reserved, retired_ids)

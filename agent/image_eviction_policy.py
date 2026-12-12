@@ -1,4 +1,4 @@
-"""Send-path image eviction policy shared by both stateless outbound passes.
+"""Send-path image eviction policy shared by both outbound passes.
 
 Two passes retire old user and tool-result images from the per-request copy of the conversation:
 ``agent.context_compressor.evict_stale_outbound_tool_images`` on the OpenAI-shaped list and
@@ -36,10 +36,9 @@ dimensions as unsafe, so a payload this module cannot measure keeps today's stri
 from __future__ import annotations
 
 import base64
-import hashlib
 import struct
 from dataclasses import dataclass
-from typing import Any, Iterable, Literal, Optional, Sequence
+from typing import Any, Iterable, Optional, Sequence
 
 OUTBOUND_IMAGE_LIMIT = 20
 # Hard per-request image count on 200K-context Claude models; the ceiling once the many-image
@@ -209,23 +208,38 @@ def outbound_image_retire_count(
     )
 
 
+class _UserImageContent(list):
+    """Request-local provenance, never a JSON field. Survives dict copies and deepcopy."""
+
+    __slots__ = ("occurrence_id",)
+
+    def __init__(self, parts: list, occurrence_id: str) -> None:
+        super().__init__(parts)
+        self.occurrence_id = occurrence_id
+
+
+def user_image_id(message: dict[str, Any]) -> Optional[str]:
+    """A persisted logical message survives row replacement and replay. Anonymous inputs
+    still count against the budget, but cannot safely inherit another send's retirement."""
+    uid = message.get("message_uid")
+    if isinstance(uid, str) and uid:
+        return f"user-image:{uid}"
+    content = message.get("content")
+    return content.occurrence_id if isinstance(content, _UserImageContent) else None
+
+
+def carry_user_image_id(source: dict[str, Any], request: dict[str, Any]) -> None:
+    """Keep the logical ID on a multimodal clone when dropping persistence fields."""
+    parts = request.get("content")
+    if request.get("role") == "user" and isinstance(parts, list) and (uid := user_image_id(source)):
+        request["content"] = _UserImageContent(parts, uid)
+
 
 @dataclass(frozen=True)
 class OutboundImageCarrier:
     message_index: int
-    role: Literal["user", "tool"]
-    tool_call_id: Optional[str]
+    occurrence_id: Optional[str]
     sources: list[str]
-
-    def occurrence_id(self) -> Optional[str]:
-        if self.role == "tool":
-            return self.tool_call_id
-        # A later message with the same pixels starts a fresh occurrence.
-        digest = hashlib.sha256()
-        for source in self.sources:
-            digest.update(len(source).to_bytes(8, "big"))
-            digest.update(source.encode())
-        return f"user-image:{self.message_index}:{digest.hexdigest()}"
 
 
 def plan_outbound_image_retirement(
@@ -241,7 +255,7 @@ def plan_outbound_image_retirement(
         ),
     )
     if retired_ids is not None and (retire or retired_ids):
-        return latched_retire_count(retire, [carrier.occurrence_id() for carrier in carriers], retired_ids)
+        return latched_retire_count(retire, [carrier.occurrence_id for carrier in carriers], retired_ids)
     return retire
 
 

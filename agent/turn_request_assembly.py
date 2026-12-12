@@ -78,7 +78,7 @@ def _append_moa_context(agent: Any, api_messages: Any, moa_config: Any, original
                 if isinstance(_base, str):
                     _msg["content"] = _base + "\n\n" + _moa_context
                 elif isinstance(_base, list):
-                    _msg["content"] = [*_base, {"type": "text", "text": "\n\n" + _moa_context}]
+                    _base.append({"type": "text", "text": "\n\n" + _moa_context})
                 break
     except Exception as _moa_exc:
         logger.warning("MoA context aggregation failed: %s", _moa_exc)
@@ -183,10 +183,8 @@ def assemble_api_request(
     # Runs unconditionally (not gated on context_compressor) so orphaned tool
     # results from session loading or manual message edits are always caught.
     api_messages = agent._sanitize_api_messages(api_messages)
-    # Send-path vision eviction (#89296): compression only strips stale screenshots
-    # when prune fires, and the Anthropic adapter's keep-window never sees
-    # OpenAI-style tool-result image_url parts. The per-call clone is rewritten in
-    # place; persisted history is untouched.
+    # Retire old photo and tool payloads on the request clone before adjacent users
+    # merge, while each photo still belongs to one logical message (#89296).
     from agent.context_compressor import evict_stale_outbound_tool_images
     from agent.image_eviction_policy import outbound_retired_image_ids
 
