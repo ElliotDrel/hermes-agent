@@ -115,6 +115,7 @@ def test_normalized_native_copy_survives_api_sweep_and_ages_out(owner, monkeypat
     from gateway import session_ingress_media as media
     from PIL import Image
 
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     photo = tmp_path / "meal.png"
     Image.new("RGB", (2000, 300)).save(photo)
     parts, skipped = build_native_content_parts("meal", [str(photo)])
