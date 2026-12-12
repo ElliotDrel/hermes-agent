@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import project_root_union, resolve_local_schema_ref, unrename_tool_args
+from tools.schema_sanitizer import array_item_schema, project_root_union, resolve_local_schema_ref, unrename_tool_args
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
@@ -104,7 +104,8 @@ def _union_branch_types(schema: dict, root_schema: Any) -> str | list | None:
             continue
         types: list[str] = []
         for branch in branches:
-            branch_type = resolve_local_schema_ref(branch, root_schema).get("type") if isinstance(branch, dict) else None
+            resolved = resolve_local_schema_ref(branch, root_schema)
+            branch_type = resolved.get("type") if isinstance(resolved, dict) else resolved
             if not isinstance(branch_type, str) or branch_type == "string":
                 return None
             types.append(branch_type)
@@ -156,6 +157,8 @@ def _normalize_json_strings_for_schema(
     schema = resolve_local_schema_ref(schema, root_schema)
 
     if isinstance(value, str):
+        if _schema_accepts_kind(schema, "string", root_schema):
+            return value
         trimmed = value.strip()
         expects_array = _schema_accepts_kind(schema, "array", root_schema)
         expects_object = _schema_accepts_kind(schema, "object", root_schema)
@@ -170,8 +173,8 @@ def _normalize_json_strings_for_schema(
         value = parsed
 
     if isinstance(value, list):
-        items_schema = schema.get("items")
-        if not isinstance(items_schema, dict):
+        items_schema = array_item_schema(schema, root_schema)
+        if not items_schema:
             return value
         out = [
             _normalize_json_strings_for_schema(
@@ -182,7 +185,7 @@ def _normalize_json_strings_for_schema(
         return out if any(n is not o for n, o in zip(out, value)) else value
 
     if isinstance(value, dict):
-        props = schema.get("properties")
+        props = project_root_union(schema, root_schema).get("properties")
         if not isinstance(props, dict):
             return value
         out = dict(value)

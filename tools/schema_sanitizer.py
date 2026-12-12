@@ -124,17 +124,39 @@ def _required_names(schema: dict) -> list[str]:
                     if isinstance(prop, dict) and prop.get("required") is True and name not in names]
 
 
-def _root_union_arms(schema: dict, key: str) -> list[dict]:
+def _arm_fields(arm: Any, root: dict, seen: frozenset[int] = frozenset()) -> dict:
+    """Collect conjunctive fields without discarding siblings of a local reference."""
+    if not isinstance(arm, dict) or id(arm) in seen:
+        return {}
+    seen = seen | {id(arm)}
+    children = arm.get("allOf")
+    parts = list(children) if isinstance(children, list) else []
+    ref = arm.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#"):
+        parts.append(_local_pointer_target(ref, root))
+    props = dict(_object_properties(arm))
+    required = dict.fromkeys(_required_names(arm))
+    for child in parts:
+        fields = _arm_fields(child, root, seen)
+        required.update(dict.fromkeys(_required_names(fields)))
+        for name, fragment in _object_properties(fields).items():
+            if name in props and props[name] != fragment:
+                fragment = {"allOf": [props[name], fragment]}
+            props[name] = fragment
+    return {"properties": props, "required": list(required)}
+
+
+def _root_union_arms(schema: dict, key: str, root: dict) -> list[dict]:
     arms = schema.get(key)
     if not isinstance(arms, list):
         return []
-    return [resolve_local_schema_ref(arm, schema) if isinstance(arm, dict) else {} for arm in arms]
+    return [_arm_fields(arm, root) for arm in arms]
 
 
-def project_root_union(schema: dict) -> dict:
+def project_root_union(schema: dict, root: dict | None = None) -> dict:
     """Project model-visible fields in wire spelling so dispatch can undo the same renames."""
-    unions = [arms for key in _UNION_KEYS if (arms := _root_union_arms(schema, key))]
-    if not any(_object_properties(arm) for arms in unions for arm in arms):
+    unions = [arms for key in _UNION_KEYS if (arms := _root_union_arms(schema, key, root or schema))]
+    if not unions:
         return schema
 
     root_props = _object_properties(schema)
@@ -164,8 +186,9 @@ def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -
     params_schema = resolve_local_schema_ref(params_schema, root)
     if not isinstance(params_schema, dict):
         return args
-    if isinstance(args, list) and isinstance(items := params_schema.get("items"), dict):
-        return [unrename_tool_args(items, item, root) for item in args]
+    if isinstance(args, list):
+        items = array_item_schema(params_schema, root)
+        return [unrename_tool_args(items, item, root) for item in args] if items else args
     if not isinstance(args, dict):
         return args
     direct = _wire_fields(params_schema)
@@ -180,6 +203,17 @@ def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -
         if orig == key or orig not in args:
             out[orig] = unrename_tool_args(sub, value, root)
     return out
+
+
+def array_item_schema(schema: dict, root: dict) -> dict:
+    """Keep differing item schemas as alternatives for the same ambiguity checks as objects."""
+    if isinstance(schema.get("items"), dict):
+        return schema["items"]
+    items = [resolved["items"] for key in _UNION_KEYS
+             for arm in (schema[key] if isinstance(schema.get(key), list) else [])
+             if isinstance(resolved := resolve_local_schema_ref(arm, root), dict)
+             and isinstance(resolved.get("items"), dict)]
+    return {"anyOf": items} if items else {}
 
 
 def _wire_fields(schema: dict) -> dict[str, tuple[str, Any]]:
@@ -399,7 +433,7 @@ def _keep_union_ref_targets(projected: dict, original: dict) -> dict:
     redirects: dict[str, str] = {}
     for node in pending:
         ref = node.get("$ref")
-        if not isinstance(ref, str) or not ref.startswith("#/"):
+        if not isinstance(ref, str) or not ref.startswith("#") or not unquote(ref[1:]).startswith("/"):
             continue
         # Direct definition refs already have a stable name through normalization.
         if re.fullmatch(r"#/(?:\$defs|definitions)/[^/]+", unquote(ref)):

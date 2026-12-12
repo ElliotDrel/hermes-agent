@@ -118,3 +118,43 @@ def _references(node):
     elif isinstance(node, list):
         for value in node:
             yield from _references(value)
+
+
+def test_mcp_projection_keeps_composed_requirements_and_nested_wire_names(monkeypatch):
+    item = {"type": "object", "properties": {"wire key": {"type": "string"}}, "required": ["wire key"]}
+    raw = {
+        "type": "object", "required": ["rows", "gone"],
+        "$defs": {"base": {"properties": {"from ref": {"type": "string"}}}},
+        "oneOf": [
+            {"$ref": "#/$defs/base", "properties": {"a b": {"type": "string"}},
+             "allOf": [{"properties": {"rows": {"type": "array", "items": item, "minItems": 1}},
+                        "required": ["from ref"]}]},
+            {"properties": {"a@b": {"type": "string"}, "rows": {"type": "array", "items": item, "minItems": 2},
+                            "from ref": {"type": "string"}}, "required": ["from ref"]},
+        ],
+    }
+    converted = _convert_mcp_schema("probe", SimpleNamespace(name="batch", description="Batch.", inputSchema=raw))
+    exposed = sanitize_tool_schemas([{"type": "function", "function": converted}])[0]["function"]["parameters"]
+    assert exposed["required"] == ["rows", "from_ref"]
+    assert set(exposed["properties"]) == {"a_b", "a_b_2", "from_ref", "rows"}
+    registry = ToolRegistry()
+    registry.register(name=converted["name"], toolset="probe", schema=converted, handler=lambda args: "{}")
+    monkeypatch.setattr(arg_coercion, "registry", registry)
+    wire = arg_coercion.coerce_tool_args(converted["name"], {
+        "from_ref": "x", "a_b_2": "y", "rows": [{"wire_key": "value"}],
+    })
+    assert wire == {"from ref": "x", "a@b": "y", "rows": [{"wire key": "value"}]}
+
+
+def test_projected_objects_coerce_only_unambiguous_nested_values(monkeypatch):
+    raw = {"anyOf": [
+        {"properties": {"n": kind, "data": {"type": "object", "properties": {
+            "ids": {"type": "array"}, "value": {"type": value_type},
+        }}}} for kind, value_type in [("integer", "string"), ("boolean", "array")]
+    ]}
+    registry = ToolRegistry()
+    registry.register(name="nested", toolset="probe", schema={"name": "nested", "parameters": raw},
+                      handler=lambda args: "{}")
+    monkeypatch.setattr(arg_coercion, "registry", registry)
+    wire = arg_coercion.coerce_tool_args("nested", {"n": "42", "data": {"ids": "[1]", "value": "[2]"}})
+    assert wire == {"n": 42, "data": {"ids": [1], "value": "[2]"}}
