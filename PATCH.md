@@ -10,8 +10,8 @@ descendants running. Approval: Elliot, 2026-12-06 (T3 session), "ship it to live
 restart", after a recursive `$(...)` outran `taskkill /T` and left 3,273 bash.exe
 (~53 GB) until reboot. Each command spawns suspended into its own job object
 (`local_runtime.processes.spawn_server`) with breakaway disabled. Kill closes the job,
-normal exit releases it so `server &` and `gateway ensure` children keep running, and the
-tree also dies with the gateway. Background (process registry) kills still use
+normal exit releases it so `server &` and `gateway ensure` children keep running.
+Only an unreleased tree dies with the gateway. Background (process registry) kills still use
 `taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
 bug. Rollback: revert the containment PR first, then 8176ea9d36 and 54be72d9e7.
 
