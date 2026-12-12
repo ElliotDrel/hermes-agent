@@ -92,3 +92,21 @@ async def test_new_input_restarts_failed_publisher():
     second.finish(DeliveryVerdict.DELIVERED)
     await asyncio.wait_for(second.card.publisher, 3)
     adapter.delete_message.assert_awaited_once_with("11", "31")
+
+
+@pytest.mark.asyncio
+async def test_attachment_cannot_confirm_failed_final_text():
+    from gateway.session_ingress import deliver_response
+
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    event = MessageEvent(text="apple", message_id="42",
+                         source=SessionSource(platform=Platform.DISCORD, chat_id="11", chat_type="group"))
+    event.presentation = Working(MagicMock(), Batch("r", (preview(event, ()),)))
+    adapter.send_final_ledgered = AsyncMock(return_value=(SimpleNamespace(success=False), adapter))
+
+    async def attachment(*args, record_delivery, **kwargs):
+        record_delivery(SimpleNamespace(success=True))
+
+    adapter._deliver_attachments = attachment
+    await deliver_response(adapter, event, "r", "Your receipt")
+    assert event.presentation.verdict == DeliveryVerdict.FAILED

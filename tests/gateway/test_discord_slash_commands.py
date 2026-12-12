@@ -696,6 +696,14 @@ async def test_thread_limit_and_draft_receipts(adapter, monkeypatch):
     assert not await adapter._handle_message(message)
     assert message.create_thread.await_count == 2
 
+    message.channel = _FakeTextChannel(channel_id=544)
+    message.create_thread = AsyncMock(side_effect=OSError("direct create failed"))
+    message.channel.send.side_effect = Limited("Too Many Requests")
+    await adapter._auto_create_thread(message)
+    await adapter._auto_create_thread(message)
+    message.create_thread.assert_awaited_once()
+    message.channel.send.assert_awaited_once()
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("content", [" /draft: private", "Working: private"])
@@ -713,3 +721,20 @@ async def test_reply_cannot_import_draft_or_progress(adapter, monkeypatch, conte
     assert adapter.handle_message.await_args is not None
     event = adapter.handle_message.await_args.args[0]
     assert event.reply_to_text is None and "private" not in event.text
+
+
+@pytest.mark.asyncio
+async def test_reservation_sees_the_quote_before_media_preparation(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    message = _fake_message(_FakeTextChannel(), content="another serving")
+    message.reference = SimpleNamespace(message_id=30, resolved=SimpleNamespace(id=30, content="oats"))
+    seen = []
+
+    def reserve(event, *args):
+        seen.append(event.reply_context()[:2])
+
+    adapter.reserve_input = reserve
+    adapter.handle_message = AsyncMock()
+    await adapter._handle_message(message)
+    assert seen == [("30", "oats")]

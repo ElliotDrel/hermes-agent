@@ -102,7 +102,7 @@ class Batch:
 class TurnPresentation(Protocol):
     """One input's optional display, shared by its executing copy and delivery owner."""
 
-    verdict = DeliveryVerdict.NO_REPLY
+    verdict: DeliveryVerdict = DeliveryVerdict.NO_REPLY
 
     def record_send(self, verdict: DeliveryVerdict) -> None:
         if self.verdict != DeliveryVerdict.CANCELLED:

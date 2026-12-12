@@ -588,3 +588,29 @@ async def test_reconnect_does_not_repeat_an_executed_batch(adapter, outcome):
     for mid in (81, 82):
         assert not adapter._discord_message_is_persistently_complete(str(mid))
         assert not await adapter._should_backfill_discord_message(make_message(message_id=mid))
+
+
+@pytest.mark.asyncio
+async def test_stop_during_preparation_blocks_recovery_of_each_member(adapter):
+    from gateway.config import Platform
+    from gateway.session import SessionSource
+    from plugins.platforms.discord.receipt_progress import preview
+
+    adapter._message_handler = AsyncMock()
+    adapter.gateway_runner = SimpleNamespace(_is_session_running=lambda _: True, _route_stop_epoch=lambda _: 0)
+    adapter._busy_text_mode = "queue"
+    adapter._busy_text_debounce_seconds = 30
+    adapter._busy_text_hard_cap_seconds = 60
+    adapter.send = AsyncMock(return_value=SimpleNamespace(success=False))
+    adapter._reactions_enabled = lambda: False
+    source = SessionSource(platform=Platform.DISCORD, chat_id="1", chat_type="group", user_id="42")
+    events = [MessageEvent(text=food, message_id=mid, source=source) for mid, food in (("31", "a"), ("32", "b"))]
+    reserved = [adapter.reserve_input(event, preview(event, ()), adapter._working.open, 0) for event in events]
+    assert events[0].presentation is events[1].presentation
+    adapter._discard_text_debounce(adapter._event_session_key(events[0]))
+    for future, event in zip(reserved, events):
+        future.set_result(event)
+    await asyncio.gather(*adapter._background_tasks, return_exceptions=True)
+    adapter._message_handler.assert_not_awaited()
+    for mid in (31, 32):
+        assert not await adapter._should_backfill_discord_message(make_message(message_id=mid))
