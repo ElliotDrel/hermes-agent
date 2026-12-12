@@ -11,7 +11,6 @@ import sys
 from typing import Any, List, NotRequired, Optional, TypedDict
 
 from agent.completion_notices.rendering import is_child_process_notification, should_surface_notification
-from agent.delegation_context import is_delegated_child_context
 from terminal_backends.process_registry import ProcessSession
 
 logger = logging.getLogger("tools.terminal_tool")
@@ -222,10 +221,10 @@ def spawn_background_process(
         if conflict_note:
             logger.warning("background proc %s: %s", proc_session.id, conflict_note)
             result_data["watch_patterns_ignored"] = conflict_note
+        proc_session.notify_on_complete = bool(notify_on_complete)
+        receipt = _notification_receipt(proc_session)
+        result_data.update(receipt)
         if notify_on_complete:
-            proc_session.notify_on_complete = True
-            receipt = _notification_receipt(proc_session)
-            result_data.update(receipt)
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
             if proc_session.watcher_platform:
@@ -234,7 +233,7 @@ def spawn_background_process(
                 policy = ("suppresses this process's completion notice" if receipt["notification_suppressed"]
                           else "allows this process's completion notice")
                 result_data["subagent_note"] = f"The current child-process notification policy {policy}. " + _SUBAGENT_NOTIFY_NOTE
-            if heartbeat_seconds and not is_delegated_child_context():
+            if heartbeat_seconds and not receipt.get("notification_suppressed"):
                 # Heartbeats ride the same delivery path as the completion notice, so they are
                 # only armed where that notice can actually reach the agent.
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
@@ -307,6 +306,8 @@ def yield_to_background_handler(
             notice = " The current child-process notification policy allows its completion notice in the parent conversation."
         elif receipt["notify_on_complete"]:
             notice = " You will be notified when it exits (notify_on_complete)."
+        if "notification_suppressed" in receipt:
+            notice += " " + _SUBAGENT_NOTIFY_NOTE
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
