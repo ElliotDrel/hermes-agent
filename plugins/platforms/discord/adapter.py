@@ -27,6 +27,7 @@ import time
 import traceback
 from collections import defaultdict
 from contextlib import suppress
+from enum import Enum
 from typing import Callable, Dict, List, Optional, Any, Tuple
 from urllib.parse import quote, urljoin
 
@@ -1186,6 +1187,19 @@ from plugins.platforms.discord.thread_rename import ThreadTitles, rename
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
+_DRAFT = re.compile(r"^/?drafts?(?=$|[:\s])", re.IGNORECASE)
+
+
+def is_draft(text: str) -> bool:
+    return bool(_DRAFT.match(text.strip()))
+
+
+class ThreadFailure(Enum):
+    LIMITED = "limited"
+    COOLING_DOWN = "cooling_down"
+    FAILED = "failed"
+
+
 class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuthorizationMixin, DiscordMediaMixin, DiscordThreadTitlesMixin, DiscordVoiceInfoMixin,
                      DiscordSlashAuthMixin, DiscordReactionsMixin, DiscordVaultCodeMixin, BasePlatformAdapter):
     """Discord bot adapter: guild/DM messages, threads, slash commands, button approvals, reactions."""
@@ -1215,6 +1229,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
         self._working = Displays(self)
+        self._thread_retry: dict[int, float] = {}
+        archive = str(self.config.extra.get("thread_auto_archive_duration", 10080))
+        self._auto_thread_archive_duration = int(archive) if archive in {"60", "1440", "4320", "10080"} else 10080
         self._titles = ThreadTitles(self)
         # Last successful application_info() for self._client; cleared whenever the client is replaced.
         self._app_info: Any = None
@@ -2689,6 +2706,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _should_backfill_discord_message(self, message: Any) -> bool:
         """Return True when a recent Discord message still needs Hermes work."""
+        if is_draft(message.content or ""):
+            return False
         if not self._client or not getattr(self._client, "user", None):
             return False
         if getattr(getattr(message, "author", None), "id", None) == getattr(self._client.user, "id", None):
@@ -4329,7 +4348,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         )
         async def slash_thread(
             interaction: discord.Interaction, name: str, message: str = "",
-            auto_archive_duration: int = 1440,
+            auto_archive_duration: int = 10080,
         ):
             # defer() happens inside the handler *after* the auth gate.
             await self._handle_thread_create_slash(interaction, name, message, auto_archive_duration)
@@ -4614,7 +4633,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _handle_thread_create_slash(
         self, interaction: discord.Interaction, name: str, message: str = "",
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: int = 10080,
     ) -> None:
         """Create a Discord thread from a slash command and start a session in it."""
         if not await self._check_slash_authorization(interaction, "/thread"):
@@ -4993,6 +5012,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 content = getattr(msg, "clean_content", msg.content) or ""
                 if (
                     str(getattr(msg, "id", "")) in self._nonconversational_messages
+                    or is_draft(content)
                     or _looks_like_nonconversational_history_message(content)
                 ):
                     return None
@@ -5144,7 +5164,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
 
     async def _create_thread(
         self, interaction: discord.Interaction, *, name: str, message: str = "",
-        auto_archive_duration: int = 1440,
+        auto_archive_duration: int = 10080,
     ) -> dict[str, Any]:
         """Create a thread in the current channel; falls back to seed message + create_thread on rejection (e.g. permissions)."""
         name = (name or "").strip()
@@ -5223,13 +5243,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             pass
         return thread
 
-    async def _auto_create_thread(self, message: DiscordMessage) -> Optional[Any]:
-        """Create an auto-thread from a user message; returns the thread or ``None``.
-        Primary path and seed-message fallback each retry once after a short backoff (transient errors).
+    def _limit_thread(self, parent: int, error: BaseException) -> ThreadFailure:
+        now = time.monotonic()
+        deadline = self._thread_retry.get(parent, 0)
+        self._thread_retry[parent] = max(deadline, now + (self._extract_discord_retry_after(error) or 60))
+        return ThreadFailure.COOLING_DOWN if deadline > now else ThreadFailure.LIMITED
 
-        ``Cannot connect to host discord.com:443``) don't immediately burn through to the caller's failure
-        path (#20243).
-        """
+    async def _auto_create_thread(self, message: DiscordMessage) -> discord.Thread | ThreadFailure:
+        parent = message.channel.id
+        if self._thread_retry.get(parent, 0) > time.monotonic():
+            return ThreadFailure.COOLING_DOWN
         thread_name = self._derive_auto_thread_name(message.content or "")
         display_name = getattr(getattr(message, "author", None), "display_name", None) or "unknown user"
         reason = f"Auto-threaded from mention by {display_name}"
@@ -5237,15 +5260,22 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         last_fallback_error: Exception | None = None
         for attempt in range(2):
             try:
-                thread = await message.create_thread(name=thread_name, auto_archive_duration=1440)
+                thread = await message.create_thread(name=thread_name, auto_archive_duration=self._auto_thread_archive_duration)
                 return self._stamp_auto_thread_name(thread, thread_name)
             except Exception as direct_error:
+                if self._is_discord_rate_limit(direct_error):
+                    return self._limit_thread(parent, direct_error)
                 last_direct_error = direct_error
+                seed_msg = None
                 try:
                     seed_msg = await message.channel.send(t("platform.discord.thread.seed_message", name=thread_name))
-                    thread = await seed_msg.create_thread(name=thread_name, auto_archive_duration=1440, reason=reason)
+                    thread = await seed_msg.create_thread(name=thread_name, auto_archive_duration=self._auto_thread_archive_duration, reason=reason)
                     return self._stamp_auto_thread_name(thread, thread_name)
                 except Exception as fallback_error:
+                    if seed_msg is not None and self._is_discord_rate_limit(fallback_error):
+                        failure = self._limit_thread(parent, fallback_error)
+                        await self.delete_message(str(parent), str(seed_msg.id))
+                        return failure
                     last_fallback_error = fallback_error
                     if attempt == 0:
                         # Brief backoff: most failures here are transient connect errors.
@@ -5255,7 +5285,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             "[%s] Auto-thread creation failed after retry. Direct error: %s. Fallback error: %s",
             self.name, last_direct_error, last_fallback_error,
         )
-        return None
+        return ThreadFailure.FAILED
 
     async def rename_thread(
         self, thread_id: str, name: str, *, only_if_current_name: Optional[str] = None,
@@ -5306,7 +5336,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         try:
             if getattr(parent, "create_thread", None) is not None:
                 public = {} if self._is_forum_parent(parent) else {"type": discord.ChannelType.public_thread}
-                thread = await parent.create_thread(name=thread_name, auto_archive_duration=1440, reason=reason, **public)
+                thread = await parent.create_thread(name=thread_name, auto_archive_duration=self._auto_thread_archive_duration, reason=reason, **public)
                 return str(thread.id)
         except Exception as direct_error:
             logger.debug(
@@ -5319,7 +5349,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 return None
             seed_msg = await send(t("platform.discord.thread.handoff_seed", name=thread_name))
             thread = await seed_msg.create_thread(
-                name=thread_name, auto_archive_duration=1440, reason=reason,
+                name=thread_name, auto_archive_duration=self._auto_thread_archive_duration, reason=reason,
             )
             return str(thread.id)
         except Exception as fallback_error:
@@ -5871,6 +5901,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
                 normalized_content = normalized_content.replace(f"<@{self._client.user.id}>", "").strip()
                 normalized_content = normalized_content.replace(f"<@!{self._client.user.id}>", "").strip()
             message.content = normalized_content
+        if is_draft(normalized_content):
+            return False
         if not isinstance(message.channel, discord.DMChannel):
             channel_ids = {str(message.channel.id)}
             if parent_channel_id:
@@ -5916,7 +5948,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
             is_reply_message = getattr(message, "type", None) == discord.MessageType.reply
             if auto_thread and not skip_thread and not is_voice_linked_channel and not is_reply_message:
                 thread = await self._auto_create_thread(message)
-                if thread:
+                if thread is ThreadFailure.COOLING_DOWN:
+                    return False
+                if thread and not isinstance(thread, ThreadFailure):
                     parent_channel_id = str(message.channel.id)
                     is_thread = True
                     thread_id = str(thread.id)
@@ -5948,7 +5982,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         referenced_attachments = []
         reference = getattr(message, "reference", None)
         resolved_reference = getattr(reference, "resolved", None) if reference else None
-        if resolved_reference is not None:
+        if resolved_reference is not None and not is_draft(resolved_reference.content or ""):
             referenced_attachments = list(getattr(resolved_reference, "attachments", []) or [])
         all_attachments = list(message.attachments) + snapshot_attachments + referenced_attachments
         if normalized_content.startswith("/"):
@@ -6063,8 +6097,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordCommandSyncMixin, DiscordAuth
         reply_to_text = None
         if message.reference:
             reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved:
-                reply_to_text = getattr(message.reference.resolved, "content", None) or None
+            if message.reference.resolved and not is_draft(message.reference.resolved.content or ""):
+                reply_to_text = message.reference.resolved.content or None
         if thread_id:
             await self._threads.mark_async(thread_id)
         event.text, event.media_urls, event.media_types = event_text, media_urls, media_types

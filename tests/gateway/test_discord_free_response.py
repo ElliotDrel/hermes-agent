@@ -497,6 +497,7 @@ async def test_fetch_channel_context_stops_at_self_message_and_reverses_to_chron
 
     channel = FakeHistoryChannel(
         [
+            make_history_message(author=human, content=" /DrAfTs: private", msg_id=5),
             make_history_message(author=human, content="latest human note", msg_id=4),
             make_history_message(author=other_bot, content="latest bot note", msg_id=3),
             make_history_message(author=adapter._client.user, content="our prior response", msg_id=2),

@@ -439,12 +439,13 @@ async def test_auto_create_thread_strips_mention_syntax_from_name(adapter):
     message = SimpleNamespace(
         content="<@&1490963422786093149> <@555> please help <#123>",
         create_thread=AsyncMock(return_value=thread),
-        channel=SimpleNamespace(send=AsyncMock()),
+        channel=SimpleNamespace(id=12, send=AsyncMock()),
         author=SimpleNamespace(display_name="Jezza"),
     )
 
     await adapter._auto_create_thread(message)
 
+    assert message.create_thread.await_args.kwargs["auto_archive_duration"] == 10080
     name = message.create_thread.await_args[1]["name"]
     assert "<@" not in name, f"role/user mention leaked: {name!r}"
     assert "<#" not in name, f"channel mention leaked: {name!r}"
@@ -666,3 +667,44 @@ def test_build_slash_event_routes_guild_profile_like_messages(adapter, monkeypat
     assert thread_event.source.guild_id == "1"
     assert thread_event.source.parent_chat_id == "100"
     assert thread_event.source.profile == "work"
+
+
+@pytest.mark.asyncio
+async def test_thread_limit_and_draft_receipts(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "true")
+    channel = _FakeTextChannel()
+    channel.send = AsyncMock()
+    message = _fake_message(channel)
+    adapter.config.extra.update(auto_thread=True, require_mention=False)
+    limited = OSError("Too Many Requests")
+    limited.response = SimpleNamespace(status=429, headers={"Retry-After": "45"})
+    message.create_thread = AsyncMock(side_effect=limited)
+    for content in ("draft", "  /Drafts: bread", "DRAFT dinner"):
+        message.content = content
+        assert not await adapter._handle_message(message)
+    message.create_thread.assert_not_called()
+    message.content = "drafting a plan"
+    assert not await adapter._handle_message(message)
+    assert not await adapter._handle_message(message)
+    message.create_thread.assert_awaited_once()
+    channel.send.assert_awaited_once()
+    message.channel = _FakeTextChannel(channel_id=543)
+    message.channel.send = AsyncMock()
+    assert not await adapter._handle_message(message)
+    assert message.create_thread.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_reply_cannot_import_draft_photos(adapter, monkeypatch):
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")
+    message = _fake_message(_FakeTextChannel(), content="eat this")
+    message.reference = SimpleNamespace(message_id=30, resolved=SimpleNamespace(
+        id=30, content=" /draft: private", attachments=[SimpleNamespace(filename="private.jpg")]))
+    adapter.handle_message = AsyncMock()
+    adapter._collect_attachment_media = AsyncMock(return_value=([], [], [], []))
+    await adapter._handle_message(message)
+    adapter._collect_attachment_media.assert_awaited_once_with([])
+    event = adapter.handle_message.await_args.args[0]
+    assert event.reply_to_text is None and "private" not in event.text
