@@ -74,26 +74,10 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
     ref = schema.get("$ref")
     if not isinstance(ref, str) or not ref.startswith("#"):
         return schema
-    # A $ref is a URI reference: percent-decode the fragment, then read it as a JSON Pointer.
-    pointer = unquote(ref[1:])
-    if pointer and not pointer.startswith("/"):
-        return schema  # a plain-name anchor such as "#Address", not a pointer
     seen = seen_refs or set()
     if ref in seen:
         return schema
-
-    target: Any = root_schema
-    for raw_token in pointer.split("/")[1:]:
-        if _BAD_POINTER_ESCAPE.search(raw_token):
-            return schema
-        token = raw_token.replace("~1", "/").replace("~0", "~")
-        if isinstance(target, dict) and token in target:
-            target = target[token]
-        elif isinstance(target, list) and _POINTER_INDEX.fullmatch(token) and int(token) < len(target):
-            # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
-            target = target[int(token)]
-        else:
-            return schema
+    target = _local_pointer_target(ref, root_schema)
     if not isinstance(target, dict):
         return schema
 
@@ -107,27 +91,171 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
     return combined
 
 
+def _local_pointer_target(ref: str, root_schema: dict) -> Any:
+    # A $ref is a URI reference: percent-decode the fragment, then read it as a JSON Pointer.
+    pointer = unquote(ref[1:])
+    if pointer and not pointer.startswith("/"):
+        return None  # a plain-name anchor such as "#Address", not a pointer
+
+    target: Any = root_schema
+    for raw_token in pointer.split("/")[1:]:
+        if _BAD_POINTER_ESCAPE.search(raw_token):
+            return None
+        token = raw_token.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and token in target:
+            target = target[token]
+        elif isinstance(target, list) and _POINTER_INDEX.fullmatch(token) and int(token) < len(target):
+            # Path refs can pass through arrays, e.g. zod-to-json-schema's "#/properties/a/anyOf/0".
+            target = target[int(token)]
+        else:
+            return None
+    return target
+
+
+def _object_properties(schema: dict) -> dict:
+    props = schema.get("properties")
+    return props if isinstance(props, dict) else {}
+
+
+def _required_names(schema: dict) -> list[str]:
+    required = schema.get("required")
+    names = [name for name in required if isinstance(name, str)] if isinstance(required, list) else []
+    return names + [name for name, prop in _object_properties(schema).items()
+                    if isinstance(prop, dict) and prop.get("required") is True and name not in names]
+
+
+def _arm_fields(arm: Any, root: dict, seen: frozenset[int] = frozenset()) -> dict:
+    """Collect conjunctive fields without discarding siblings of a local reference."""
+    if not isinstance(arm, dict) or id(arm) in seen:
+        return {}
+    seen = seen | {id(arm)}
+    children = arm.get("allOf")
+    parts = list(children) if isinstance(children, list) else []
+    ref = arm.get("$ref")
+    if isinstance(ref, str) and ref.startswith("#"):
+        parts.append(_local_pointer_target(ref, root))
+    props = dict(_object_properties(arm))
+    required = dict.fromkeys(_required_names(arm))
+    for child in parts:
+        fields = _arm_fields(child, root, seen)
+        required.update(dict.fromkeys(_required_names(fields)))
+        for name, fragment in _object_properties(fields).items():
+            if name in props and props[name] != fragment:
+                fragment = {"allOf": [props[name], fragment]}
+            props[name] = fragment
+    return {"properties": props, "required": list(required)}
+
+
+def _root_union_arms(schema: dict, key: str, root: dict) -> list[dict]:
+    arms = schema.get(key)
+    if not isinstance(arms, list):
+        return []
+    return [_arm_fields(arm, root) for arm in arms]
+
+
+def project_root_union(schema: dict, root: dict | None = None) -> dict:
+    """Project model-visible fields in wire spelling so dispatch can undo the same renames."""
+    unions = [arms for key in _UNION_KEYS if (arms := _root_union_arms(schema, key, root or schema))]
+    if not unions:
+        return schema
+
+    root_props = _object_properties(schema)
+    required = dict.fromkeys(_required_names(schema))
+    variants: dict[str, list] = {}
+    for arms in unions:
+        first, *rest = [_required_names(arm) for arm in arms]
+        required.update(dict.fromkeys(name for name in first if all(name in names for names in rest)))
+        for arm in arms:
+            for name, fragment in _object_properties(arm).items():
+                if name not in root_props:
+                    options = variants.setdefault(name, [])
+                    if isinstance(fragment, dict) and isinstance(fragment.get("required"), bool):
+                        fragment = {key: value for key, value in fragment.items() if key != "required"}
+                    if fragment not in options:
+                        options.append(fragment)
+    projected = {name: choices[0] if len(choices) == 1 else {"anyOf": choices}
+                 for name, choices in variants.items()}
+    return {**schema, "properties": {**root_props, **projected}, "required": list(required)}
+
+
 def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
     ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
     (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through."""
     root = params_schema if root_schema is None else root_schema
     params_schema = resolve_local_schema_ref(params_schema, root)
-    props = params_schema.get("properties") if isinstance(params_schema, dict) else None
-    if not isinstance(props, dict) or not isinstance(args, dict):
+    if not isinstance(params_schema, dict):
         return args
-    reverse = {v: k for k, v in _rename_property_keys(props, "<unrename>").items()}
+    if isinstance(args, list):
+        items = array_item_schema(params_schema, root)
+        return [unrename_tool_args(items, item, root) for item in args] if items else args
+    if not isinstance(args, dict):
+        return args
+    direct = _wire_fields(params_schema)
+    alternatives = _branch_wire_fields(params_schema, root, args)
     out = {}
     for key, value in args.items():
-        orig = reverse.get(key, key)
-        sub = resolve_local_schema_ref(props[orig], root) if isinstance(props.get(orig), dict) else {}
-        if isinstance(value, dict) and sub:
-            value = unrename_tool_args(sub, value, root)
-        elif isinstance(value, list) and isinstance(sub.get("items"), dict):
-            value = [unrename_tool_args(sub["items"], item, root) if isinstance(item, dict) else item
-                     for item in value]
-        out[orig] = value
+        field = direct.get(key) or _agreed_wire_field(alternatives, key)
+        if field is None:
+            out[key] = value
+            continue
+        orig, sub = field
+        if orig == key or orig not in args:
+            out[orig] = unrename_tool_args(sub, value, root)
     return out
+
+
+def array_item_schema(schema: dict, root: dict) -> dict:
+    """Keep differing item schemas as alternatives for the same ambiguity checks as objects."""
+    if isinstance(schema.get("items"), dict):
+        return schema["items"]
+    items = [resolved["items"] for key in _UNION_KEYS
+             for arm in (schema[key] if isinstance(schema.get(key), list) else [])
+             if isinstance(resolved := resolve_local_schema_ref(arm, root), dict)
+             and isinstance(resolved.get("items"), dict)]
+    return {"anyOf": items} if items else {}
+
+
+def _wire_fields(schema: dict) -> dict[str, tuple[str, Any]]:
+    props = _object_properties(schema)
+    renamed = _rename_property_keys(props, "<unrename>")
+    return {renamed.get(name, name): (name, fragment) for name, fragment in props.items()}
+
+
+def _branch_wire_fields(schema: dict, root: dict, args: dict) -> list[dict[str, tuple[str, Any]]]:
+    alternatives = []
+    for key in _UNION_KEYS:
+        arms = schema.get(key)
+        if not isinstance(arms, list):
+            continue
+        for arm in arms:
+            resolved = resolve_local_schema_ref(arm, root)
+            fields = _wire_fields(resolved) if isinstance(resolved, dict) else {}
+            if all(_matches_discriminator(fragment, args[k]) for k, (_, fragment) in fields.items() if k in args):
+                alternatives.append(fields)
+    return alternatives
+
+
+def _matches_discriminator(fragment: Any, value: Any) -> bool:
+    if not isinstance(fragment, dict):
+        return True
+    if "const" in fragment:
+        constant = fragment["const"]
+        return type(constant) is type(value) and constant == value
+    enum = fragment.get("enum")
+    return not isinstance(enum, list) or any(type(item) is type(value) and item == value for item in enum)
+
+
+def _agreed_wire_field(alternatives: list[dict[str, tuple[str, Any]]], key: str) -> tuple[str, Any] | None:
+    fields = [fields[key] for fields in alternatives if key in fields]
+    if not fields:
+        return None
+    name, fragment = fields[0]
+    if any(other != name for other, _ in fields):
+        return None
+    if any(other != fragment for _, other in fields):
+        fragment = {"anyOf": [other for _, other in fields]}
+    return name, fragment
 
 
 def sanitize_tool_schemas(tools: list[dict]) -> list[dict]:
@@ -145,7 +273,10 @@ def _sanitize_single_tool(tool: dict) -> dict:
         fn["parameters"] = _empty_object()
         return out
     name = fn.get("name", "<tool>")
-    top = _sanitize_node(params, path=name)
+    projected = project_root_union(params)
+    if projected is not params:
+        projected = _keep_union_ref_targets(projected, params)
+    top = _sanitize_node(projected, path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
     if not isinstance(top.get("properties"), dict):
@@ -275,6 +406,56 @@ _SCHEMA_CHILD_KEYS = frozenset({
     "items", "additionalItems", "additionalProperties", "unevaluatedItems", "unevaluatedProperties",
     "contains", "propertyNames", "not", "if", "then", "else", "anyOf", "oneOf", "allOf", "prefixItems",
 })
+
+
+def _schema_nodes(node: Any):
+    """Visit schema positions only: an argument default can itself contain a literal `$ref`."""
+    if isinstance(node, list):
+        for child in node:
+            yield from _schema_nodes(child)
+    if isinstance(node, dict):
+        yield node
+        for key, child in node.items():
+            if key in _SCHEMA_MAP_KEYS | {"dependencies"} and isinstance(child, dict):
+                for fragment in child.values():
+                    if isinstance(fragment, dict):
+                        yield from _schema_nodes(fragment)
+            elif key in _SCHEMA_CHILD_KEYS:
+                yield from _schema_nodes(child)
+
+
+def _keep_union_ref_targets(projected: dict, original: dict) -> dict:
+    """Put pointer targets at stable locations before deleting arms or renaming properties."""
+    out = copy.deepcopy(_strip_top_level_combinators(projected))
+    defs = out.get("$defs")
+    defs = defs if isinstance(defs, dict) else {}
+    pending = list(_schema_nodes(out))
+    redirects: dict[str, str] = {}
+    for node in pending:
+        ref = node.get("$ref")
+        if not isinstance(ref, str) or not ref.startswith("#") or not unquote(ref[1:]).startswith("/"):
+            continue
+        # Direct definition refs already have a stable name through normalization.
+        if re.fullmatch(r"#/(?:\$defs|definitions)/[^/]+", unquote(ref)):
+            continue
+        if ref not in redirects:
+            target = _local_pointer_target(ref, original)
+            if not isinstance(target, (dict, bool)):
+                continue
+            name = _unused_definition_name(defs, len(redirects))
+            redirects[ref] = f"#/$defs/{name}"
+            defs[name] = copy.deepcopy(target)
+            pending.extend(_schema_nodes(defs[name]))
+        node["$ref"] = redirects[ref]
+    if redirects:
+        out["$defs"] = defs
+    return out
+
+
+def _unused_definition_name(defs: dict, index: int) -> str:
+    while f"projected_ref_{index}" in defs:
+        index += 1
+    return f"projected_ref_{index}"
 
 
 def _normalize_type_array(value: list, out: dict) -> None:

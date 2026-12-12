@@ -9,6 +9,7 @@ import fnmatch
 import json
 import base64
 import mimetypes
+from tools.schema_sanitizer import project_root_union
 from tools.results import truncate_head_tail
 import re
 import threading
@@ -125,8 +126,11 @@ def _repair_object_shape(node, *, _object_root=False):
                 repaired["properties"] = {}
             # Always a list: a missing/non-list ``required`` reads as ``null`` on strict
             # OpenAI-compatible backends (#56123); ``[]`` is valid everywhere (Gemini included).
-            required = repaired.get("required")
-            props = repaired.get("properties") or {}
+            # An arm may require a field declared by a sibling allOf or a local reference.
+            # Gather root requirements before recursive provider repairs prune those names.
+            visible = project_root_union(node) if _object_root else repaired
+            required = visible.get("required")
+            props = visible.get("properties") or {}
             repaired["required"] = ([r for r in required if isinstance(r, str) and r in props]
                                     if isinstance(required, list) else [])
     return repaired
