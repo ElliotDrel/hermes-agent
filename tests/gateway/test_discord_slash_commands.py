@@ -58,6 +58,7 @@ def _ensure_discord_mock():
         ext_mod.commands = commands_mod
 
         sys.modules["discord"] = discord_mod
+        sys.modules.setdefault("discord.errors", SimpleNamespace(DiscordException=type("DiscordException", (Exception,), {})))
         sys.modules.setdefault("discord.ext", ext_mod)
         sys.modules.setdefault("discord.ext.commands", commands_mod)
 
