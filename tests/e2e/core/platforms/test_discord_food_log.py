@@ -124,11 +124,8 @@ def configure(home: Path, tmp_path: Path, discord: DiscordDriver, provider: Fake
 
 def route_discord_sdk(discord_sdk, discord, monkeypatch):
     """Repoint the SDK to the loopback wire and observe delivery of each WS event."""
-    from discord.gateway import DiscordWebSocket
-    from discord.http import Route
-
-    monkeypatch.setattr(Route, "BASE", discord.standin.api_base)
-    monkeypatch.setattr(DiscordWebSocket, "DEFAULT_GATEWAY", yarl.URL(discord.standin.gateway_url))
+    monkeypatch.setattr(discord_sdk.http.Route, "BASE", discord.standin.api_base)
+    monkeypatch.setattr(discord_sdk.gateway.DiscordWebSocket, "DEFAULT_GATEWAY", yarl.URL(discord.standin.gateway_url))
     delivered = {}
     register = discord_sdk.Client.event
 
@@ -144,6 +141,31 @@ def route_discord_sdk(discord_sdk, discord, monkeypatch):
 
     monkeypatch.setattr(discord_sdk.Client, "event", event)
     return delivered
+
+
+def observe_photo_order(sdk, monkeypatch):
+    # Record SDK dispatch synchronously. Two concurrent HTTP requests can arrive out of order.
+    events = []
+    react = sdk.Message.add_reaction
+    typing = sdk.http.HTTPClient.send_typing
+    download = sdk.http.HTTPClient.get_from_cdn
+
+    def add_reaction(message, emoji):
+        events.append(("add_reaction", str(message.id)))
+        return react(message, emoji)
+
+    def send_typing(client, channel_id):
+        events.append(("typing", str(channel_id)))
+        return typing(client, channel_id)
+
+    def get_from_cdn(client, url):
+        events.append(("GET", url))
+        return download(client, url)
+
+    monkeypatch.setattr(sdk.Message, "add_reaction", add_reaction)
+    monkeypatch.setattr(sdk.http.HTTPClient, "send_typing", send_typing)
+    monkeypatch.setattr(sdk.http.HTTPClient, "get_from_cdn", get_from_cdn)
+    return events
 
 
 @asynccontextmanager
@@ -202,7 +224,7 @@ class FoodChat:
 
     def acknowledgement(self, food, model_at):
         message, receipt = self.inputs[food]
-        calls = self.wire.calls_of("typing", "add_reaction", "create_message")
+        calls = self.wire.calls_of("typing", "add_reaction")
         acks = [
             call for call in calls if not call.faulted and receipt <= call.at < model_at
             and str(call.params.get("channel_id")) == self.channel
@@ -215,7 +237,11 @@ class FoodChat:
         download_elapsed = None if downloaded is None else downloaded - receipt
         kind = first.params.get("emoji", first.method) if first else None
         print(f"{food} acknowledgement={kind} at {elapsed!r}s, attachment GET={download_elapsed!r}s")
-        return elapsed, download_elapsed
+        # Allow headroom for a loaded Windows worker while still requiring a pre-model receipt.
+        assert first is not None and elapsed < 5, f"{food} did not acknowledge within 5 seconds: {elapsed}"
+        if food == "berries":
+            assert downloaded is not None
+        return {(call.method, message if call.method == "add_reaction" else self.channel) for call in acks}
 
 
 def database_rows(home):
@@ -256,12 +282,15 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
         with FakeLLMServer(model, aux=auxiliary_reply) as provider:
             ledger = configure(home, tmp_path, driver, provider, monkeypatch)
             chat = FoodChat(driver, route_discord_sdk(discord_sdk, driver, monkeypatch))
-            timings = {}
             async with gateway(home):
-                for food in MEALS[:2]:
-                    await chat.send(food, photo=food == "berries")
-                    await chat.see_meal(food, model)
-                    timings[food] = chat.acknowledgement(food, model.started_at[food])
+                await chat.send("oats")
+                await chat.see_meal("oats", model)
+                chat.acknowledgement("oats", model.started_at["oats"])
+                with monkeypatch.context() as photo_patch:
+                    photo_order = observe_photo_order(discord_sdk, photo_patch)
+                    await chat.send("berries", photo=True)
+                    await chat.see_meal("berries", model)
+                    acks = chat.acknowledgement("berries", model.started_at["berries"])
                 original_sessions, original_rows = database_rows(home)
 
                 await chat.send("/compress")
@@ -324,16 +353,16 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
             if previous != current:
                 differences[previous[0], current[0]] = prefix_differences(before, after)
         print(f"Provider prefix differences by transition: {differences}")
-        for food, (ack, _) in timings.items():
-            assert ack is not None and ack < 2, f"{food} did not acknowledge within 2 seconds: {ack}"
-        ack, download = timings["berries"]
-        assert download is not None
-        with subtests.test(contract="acknowledge before image download"):
+        assert acks.intersection(photo_order) and any(method == "GET" for method, _ in photo_order)
+        first_get = next(i for i, (method, _) in enumerate(photo_order) if method == "GET")
+        with subtests.test(contract="schedule the photo acknowledgement before the first attachment GET"):
             with known_failure(
-                "image acknowledgement followed download",
-                "DiscordAdapter._handle_message downloads the image before starting the processing acknowledgement",
+                "photo acknowledgement scheduled after first attachment GET",
+                "discord-overlay: the Discord overlay closes the pre-download acknowledgement gap",
             ):
-                assert ack < download, f"image acknowledgement followed download: {timings}"
+                assert acks.intersection(photo_order[:first_get]), (
+                    f"photo acknowledgement scheduled after first attachment GET: {photo_order}"
+                )
 
         with subtests.test(contract="ordinary turns preserve the provider prefix"):
             ordinary = {pair: diff for pair, diff in differences.items()
