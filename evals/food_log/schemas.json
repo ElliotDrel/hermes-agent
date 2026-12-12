@@ -1,0 +1,453 @@
+{
+  "log_food": {
+    "description": "Log whole-portion nutrients and serving metadata; omitted nutrients stay unknown. Verified means read back. Progress compares post-write day totals to targets; progress_unavailable gives the reason.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "operation_id": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 128,
+          "pattern": "^[A-Za-z0-9_-]+$",
+          "description": "One ID per food item. Check uncertain or failed results before retrying. Reuse the ID and payload on retry or reprocessing; a match returns the saved entry (replayed: true), changes risk operation_conflict."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "meal": {
+          "type": "string",
+          "enum": [
+            "breakfast",
+            "lunch",
+            "dinner",
+            "snack1"
+          ]
+        },
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+        },
+        "calories": {
+          "type": "number",
+          "minimum": 0
+        },
+        "carbs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fat": {
+          "type": "number",
+          "minimum": 0
+        },
+        "protein": {
+          "type": "number",
+          "minimum": 0
+        },
+        "fiber": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sugar": {
+          "type": "number",
+          "minimum": 0
+        },
+        "sodium": {
+          "type": "number",
+          "minimum": 0
+        },
+        "net_carbs": {
+          "type": "number",
+          "minimum": 0
+        },
+        "nutrients": {
+          "type": "object",
+          "propertyNames": {
+            "type": "string",
+            "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+          },
+          "additionalProperties": {
+            "anyOf": [
+              {
+                "type": "number",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "serving_qty": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "serving_units": {
+          "type": "string"
+        },
+        "serving_grams": {
+          "type": "number",
+          "minimum": 0
+        },
+        "serving_scale": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "serving_size": {
+          "type": "object",
+          "properties": {
+            "qty": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "units": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "grams": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "scale": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "exclusiveMinimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "operation_id",
+        "name",
+        "meal",
+        "date"
+      ]
+    }
+  },
+  "delete_entry": {
+    "description": "Permanently delete an entry. Verified means absence confirmed. Check failures before retrying. Returns progress or progress_unavailable.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "doc_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "expected": {
+          "type": "object",
+          "properties": {
+            "update_time": {
+              "type": "string",
+              "minLength": 1
+            },
+            "raw_fields": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            }
+          },
+          "required": [
+            "update_time",
+            "raw_fields"
+          ],
+          "additionalProperties": false,
+          "description": "Complete expected object from get_entry or the latest write result."
+        }
+      },
+      "required": [
+        "doc_id",
+        "expected"
+      ]
+    }
+  },
+  "edit_entry": {
+    "description": "Edit an entry; omitted fields stay unchanged, null means unknown, and net carbs are independent. Verified means read back. Check failures before retrying. Returns progress or progress_unavailable.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "doc_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,128}$"
+        },
+        "expected": {
+          "type": "object",
+          "properties": {
+            "update_time": {
+              "type": "string",
+              "minLength": 1
+            },
+            "raw_fields": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string"
+              },
+              "additionalProperties": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              }
+            }
+          },
+          "required": [
+            "update_time",
+            "raw_fields"
+          ],
+          "additionalProperties": false,
+          "description": "Complete expected object from get_entry or the latest write result."
+        },
+        "changes": {
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "meal": {
+              "type": "string",
+              "enum": [
+                "breakfast",
+                "lunch",
+                "dinner",
+                "snack1"
+              ]
+            },
+            "date": {
+              "type": "string",
+              "format": "date",
+              "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$"
+            },
+            "nutrients": {
+              "type": "object",
+              "propertyNames": {
+                "type": "string",
+                "pattern": "^[A-Za-z][A-Za-z0-9_]{0,127}$"
+              },
+              "additionalProperties": {
+                "anyOf": [
+                  {
+                    "type": "number",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "serving_size": {
+              "type": "object",
+              "properties": {
+                "qty": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "units": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "grams": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "scale": {
+                  "anyOf": [
+                    {
+                      "type": "number",
+                      "exclusiveMinimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "doc_id",
+        "expected",
+        "changes"
+      ]
+    }
+  },
+  "whoop_log_journal": {
+    "description": "Edit Journal answers for one date using an expected snapshot, preserving other answers. Verified means readback matched and needs no extra read; for journal_conflict, write_status_unknown or retry_safe: false, reread the affected behaviors before retrying.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "date": {
+          "type": "string",
+          "format": "date",
+          "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))$",
+          "description": "Journal date (YYYY-MM-DD)."
+        },
+        "timezone": {
+          "description": "IANA timezone or UTC, required for non-null occurrence times.",
+          "type": "string"
+        },
+        "entries": {
+          "minItems": 1,
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "behavior": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                ],
+                "description": "Tracked behavior ID or exact title."
+              },
+              "expected": {
+                "type": "object",
+                "properties": {
+                  "answered_yes": {
+                    "description": "Saved answer: true=Yes, false=No, null=unanswered.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "magnitude": {
+                    "description": "Saved quantity in the question's units, or null if absent.",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "time": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ],
+                    "description": "Exact saved Unix epoch milliseconds, or null if absent."
+                  }
+                },
+                "required": [
+                  "answered_yes",
+                  "magnitude",
+                  "time"
+                ],
+                "additionalProperties": false,
+                "description": "Exact saved answer, quantity and occurrence time from the read result, including nulls. Checks saved state, so it cannot detect a repeated increment based on a fresh read."
+              },
+              "changes": {
+                "type": "object",
+                "properties": {
+                  "answered_yes": {
+                    "description": "Yes, No, or null to make it unanswered; No clears the quantity and occurrence time.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
+                  "magnitude": {
+                    "description": "Replacement total in the question's units and allowed range or choices, requiring quantity support and Yes; null clears it. To add, send the saved quantity plus the increment.",
+                    "type": [
+                      "number",
+                      "null"
+                    ]
+                  },
+                  "time": {
+                    "description": "Occurrence time as Unix epoch milliseconds (UTC years 2000–2099), requiring Yes, time support and timezone; null clears it. New times round to the nearest local half-hour, ties forward.",
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "maximum": 9007199254740991
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  }
+                },
+                "additionalProperties": false,
+                "description": "Fields to edit; omitted fields retain their saved values for Yes answers, and null clears a quantity or occurrence time."
+              }
+            },
+            "required": [
+              "behavior",
+              "expected",
+              "changes"
+            ],
+            "additionalProperties": false
+          },
+          "description": "One or more edits, one per tracked behavior. Any unsupported non-null quantity or time rejects all edits."
+        }
+      },
+      "required": [
+        "date",
+        "entries"
+      ],
+      "additionalProperties": false
+    }
+  }
+}
