@@ -69,7 +69,7 @@ class FoodModel:
         body = record["body"]
         messages = body["messages"]
         user_index = max(i for i, message in enumerate(messages) if message["role"] == "user")
-        foods = re.findall(r"\[in:(\w+)\]", Director._text(messages[user_index]))
+        foods = re.findall(r"Log 40 g of (\w+)\.", Director._text(messages[user_index]))
         if not foods or any(food not in MEALS for food in foods):
             return Text("Unexpected food-log request.")
         self.requests.append((tuple(foods), body))
@@ -268,6 +268,14 @@ def prefix_differences(previous, current):
     ]
 
 
+def persisted_turns(rows):
+    return [
+        (session, tuple(foods))
+        for _, session, role, content in rows
+        if role == "user" and (foods := re.findall(r"\[in:(\w+)\]", content or ""))
+    ]
+
+
 @pytest.mark.asyncio
 async def test_discord_food_log(tmp_path, monkeypatch, subtests):
     # The E2E conftest supplies a placeholder top-level discord module without the SDK.
@@ -338,14 +346,14 @@ async def test_discord_food_log(tmp_path, monkeypatch, subtests):
                     for message in request["messages"])
         ), "neither the image nor its provider-generated description reached the food-log turn"
         assert original_sessions and original_sessions.keys() <= compacted_sessions.keys() <= restarted_sessions.keys()
-        assert {row[0] for row in original_rows} <= {row[0] for row in compacted_rows}
-        assert {row[0] for row in compacted_rows} <= {row[0] for row in restarted_rows}
+        assert [turn for _, turn in persisted_turns(original_rows)] == list(TURNS[:2])
+        assert set(original_rows) <= set(compacted_rows) <= set(restarted_rows)
         for food, earlier in (("yogurt", SUMMARY), ("toast", reply("yogurt"))):
             assert earlier in json.dumps(histories[food], ensure_ascii=False)
-        conversation = {row[1] for row in restarted_rows if row[2] == "user"
-                        and row[3] and any(f"[in:{food}]" in row[3] for food in MEALS[2:])}
-        assert len(conversation) == 1
-        continuation = conversation.pop()
+        # Compaction can replay earlier exchanges. Every later input must persist in the continuation.
+        continuation = persisted_turns(compacted_rows)[-1][0]
+        assert [(session, turn) for session, turn in persisted_turns(restarted_rows)
+                if turn[0] in MEALS[2:]] == [(continuation, turn) for turn in TURNS[2:]]
         assert continuation in original_sessions or compacted_sessions[continuation] in original_sessions
 
         differences = {}
