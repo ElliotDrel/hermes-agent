@@ -1,7 +1,7 @@
 """Todo tool: in-memory, revisioned task list for multi-step work. State lives on the
-AIAgent (one per session), is re-injected after context compression, and every write bumps
+AIAgent (one per session), is re-injected after context compression, and every change bumps
 a monotonic revision so UI clients can reject stale updates. One ``todo_list`` tool: pass
-``todos`` to write, omit to read; every call returns the full list. No system-prompt mutation."""
+``todos`` to write, omit to read; successful calls return the full list. No system-prompt mutation."""
 
 import json
 from typing import Any, Dict, List, Optional
@@ -21,6 +21,7 @@ _TRUNCATION_MARKER = "… [truncated]"
 TODO_INJECTION_HEADER = "[Your active task list was preserved across context compression]"
 _STATUS_MARKERS = {"completed": "[x]", "in_progress": "[>]", "pending": "[ ]", "cancelled": "[~]"}
 _ACTIVE_STATUSES = {"pending", "in_progress"}
+_FINISHED_STATUSES = {"completed", "cancelled"}
 
 
 class TodoStore:
@@ -37,18 +38,19 @@ class TodoStore:
 
     def write(self, todos: list[dict[str, Any]], merge: bool = False) -> list[dict[str, str]]:
         """Replace the list (default) or merge by id; returns the full list after writing.
-        Raises ValueError (leaving the list untouched) if any item is invalid."""
+        Raises ValueError without changing the list if validation or capacity checks fail."""
         before = self.read()
         try:
             if merge:
                 self._merge(todos)
             else:
                 self._items = self._fresh_items(todos)
+                if len(self._items) > MAX_TODO_ITEMS:
+                    raise ValueError(f"Todo replacement exceeds {MAX_TODO_ITEMS} items. Send a shorter list.")
+                self._sanitize_parents(self._items)
         except ValueError:
             self._items = before  # rejected write must not leave a partial list behind
             raise
-        del self._items[MAX_TODO_ITEMS:]  # keep the priority head; replays can't grow unbounded
-        self._sanitize_parents(self._items)
         if self._items != before:
             self._revision += 1
         return self.read()
@@ -56,15 +58,17 @@ class TodoStore:
     def _merge(self, todos: list[dict[str, Any]]) -> None:
         """Update existing items only in the fields provided; append new ones (validated)."""
         existing = {item["id"]: item for item in self._items}
+        touched: set[str] = set()
         for t in self._dedupe_by_id(todos):
+            if not isinstance(t, dict):
+                raise ValueError("Each todo must be an object.")
             item_id = str(t.get("id", "")).strip()
             if not item_id:
                 continue  # can't merge without an id
+            touched.add(item_id)
             cur = existing.get(item_id)
             if cur is None:
-                validated = self._validate(t)
-                existing[validated["id"]] = validated
-                self._items.append(validated)
+                existing[item_id] = self._validate(t)
                 continue
             if t.get("content"):
                 cur["content"] = self._cap_content(str(t["content"]).strip())
@@ -76,9 +80,29 @@ class TodoStore:
                     cur["parent"] = parent
                 else:
                     cur.pop("parent", None)
-        # Rebuild preserving original order for existing items (first occurrence wins).
-        rebuilt = {item["id"]: existing.get(item["id"], item) for item in self._items}
-        self._items = self._normalize_order(list(rebuilt.values()))
+        self._items = self._normalize_order(list(existing.values()))
+        if len(touched) > MAX_TODO_ITEMS:
+            raise ValueError(f"Todo merge exceeds {MAX_TODO_ITEMS} items. Send fewer tasks.")
+        self._sanitize_parents(self._items)
+        self._evict_finished_over_cap(touched)
+
+    def _evict_finished_over_cap(self, touched: set[str]) -> None:
+        """Remove only untouched finished leaves, in list order. write() rolls back on failure."""
+        while len(self._items) > MAX_TODO_ITEMS:
+            # Removing the last child can make its parent eligible for the next slot.
+            parents = {item.get("parent") for item in self._items}
+            for i, item in enumerate(self._items):
+                if item["id"] in touched or item["id"] in parents:
+                    continue
+                if item["status"] in _FINISHED_STATUSES:
+                    del self._items[i]
+                    break
+            else:
+                raise ValueError(
+                    f"Todo list is full ({MAX_TODO_ITEMS} items). No changes saved. "
+                    "Finish or cancel tasks without children in a separate call, "
+                    "or replace the list with a shorter plan."
+                )
 
     def read(self) -> list[dict[str, str]]:
         return [item.copy() for item in self._items]
@@ -93,6 +117,7 @@ class TodoStore:
     def restore(self, todos: list[dict[str, Any]], *, revision: Any = 0) -> list[dict[str, str]]:
         """Restore a trusted snapshot without manufacturing a new revision."""
         self._items = self._fresh_items(todos)[:MAX_TODO_ITEMS]
+        self._sanitize_parents(self._items)
         try:
             self._revision = max(0, int(revision or 0))
         except (TypeError, ValueError):
