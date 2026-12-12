@@ -49,10 +49,13 @@ async def checkpoint(client, home, inputs, start, cursor, budget, timeout):
 async def compress(client, budget, photos):
     start = len(client.events)
     await client.send_step(Step("/compress", ()), photos)
-    async with asyncio.timeout(120):
-        while not any("Compressed:" in e.text for e in client.events[start:]):
-            budget.check()
-            await asyncio.sleep(0.25)
+    deadline = asyncio.get_running_loop().time() + 120
+    while not any("Compressed:" in e.text for e in client.events[start:]):
+        budget.check()
+        if asyncio.get_running_loop().time() >= deadline:
+            # A failed command is a measured regression. Grade actual summary rows at the end.
+            return
+        await asyncio.sleep(0.25)
 
 
 async def replay(runtime, home, case, client, budget, photos, timeout, key):
