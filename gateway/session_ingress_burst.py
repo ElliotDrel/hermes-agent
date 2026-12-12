@@ -73,7 +73,7 @@ def reserve(adapter, event, member, present, idle_delay):
     runner = adapter.gateway_runner
     busy = key in adapter._active_sessions or holds_busy_burst(adapter, key) or runner._is_session_running(key)
     now = time.monotonic()
-    if burst and not _can_join(adapter, burst, event, now, idle_delay):
+    if burst and not _can_join(adapter, burst, event, idle_delay):
         _flush(adapter, key, burst)
         burst = None
     if burst is None:
@@ -98,13 +98,11 @@ def reserve(adapter, event, member, present, idle_delay):
     return ready
 
 
-def _can_join(adapter, burst, event, now, idle_delay):
-    if not burst.preparing or not adapter._can_merge_text_debounce_events(burst.head, event):
-        return False
-    if burst.idle_delay is not None:
-        return idle_delay > 0 and now < burst.last_ts + burst.idle_delay
-    return now < min(burst.last_ts + adapter._busy_text_debounce_seconds,
-                     burst.first_ts + adapter._busy_text_hard_cap_seconds)
+def _can_join(adapter, burst, event, idle_delay):
+    # As in dispatch_busy_burst, only the timer seals a compatible burst. A delayed loop
+    # can service the next input before the timer callback even after its deadline.
+    return (bool(burst.preparing) and (burst.idle_delay is None or idle_delay > 0)
+            and adapter._can_merge_text_debounce_events(burst.head, event))
 
 
 def _report_refusal(done):

@@ -110,3 +110,30 @@ async def test_attachment_cannot_confirm_failed_final_text():
     adapter._deliver_attachments = attachment
     await deliver_response(adapter, event, "r", "Your receipt")
     assert event.presentation.verdict == DeliveryVerdict.FAILED
+
+
+@pytest.mark.asyncio
+async def test_arrival_before_timer_callback_joins_still_open_batch(monkeypatch):
+    from gateway import session_ingress_burst
+
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fake"))
+    adapter._message_handler = AsyncMock()
+    adapter.gateway_runner = SimpleNamespace(_is_session_running=lambda _: True, _route_stop_epoch=lambda _: 0)
+    adapter._busy_text_mode = "queue"
+    adapter._busy_text_debounce_seconds = 0.35
+    adapter._busy_text_hard_cap_seconds = 1
+    adapter.send = AsyncMock(return_value=SimpleNamespace(success=False))
+    adapter._reactions_enabled = lambda: False
+    source = SessionSource(platform=Platform.DISCORD, chat_id="11", chat_type="group", user_id="42")
+    first = MessageEvent(text="apple", message_id="41", source=source)
+    second = MessageEvent(text="rice", message_id="42", source=source)
+    now = 0.0
+    clock = SimpleNamespace(monotonic=lambda: now)
+    monkeypatch.setattr(session_ingress_burst, "time", clock)
+    # A busy event loop can deliver the next callback before the due debounce timer runs.
+    for now, event in ((0.0, first), (0.367, second)):
+        ready = adapter.reserve_input(event, preview(event, ()), adapter._working.open, 0)
+        ready.set_result(event)
+    assert first.presentation is not None and first.presentation is second.presentation
+    adapter._discard_text_debounce(adapter._event_session_key(first))
+    await asyncio.gather(*adapter._background_tasks, return_exceptions=True)
