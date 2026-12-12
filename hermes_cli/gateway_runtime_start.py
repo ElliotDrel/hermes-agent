@@ -6,7 +6,12 @@ from pathlib import Path
 import subprocess
 import sys
 
-from hermes_cli._subprocess_compat import windows_detach_popen_kwargs, _WINDOWS_GATEWAY_BREAKAWAY_ENV
+from hermes_cli._subprocess_compat import (
+    _WINDOWS_GATEWAY_BREAKAWAY_ENV,
+    _WINDOWS_TERMINAL_JOB_ENV,
+    windows_detach_flags_without_breakaway,
+    windows_detach_popen_kwargs,
+)
 from hermes_cli.gateway_launchd_runtime import GatewayJob, start_gateway_job
 from hermes_cli.gateway_runtime_service import RuntimeStartError, remaining
 from hermes_cli._startup_fast import project_root_str
@@ -70,7 +75,7 @@ CLIENT_ELEVATED_REMEDY = (
 
 def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: bool = False,
                             force: bool = False) -> subprocess.Popen | GatewayJob:
-    """Request a daemon, not readiness. Refuse Windows no-breakaway fallback.
+    """Request a daemon, not readiness. A Windows terminal job can release it on normal exit.
 
     No --replace, persistence, login changes, elevation, shell, or inherited stdio.
     The gateway runtime's own exclusive ownership fence arbitrates racing starts.
@@ -96,13 +101,21 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
     # dotenv would otherwise become the default daemon's frozen launch env (host_gateway_child_env).
     from tools.environments.local import served_profile_child_env
     env = served_profile_child_env(base=dict(os.environ), target_home=home, inherit_credentials=True)
+    spawn_options = windows_detach_popen_kwargs()
+    in_terminal_job = False
     if sys.platform == "win32":
         from hermes_cli.gateway_windows import windowless_gateway_restart_spec
         command, _, overlay = windowless_gateway_restart_spec(command)
         if not overlay:
             raise RuntimeStartError("windows_interpreter_unavailable")
         env.update(overlay)
-        env[_WINDOWS_GATEWAY_BREAKAWAY_ENV] = "1"
+        in_terminal_job = os.environ.get(_WINDOWS_TERMINAL_JOB_ENV) == "1"
+        env.pop(_WINDOWS_TERMINAL_JOB_ENV, None)
+        if in_terminal_job:
+            # This job intentionally refuses breakaway. The terminal releases it once the
+            # command exits normally, as it does for any other background service.
+            spawn_options = {"creationflags": windows_detach_flags_without_breakaway()}
+        env[_WINDOWS_GATEWAY_BREAKAWAY_ENV] = "0" if in_terminal_job else "1"
     env.update(HERMES_HOME=str(home), HERMES_GATEWAY_DETACHED="1", PYTHONIOENCODING="utf-8")
     # Profile selection is the explicit home, not the invoking client's display
     # name. Launch-only approval/context/config flags ride the launching session's frozen
@@ -129,10 +142,11 @@ def spawn_unmanaged_gateway(profile_home: Path, *, deadline: float, idle_exit: b
             return subprocess.Popen(command, cwd=root, env=env, close_fds=True,
                                     stdin=subprocess.DEVNULL, stdout=output, stderr=output,
                                     # detached-spawn: ok — a gateway daemon launch must outlive its launcher
-                                    **windows_detach_popen_kwargs())
+                                    **spawn_options)
         except OSError as exc:
             # Only CreateProcess's own refusal is the job's verdict.
-            reason = "windows_breakaway_unavailable" if sys.platform == "win32" else "spawn_failed"
+            reason = ("windows_breakaway_unavailable" if sys.platform == "win32" and not in_terminal_job
+                      else "spawn_failed")
             raise RuntimeStartError(reason, detail=os_refusal(exc)) from exc
 
 

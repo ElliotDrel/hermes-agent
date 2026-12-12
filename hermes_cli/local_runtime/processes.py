@@ -50,9 +50,8 @@ class _WindowsJob:
     """Every process the assigned child starts joins this job at creation, so ``close()`` reaches
     a tree that is still forking; a PID walk (``taskkill /T``) misses children born mid-walk."""
 
-    def __init__(self, *, allow_breakaway: bool = False):
+    def __init__(self):
         self._lock = threading.Lock()
-        self._flags = 0x2000 | (0x0800 if allow_breakaway else 0)  # KILL_ON_JOB_CLOSE | BREAKAWAY_OK
         self._api = ctypes.WinDLL("kernel32", use_last_error=True)
         for name, args, result in (
             ("CreateJobObjectW", [ctypes.c_void_p, wintypes.LPCWSTR], wintypes.HANDLE),
@@ -69,9 +68,8 @@ class _WindowsJob:
         if not self._handle:
             raise ctypes.WinError(ctypes.get_last_error())
         try:
-            # Never SILENT_BREAKAWAY_OK: descendants stay contained. BREAKAWAY_OK only lets a child
-            # that asks with CREATE_BREAKAWAY_FROM_JOB (a deliberately detached relaunch) leave.
-            self._set_flags(self._flags)
+            # Git Bash pipeline children can escape a job with BREAKAWAY_OK.
+            self._set_flags(0x2000)  # KILL_ON_JOB_CLOSE
         except BaseException:
             self.close()
             raise
@@ -106,7 +104,7 @@ class _WindowsJob:
             if self._handle is None:
                 return
             try:
-                self._set_flags(self._flags & ~0x2000)
+                self._set_flags(0)
             except OSError:
                 logger.warning("could not release a command's job object; keeping it open", exc_info=True)
                 return
@@ -134,8 +132,7 @@ def server_child_env(base_env: Mapping[str, str]) -> dict[str, str]:
     }
 
 
-def spawn_server(cmd, *, owned: bool = False, allow_breakaway: bool = False,
-                 **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
+def spawn_server(cmd, *, owned: bool = False, **kwargs) -> tuple[subprocess.Popen, _WindowsJob | None]:
     """Start a router, returning its process and an owner-held containment handle.
 
     Keep the job until shutdown and call close() to terminate the entire tree.
@@ -145,9 +142,7 @@ def spawn_server(cmd, *, owned: bool = False, allow_breakaway: bool = False,
     kills it the moment the owner dies by any cause (#126631). Without it Popen's
     ordinary behavior applies (this is also the generic bounded-probe spawner, whose
     short-lived children need no supervision). Assignment happens before the
-    child's first instruction. ``allow_breakaway`` (Windows) lets a descendant that explicitly
-    detaches with ``CREATE_BREAKAWAY_FROM_JOB`` leave the job; ``job.release()`` disowns the
-    tree without killing it.
+    child's first instruction. On Windows, ``job.release()`` disowns the tree without killing it.
     """
     if sys.platform != "win32":
         if not owned:
@@ -155,7 +150,7 @@ def spawn_server(cmd, *, owned: bool = False, allow_breakaway: bool = False,
         from hermes_cli.process_identity import spawn_owned
 
         return spawn_owned(cmd, purpose="llama-server", **kwargs), None
-    job = _WindowsJob(allow_breakaway=allow_breakaway)
+    job = _WindowsJob()
     proc = None
     try:
         kwargs["creationflags"] = kwargs.get("creationflags", 0) | 0x00000004  # CREATE_SUSPENDED

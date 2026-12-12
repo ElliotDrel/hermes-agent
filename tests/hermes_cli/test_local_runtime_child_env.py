@@ -10,6 +10,7 @@ PowerShell, update probes) whose children legitimately need GH_TOKEN / HF_TOKEN.
 
 import os
 import subprocess
+import sys
 from types import SimpleNamespace
 
 from hermes_cli.local_runtime import supervisor
@@ -43,12 +44,22 @@ def test_supervisor_spawns_llama_server_without_credentials_but_keeps_runtime_en
     assert child_env["PATH"] == os.environ["PATH"]
 
 
-def test_spawn_server_keeps_the_callers_environment(monkeypatch):
+def test_spawn_server_keeps_the_callers_environment():
     """The generic spawner (bounded_probe_run's git/PowerShell probes) must pass an explicit
     ``env=`` through untouched: a gh-backed credential helper needs GITHUB_TOKEN."""
-    monkeypatch.setattr(subprocess, "Popen", lambda cmd, **kwargs: SimpleNamespace(kwargs=kwargs))
-    proc, _job = spawn_server(["git", "fetch"], env={"GITHUB_TOKEN": "g", "PATH": "/bin"})
-    assert proc.kwargs["env"] == {"GITHUB_TOKEN": "g", "PATH": "/bin"}
+    proc, job = spawn_server(
+        [sys.executable, "-c", "import os; print(os.environ['GITHUB_TOKEN'])"],
+        env={**os.environ, "GITHUB_TOKEN": "probe"}, stdout=subprocess.PIPE, text=True)
+    try:
+        output, _ = proc.communicate(timeout=10)
+        assert proc.returncode == 0
+        assert output.strip() == "probe"
+    finally:
+        if job is not None:
+            job.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
 
 
 def test_server_child_env_is_case_insensitive_and_pure():
