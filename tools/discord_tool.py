@@ -503,10 +503,7 @@ _SCHEMA_PROPERTIES: dict[str, Any] = {
     "channel_id": {"type": "string", "description": "Discord channel ID."},
     "user_id": {"type": "string", "description": "Discord user ID."},
     "role_id": {"type": "string", "description": "Discord role ID."},
-    "message_id": {
-        "type": "string",
-        "description": "Discord message ID. The current turn's is in its [Triggering message id: …] note.",
-    },
+    "message_id": {"type": "string", "description": "Discord message ID."},
     "query": {"type": "string", "description": "Member name prefix to search for (search_members)."},
     "name": {"type": "string", "description": "New thread name (create_thread)."},
     "limit": {
