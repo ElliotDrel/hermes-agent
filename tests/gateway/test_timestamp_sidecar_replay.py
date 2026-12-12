@@ -34,6 +34,16 @@ def _render(text, timestamp=STAMP):
 
 
 
+def test_enabling_timestamps_preserves_previously_sent_text():
+    sent = TRIGGERING + "bottle"
+    history, _ = _build_gateway_agent_history(
+        [{"role": "user", "content": "bottle", "api_content": sent, "timestamp": STAMP}],
+        inject_timestamps=True,
+    )
+    assert history[0]["content"] == "bottle"
+    assert history[0]["api_content"] == sent
+
+
 @pytest.mark.parametrize("timestamps", [False, True])
 @pytest.mark.parametrize("embedded", [False, True])
 @pytest.mark.parametrize("real_text", ["", "please check the result"])

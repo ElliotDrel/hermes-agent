@@ -223,7 +223,9 @@ def strip_stale_dangerous_confirmations(
     cleaned: list[dict[str, Any]] = []
     for msg in agent_history:
         ts = msg.get("timestamp") if isinstance(msg, dict) and msg.get("role") == "user" else None
-        if ts is None or not is_dangerous_confirmation(msg.get("content", "")):
+        if ts is None or not (
+            is_dangerous_confirmation(msg.get("content")) or is_dangerous_confirmation(msg.get("api_content"))
+        ):
             cleaned.append(msg)
             continue
         # A present-but-untrustworthy stamp (corrupt, or issued in the future relative to

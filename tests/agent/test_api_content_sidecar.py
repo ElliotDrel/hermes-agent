@@ -1114,7 +1114,8 @@ class TestSessionRowExistsBeforePreflightCompaction:
 
 
 class TestStaleConfirmationRedactionDropsSidecar:
-    def test_redaction_pops_api_content(self):
+    @pytest.mark.parametrize("content", ["confirm forced restart", "ordinary text"])
+    def test_redaction_pops_api_content(self, content):
         """The expired-confirmation redaction rewrites content — replaying
         the sidecar verbatim would resend the dangerous bytes it just
         redacted."""
@@ -1123,7 +1124,7 @@ class TestStaleConfirmationRedactionDropsSidecar:
         history = [
             {
                 "role": "user",
-                "content": "confirm forced restart",
+                "content": content,
                 "api_content": "confirm forced restart\n\nPLUGIN-CTX",
                 "display_metadata": {TYPED_ASK: "confirm forced restart"},
                 "timestamp": 1000.0,
@@ -1132,6 +1133,6 @@ class TestStaleConfirmationRedactionDropsSidecar:
         cleaned = strip_stale_dangerous_confirmations(
             history, now=1000.0 + 999999.0
         )
-        assert cleaned[0]["content"] != "confirm forced restart"
+        assert cleaned[0]["content"] != content
         assert "api_content" not in cleaned[0]
         assert TYPED_ASK not in cleaned[0]["display_metadata"]  # previous_message would hand it back
