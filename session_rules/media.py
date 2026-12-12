@@ -1,6 +1,7 @@
 """The admission media rules the store applies when it releases settled admissions: the native references a payload holds and the retained documents a hosted prompt names; and the archive (spillover and prune-original) references a transcript row points at, which a delete records as retirement candidates.
 
-``hosted_document_references`` takes the profile's retained media root as ``media_root``. Standard library only.
+``hosted_document_references`` takes the profile's retained media root as ``media_root`` and
+uses ``session_rules.api_payloads`` to exclude retained images from document cleanup.
 """
 
 from __future__ import annotations
