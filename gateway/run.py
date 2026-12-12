@@ -4023,8 +4023,9 @@ def _run_planned_stop_watcher(
     ``resume_pending`` is never set, so the next gateway boot has no idea those sessions need to be
     auto-resumed (issue #33778, v0.13.0 session-resume feature broken on native Windows).
     """
+    from gateway.restart_when_idle import request_service_restart
     from gateway.status import (
-        _get_planned_stop_marker_path, _pid_marker_names_self,
+        _get_planned_stop_marker_path, _pid_marker_names_self, consume_planned_stop_marker_for_self,
         _PLANNED_STOP_MARKER_TTL_S, _read_live_pid_marker)
     marker_path = _get_planned_stop_marker_path()
     while not stop_event.is_set():
@@ -4034,12 +4035,14 @@ def _run_planned_stop_watcher(
                 and not getattr(runner, "_draining", False)
                 and getattr(runner, "_running", False)):
                 parsed = _read_live_pid_marker(marker_path, _PLANNED_STOP_MARKER_TTL_S)
-                if parsed is not None:
-                    record, target_pid, target_start_time = parsed
-                    # The updater records custody before its socket call; that marker cannot
-                    # bypass the socket's wait-until-idle contract.
-                    if record.get("intent") != "update-pause" and _pid_marker_names_self(target_pid, target_start_time):
+                if parsed is not None and _pid_marker_names_self(parsed[1], parsed[2]):
+                    if parsed[0].get("intent") != "update-pause":
                         loop.call_soon_threadsafe(shutdown_handler, None)
+                        break
+                    # The updater may die between publication and the socket call. Checkpoint
+                    # the request before its TTL expires and use the socket's idle restart path.
+                    if consume_planned_stop_marker_for_self():
+                        loop.call_soon_threadsafe(request_service_restart, runner)
                         break
         except Exception as _e:
             logger.debug("Planned-stop watcher tick error: %s", _e)

@@ -84,12 +84,16 @@ def _wait_for_windows_update_gateway_exit(
     from gateway.status import _pid_exists, get_process_start_time
 
     def _alive(pid: int) -> bool:
-        try:
-            expected = born.get(pid) if born is not None else None
-            actual = get_process_start_time(pid) if expected is not None else None
-            return bool(_pid_exists(pid)) and (actual is None or actual == expected)
-        except Exception:
+        if not _pid_exists(pid):
             return False
+        if born is None:
+            return True
+        expected, actual = born.get(pid), get_process_start_time(pid)
+        if expected is None or actual is None:
+            if not _pid_exists(pid):
+                return False
+            raise RuntimeError(f"Cannot verify gateway PID {pid} identity. Check gateway status and retry the update.")
+        return actual == expected
 
     remaining = set(pids)
 
@@ -899,12 +903,8 @@ def _ack_waits_for_idle(ack: dict, pid: int) -> bool:
 
 def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids, on_request=None, *,
                            mode: _PauseMode = "idle"):
-    """Marker + socket-first pause for every profile-mapped gateway; ``(profiles, mapped_pids, socket_acks)``.
-
-    Socket ACK = the gateway drains and exits by its own graceful path. No answer (older
-    gateway) -> the marker poll / force-kill ladder in the caller. ``on_request(pid)`` runs once the
-    request is issued (marker on disk, else a positive socket ACK) and before the socket call: from
-    then on a crash leaves that gateway owed while it drains, never before."""
+    """Publish each restart obligation before asking its gateway to drain over the socket."""
+    from gateway.control_socket import pause_gateway_for_update
     profiles: dict[str, int] = {}
     mapped_pids = []
     socket_acks: list[dict] = []
@@ -918,24 +918,16 @@ def _request_socket_pauses(running_pids, profile_processes, service_gateway_pids
         requested = _write_update_planned_stop_marker(home, int(pid), intent="update-pause")
         if requested and on_request is not None:
             on_request(int(pid))
-        try:
-            # Socket-first pause (#92091 step 2): ask the gateway to drain and exit itself instead of
-            # relying on the marker poll + force-kill ladder. A positive ACK means the gateway is running
-            # its own graceful restart path (same drain as SIGUSR1/service restarts) and will release its
-            # venv handles on the way out. No answer (older gateway, no socket) → the marker watcher /
-            # force-kill fallback below behaves exactly as before this verb existed.
-            from gateway.control_socket import pause_gateway_for_update
-            ack = pause_gateway_for_update(home, force=True) if mode == "force" else pause_gateway_for_update(home)
-            if ack and (ack.get("pausing") or ack.get("already_stopping")):
-                socket_acks.append(ack)
-                if not requested and on_request is not None:
-                    on_request(int(pid))
-                    requested = True
-                if (mode == "idle" and _ack_waits_for_idle(ack, int(pid))) or ack.get("force") is True:
-                    continue
-        except Exception as exc:
-            logger.debug("Socket pause unavailable for gateway %s: %s", pid, exc)
-        if _write_update_planned_stop_marker(home, int(pid)) and not requested and on_request is not None:
+        # The control client returns None for both a missing pipe and a lost reply.
+        # Ask whether a drain was accepted before falling back to an ordinary stop.
+        ack = pause_gateway_for_update(home, force=True) if mode == "force" else pause_gateway_for_update(home)
+        if ack is None and mode == "idle":
+            ack = pause_gateway_for_update(home, only_if_draining=True)
+        if ack and ack.get("pid") == pid and (ack.get("pausing") or ack.get("already_stopping")):
+            socket_acks.append(ack)
+            if not requested and on_request is not None:
+                on_request(int(pid))
+        elif _write_update_planned_stop_marker(home, int(pid)) and not requested and on_request is not None:
             on_request(int(pid))
     return profiles, mapped_pids, socket_acks
 
