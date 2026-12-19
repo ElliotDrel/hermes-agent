@@ -8,7 +8,6 @@ import re
 logger = logging.getLogger(__name__)
 
 # Recognize only a trailing machine-metadata block, not arbitrary italic prose.
-# ``Compactions:`` stays: stored Discord history still carries footers from before it was dropped.
 _METADATA_TAIL = re.compile(
     r"(?:\n[ \t]*\n|\A)(?:\*(?:Model:|Provider:|Context used:|Compactions:|Limits left:)"
     r"[^\n]*\*[ \t]*(?:\n|\Z))+\s*\Z", re.IGNORECASE,
