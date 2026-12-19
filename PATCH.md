@@ -208,7 +208,7 @@ exercised.
 ## HERMES-FORK-005: Discord visual-only response metadata
 
 A bounded transform_gateway_response hook receives the completed agent's live
-model/provider, compressor.last_total_tokens, threshold_tokens and compression_count.
+model/provider, compressor.last_total_tokens and threshold_tokens.
 Only Discord final send/edit and queued responses consume its display string.
 SQLite/JSON, model-facing messages, post-turn observers and cache prefixes keep the
 original answer. Self-authored Discord reply previews and anchored backfill strip
@@ -223,10 +223,7 @@ Touchpoints: `gateway/response_metadata.py` (new: `transform_discord_response`,
 reconciliation using `delivery_response`/`delivery_transformed`);
 `gateway/run_turn_runner.py` (read-only telemetry keys on the turn result);
 `hermes_cli/plugins*.py` (hook registration); Discord adapter strips (`_keep`, reply
-preview). Declined (Elliot, 2026-11-18): fork commit b14784c1d4 (durable
-compaction count) wrote session meta and changed transform_llm_output payloads;
-v0.23.2 telemetry is read live instead, so the footer's compaction count resets when
-the agent is rebuilt. The progress-header percent change (39197b980c) belongs to 017.
+preview). The progress-header percent change (39197b980c) belongs to 017.
 When the body already streamed to a split or `__no_edit__` message, the display-only
 copy cannot be edited in: the turn is marked `already_sent` and that turn's footer is
 dropped rather than re-sending the whole body (review fix; queued lane shares it). A

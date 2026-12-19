@@ -1517,7 +1517,6 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
             # Read-only telemetry for the display-only ``transform_gateway_response`` hook.
             "context_used_tokens": getattr(comp, "last_total_tokens", None),
             "compaction_trigger_tokens": getattr(comp, "threshold_tokens", None),
-            "compaction_count": getattr(comp, "compression_count", None),
             # The rest of the `-z --usage-file` ledger (hermes_cli/oneshot._USAGE_KEYS): a finite
             # viewer reads the committed result over `prompt.receipt`, so the projection must keep
             # what the in-process one-shot took straight from `run_conversation`.
