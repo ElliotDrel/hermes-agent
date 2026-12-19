@@ -8,6 +8,7 @@ import re
 logger = logging.getLogger(__name__)
 
 # Recognize only a trailing machine-metadata block, not arbitrary italic prose.
+# ``Compactions:`` stays: stored Discord history still carries footers from before it was dropped.
 _METADATA_TAIL = re.compile(
     r"(?:\n[ \t]*\n|\A)(?:\*(?:Model:|Provider:|Context used:|Compactions:|Limits left:)"
     r"[^\n]*\*[ \t]*(?:\n|\Z))+\s*\Z", re.IGNORECASE,
@@ -42,7 +43,6 @@ def transform_discord_response(text: str, result: dict, platform) -> str:
             provider=result.get("provider"),
             context_used_tokens=result.get("context_used_tokens"),
             compaction_trigger_tokens=result.get("compaction_trigger_tokens"),
-            compaction_count=result.get("compaction_count"),
         ):
             if isinstance(value, str) and value:
                 return value

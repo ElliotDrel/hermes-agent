@@ -1481,7 +1481,7 @@ class TelemetryFooterAgent:
         self.context_compressor.context_length = 1000
         self.context_compressor.threshold_tokens = 700
         self.context_compressor.last_total_tokens = 350
-        self.context_compressor.compression_count = 2
+        self.context_compressor.compression_count = 2  # present on the agent, never forwarded
 
     def run_conversation(self, message, conversation_history=None, **kwargs):
         if self.stream_delta_callback:
@@ -1502,8 +1502,8 @@ async def test_discord_delivery_footer_uses_actual_compressor_without_history_mu
         assert kwargs["model"] == "active-fallback-model"
         assert kwargs["context_used_tokens"] == 350
         assert kwargs["compaction_trigger_tokens"] == 700
-        assert kwargs["compaction_count"] == 2
-        return [kwargs["response_text"] + "\n\n*Model: active · Provider: nous · Context used: 350 tokens (50% of compaction trigger) · Compactions: 2*"]
+        assert "compaction_count" not in kwargs  # it reset on every agent rebuild (Elliot, 2026-12-19)
+        return [kwargs["response_text"] + "\n\n*Model: active · Provider: nous · Context used: 350 tokens (50% of compaction trigger)*"]
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", hook)
     adapter, result = await _run_with_agent(
         monkeypatch, tmp_path, TelemetryFooterAgent, session_id="offline-footer",
