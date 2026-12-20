@@ -221,9 +221,11 @@ def test_bare_descriptor_fits_whole_or_is_dropped():
     assert variants[5] == f'↪ **{JUMP.format(500)}**'
 
 
-def test_whitespace_only_caption_is_attachment_only():
-    """A caption that normalizes to nothing renders as ``photo`` (or drops), never `` · photo``."""
-    blank = (' \n\t ', ['image/png'])
+@pytest.mark.parametrize('caption', [' \n\t ', '\u200b \u2060\ufeff'])
+def test_whitespace_only_caption_is_attachment_only(caption):
+    """A caption that normalizes to nothing (whitespace or zero-width characters only) renders as
+    ``photo`` (or drops), never `` · photo``."""
+    blank = (caption, ['image/png'])
     variants = render_variants(blank, blank)
     assert f'1️⃣ {JUMP.format(501)} "photo"' in variants[0]
     assert variants[2].endswith(f'1️⃣ {JUMP.format(501)}')

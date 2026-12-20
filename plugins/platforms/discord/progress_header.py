@@ -14,7 +14,8 @@ EMPTY_TEXT_PLACEHOLDER = "(The user sent a message with no text content)"
 # boundaries) could become a link or embed in Discord, so the whole token becomes the marker
 # before clipping. Plain substring checks keep it linear; over-matching only hides text.
 _LINK_SIGNS = ("://", "www.", "discord.gg/", "discord.com/invite", "discordapp.com/invite")
-# Zero-width characters are dropped before classifying, so ``discord\u200b.gg/x`` still matches.
+# Zero-width characters are dropped first, so ``discord\u200b.gg/x`` still matches and a caption of
+# only zero-width characters counts as empty.
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 _LINK_MARKER = "‹link›"
 _MARKUP = "\\[]()`*_~|<"
@@ -54,13 +55,15 @@ def restored_caption(text: str, media_text_inlined: Iterable[Optional[bool]]) ->
 
 
 def _plain_caption(text: str) -> str:
-    """The caption as the header shows it: whitespace collapsed, link-like tokens replaced by
-    ``‹link›``. Computed once per message; ``""`` when nothing visible remains."""
-    return " ".join(_LINK_MARKER if _is_link_like(token) else token for token in text.split())
+    """The caption as the header shows it: zero-width characters dropped, whitespace collapsed,
+    link-like tokens replaced by ``‹link›``. Computed once per message; ``""`` when nothing
+    visible remains."""
+    tokens = text.translate(_ZERO_WIDTH).split()
+    return " ".join(_LINK_MARKER if _is_link_like(token) else token for token in tokens)
 
 
 def _is_link_like(token: str) -> bool:
-    folded = token.translate(_ZERO_WIDTH).lower()
+    folded = token.lower()
     return any(sign in folded for sign in _LINK_SIGNS)
 
 

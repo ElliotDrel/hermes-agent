@@ -274,7 +274,9 @@ message, before clipping, every whitespace-delimited token containing (case-inse
 zero-width characters ignored)
 `://`, `www.`, `discord.gg/`, `discord.com/invite` or `discordapp.com/invite` becomes `‹link›`,
 so the header's only link is the jump link; plain substring checks keep long captions linear,
-and a caption that collapses to nothing counts as attachment-only. Attachments are named by MIME kind and count (`photo`,
+and a caption that collapses to nothing (whitespace or zero-width only) counts as attachment-only.
+Bare domains without a scheme or `www.` (`example.com/x`) stay plain text: Discord only
+autolinks scheme-prefixed URLs. Attachments are named by MIME kind and count (`photo`,
 `3 photos`, `2 videos`, `file`; mixed kinds `N attachments`), after the caption as ` · photo`;
 the descriptor is never clipped: room for it is reserved before the caption is cut, and it is
 dropped (with its separator) when it cannot fit. A restored turn (no raw message) quotes the
@@ -282,7 +284,7 @@ event text unless ingress replaced it with the no-text placeholder.
 A restored document message shows the descriptor only: caption and document text share a
 delimiter, and the durable native envelope is deliberately not widened to carry the caption.
 Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 40 failed on the prior
-header, 40 passed after (3 failed on the previous round; a 4,000-char caption header went from
+header, 41 passed after (3 failed on the previous round; a 4,000-char caption header went from
 7.7 s to under 4 ms). A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the
