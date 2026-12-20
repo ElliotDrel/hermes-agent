@@ -141,6 +141,10 @@ class MessageEvent:
     # Empty = just ``message_id``. Appended by ``absorb_turn_input`` so a merged burst keeps each
     # message's identity (per-message reactions, reply to the latest). Appended for positional compat.
     absorbed_message_ids: list[str] = field(default_factory=list)
+    # The sender's own text before the adapter inlined document bodies or substituted a no-text
+    # placeholder; display only (Discord progress header after a restart), never sent to the
+    # model. None = the adapter does not record it. Appended for positional compat.
+    original_text: Optional[str] = None
 
     # Process-local admission receipt, never routing metadata or execution acknowledgement.
     _gateway_accepted: bool = field(default=False, init=False, repr=False, compare=False)

@@ -172,7 +172,7 @@ def test_every_variant_labels_links_with_the_fixed_word_message(name):
     ('', ['audio/ogg', None], '2 files'),
     ('', ['image/png', 'video/mp4', 'image/png'], '3 attachments'),
     ('look at IMG_0293.jpg', ['image/jpeg'], 'look at IMG\\_0293.jpg · photo'),
-    ('see https://x.com/a_b now', [], 'see x.com/a\\_b now'),
+    ('see https://x.com/a_b now', [], 'see ‹link› now'),
     ('<@123> <t:1:R>', [], '\\<@123> \\<t:1:R>'),
 ])
 def test_excerpt_describes_attachments_and_escapes_outside_the_link(content, types, shown):
@@ -183,23 +183,39 @@ def test_excerpt_describes_attachments_and_escapes_outside_the_link(content, typ
 JUMP = '[message](<https://discord.com/channels/10/20/{}>)'
 
 
-@pytest.mark.parametrize(('content', 'main', 'queued_25', 'compact_8'), [
-    ('go to https://x.com/a.', 'go to x.com/a.', 'go to x.com/a.', 'go to x…'),
-    ('read https://example.com/x, please', 'read example.com/x, please', 'read example.com/x, plea…', 'read ex…'),
-    ('(https://x.com/a) `https://z.com`', '\\(x.com/a\\) \\`z.com\\`', '\\(x.com/a\\) \\`z.com\\`', '\\(x.com/…'),
-    ('<https://x.com>', '\\<x.com>', '\\<x.com>', '\\<x.com>'),
-    ('see https://example.com/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop',
-     'see example.com/abcdefghijklmnopqrstuvwxyz0123456789abcdefg…', 'see example.com/abcdefgh…', 'see exa…'),
+LINK_LIKE = re.compile(r'://|\bwww\.|discord\.gg/|/invite', re.IGNORECASE)
+
+
+@pytest.mark.parametrize(('content', 'main', 'compact_8'), [
+    ('go to https://x.com/a.', 'go to ‹link›', 'go to ‹…'),
+    ('read https://example.com/x, please', 'read ‹link› please', 'read ‹l…'),
+    ('(https://x.com/a) `https://z.com`', '‹link› ‹link›', '‹link› …'),
+    ('<https://x.com>', '‹link›', '‹link›'),
+    ('see https://example.com/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop', 'see ‹link›', 'see ‹li…'),
+    ('hhttps://ttps://example.com/x', '‹link›', '‹link›'),
+    ('join discord.gg/abcdefghijklmnopqrstuvwxyz', 'join ‹link›', 'join ‹l…'),
+    ('see www.example.com/x.', 'see ‹link›', 'see ‹li…'),
+    ('discord.com/invite/abc and DiscordApp.com/invite/xyz', '‹link› and ‹link›', '‹link› …'),
 ])
-def test_excerpt_urls_are_plain_text_never_links(content, main, queued_25, compact_8):
-    """A URL in an excerpt is rendered scheme-less, so Discord cannot autolink it: trailing
-    punctuation, closers and truncation can never produce a link to an altered target."""
+def test_excerpt_link_like_tokens_become_a_marker(content, main, compact_8):
+    """Every token Discord could link or embed (any scheme, ``www.``, bare invites) is replaced
+    before clipping, so a spliced, punctuated or truncated URL can never become a link."""
     variants = render_variants((content, []), (content, []))
     assert variants[0].startswith(f'↪ **{JUMP.format(500)}** "{main}"\nQueue')
-    assert f'1️⃣ {JUMP.format(501)} "{queued_25}"' in variants[0]
+    assert f'1️⃣ {JUMP.format(501)} "{main}"' in variants[0]
     assert variants[-1] == f'↪ **{JUMP.format(500)}** "{compact_8}"'
-    for variant in variants:
-        assert variant.count('http') == variant.count('[message](<https://')
+    for variant in render_variants((content, [])):
+        assert len(LINK_LIKE.findall(variant)) == 1, 'only the fixed `message` jump link'
+
+
+def test_bare_descriptor_fits_whole_or_is_dropped():
+    """An attachment-only excerpt is never clipped (`3 attachmen…`): too narrow, it is omitted."""
+    mixed = ('', ['image/png', 'video/mp4', 'image/png'])
+    variants = render_variants(mixed, mixed)
+    assert f'1️⃣ {JUMP.format(501)} "3 attachments"' in variants[0]
+    assert variants[1].endswith(f'1️⃣ {JUMP.format(501)}') and variants[2].endswith(f'1️⃣ {JUMP.format(501)}')
+    assert variants[4] == f'↪ **{JUMP.format(500)}** "3 attachments"'
+    assert variants[5] == f'↪ **{JUMP.format(500)}**'
 
 
 def test_descriptor_is_never_clipped_with_the_caption():
@@ -214,24 +230,44 @@ def test_descriptor_is_never_clipped_with_the_caption():
     assert variants[5] == f'↪ **{JUMP.format(500)}** "{"A" * 7}…"'
 
 
+PLACEHOLDER = '(The user sent a message with no text content)'
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('text', 'types', 'inlined', 'shown'), [
-    ('(The user sent a message with no text content)', ['video/mp4', 'video/quicktime'],
-     [False, False], '2 videos'),
-    ('[Content of notes.txt]:\nsecret body\n\nsee attached', ['text/plain'], [True], 'file'),
-    ('look here', ['image/png'], [False], 'look here · photo'),
+@pytest.mark.parametrize(('text', 'original', 'types', 'inlined', 'legacy', 'shown'), [
+    ('[Content of notes.txt]:\nsecret body\n\nsee attached', 'see attached', ['text/plain'], [True],
+     False, 'see attached · file'),
+    (PLACEHOLDER, '', ['video/mp4', 'video/quicktime'], [False, False], False, '2 videos'),
+    (PLACEHOLDER, PLACEHOLDER, ['image/png'], [False], False, f'\\{PLACEHOLDER[:-1]}\\) · photo'),
+    ('[Content of notes.txt]:\nsecret body\n\nsee attached', 'see attached', ['text/plain'], [True],
+     True, 'file'),
+    (PLACEHOLDER, '', ['video/mp4'], [False], True, 'video'),
 ])
-async def test_restored_turn_quotes_the_users_caption_not_ingress_text(
-        monkeypatch, tmp_path, text, types, inlined, shown):
-    """A restored turn has no raw Discord message; its event text is what ingress built
-    (adapter.py on_message: placeholder for no text, inlined document bodies before the caption)."""
-    adapter, board = setup(monkeypatch)
-    event = _event(adapter, board, tmp_path, 400, text)
-    event.raw_message = None
-    event.source.guild_id, event.source.chat_id = '10', '20'
-    event.media_urls = [str(tmp_path / f'm{i}') for i in range(len(types))]
-    event.media_types, event.media_text_inlined = types, inlined
+async def test_restored_turn_quotes_the_users_own_text_after_an_envelope_round_trip(
+        monkeypatch, tmp_path, text, original, types, inlined, legacy, shown):
+    """Persist an ingress-shaped event as a durable native admission and restore it (no raw
+    Discord message survives): the header quotes ``original_text``, never ingress-built text.
+    ``legacy`` drops the field from the stored record: records admitted before it existed show
+    only the descriptor."""
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_envelope import restore_native, snapshot_native
+    from tests.gateway.test_discord_receipt_reactions import _owner
+
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, Board())
+    paths = []
+    for index in range(len(types)):
+        paths.append(tmp_path / f'm{index}')
+        paths[-1].write_bytes(b'attachment %d' % index)
+    source = adapter.build_source(chat_id='room', chat_type='group', user_id='42')
+    payload = snapshot_native(runner, MessageEvent(
+        text=text, source=source, message_id='700', original_text=original,
+        media_urls=[str(p) for p in paths], media_types=types, media_text_inlined=inlined))
+    if legacy:
+        del payload['native_text_v1']['event']['original_text']
+    restored = restore_native(payload, runner)
+    assert restored.raw_message is None and restored.text == text
     adapter._record_discord_processing_start = lambda *args, **kwargs: None
-    await adapter.on_processing_start(event)
-    header = adapter._progress_header(adapter._event_session_key(event))
-    assert capture(header, ['400'])[0] == f'↪ **{JUMP.format(400)}** "{shown}"'
+    await adapter.on_processing_start(restored)
+    header = adapter._progress_header(adapter._event_session_key(restored))
+    assert capture(header, ['700'])[0].endswith(f'** "{shown}"')
+    await asyncio.to_thread(authority.db.close)

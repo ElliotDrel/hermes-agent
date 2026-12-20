@@ -399,7 +399,7 @@ class DiscordReactionsMixin:
             raw = event.raw_message
             if raw is None:
                 raw = SimpleNamespace(
-                    id=first, content=restored_caption(event.text, event.media_text_inlined),
+                    id=first, content=restored_caption(event),
                     jump_url=None, attachments=[SimpleNamespace(content_type=t) for t in event.media_types])
             header.remember(raw, event.source)
         header.active = ids
