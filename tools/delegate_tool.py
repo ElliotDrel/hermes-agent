@@ -763,7 +763,7 @@ _DESCRIPTION_HEAD = (
     "Spawn isolated subagents. Each gets its own conversation, terminal session, and toolset, and only its final "
     "summary returns to you.\n\n"
     + _DESCRIPTION_DELIVERY +
-    "USE FOR: reasoning-heavy subtasks, work that would flood your context, or independent parallel workstreams.\n"
+    "USE FOR: heavy subtasks, when substantial independent work benefits from parallel execution or isolated context, or independent parallel workstreams.\n"
     "DO NOT USE FOR (use these instead):\n"
     "- Mechanical multi-step work with no reasoning needed -> execute_code\n"
     "- A single tool call -> call the tool directly\n"
