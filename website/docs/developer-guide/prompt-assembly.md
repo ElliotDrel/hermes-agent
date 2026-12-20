@@ -108,8 +108,9 @@ would do or plan to do without actually doing it.
 - GitHub: alice-dev
 
 # Layer 7: Skills index
-## Skills
-Follow the skills that apply to the task. Use skill_view(name) when their instructions are missing from context or have changed. Index descriptions alone are not instructions.
+## Skills (mandatory)
+Before replying, scan the skills below. If one clearly matches
+your task, load it with skill_view(name) and follow its instructions.
 ...
 <available_skills>
   software-development:
