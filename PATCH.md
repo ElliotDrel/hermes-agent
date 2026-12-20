@@ -270,7 +270,8 @@ only a turn carrying one of its owned input IDs adopts that same message. The he
 the fixed word `message` (Discord refuses masked links whose label holds an emoji or URL and
 ignores escapes inside labels, so user text there printed raw markdown); the excerpt is plain
 text after the link, markup-escaped (`<` too, so mentions/timestamps stay literal). Once per
-message, before clipping, every whitespace-delimited token containing (case-insensitive substring)
+message, before clipping, every whitespace-delimited token containing (case-insensitive substring,
+zero-width characters ignored)
 `://`, `www.`, `discord.gg/`, `discord.com/invite` or `discordapp.com/invite` becomes `‹link›`,
 so the header's only link is the jump link; plain substring checks keep long captions linear,
 and a caption that collapses to nothing counts as attachment-only. Attachments are named by MIME kind and count (`photo`,
@@ -280,8 +281,8 @@ dropped (with its separator) when it cannot fit. A restored turn (no raw message
 event text unless ingress replaced it with the no-text placeholder.
 A restored document message shows the descriptor only: caption and document text share a
 delimiter, and the durable native envelope is deliberately not widened to carry the caption.
-Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 39 failed on the prior
-header, 39 passed after (3 failed on the previous round; a 4,000-char caption header went from
+Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 40 failed on the prior
+header, 40 passed after (3 failed on the previous round; a 4,000-char caption header went from
 7.7 s to under 4 ms). A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the

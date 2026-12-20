@@ -14,6 +14,8 @@ EMPTY_TEXT_PLACEHOLDER = "(The user sent a message with no text content)"
 # boundaries) could become a link or embed in Discord, so the whole token becomes the marker
 # before clipping. Plain substring checks keep it linear; over-matching only hides text.
 _LINK_SIGNS = ("://", "www.", "discord.gg/", "discord.com/invite", "discordapp.com/invite")
+# Zero-width characters are dropped before classifying, so ``discord\u200b.gg/x`` still matches.
+_ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\u2060\ufeff"))
 _LINK_MARKER = "‹link›"
 _MARKUP = "\\[]()`*_~|<"
 _ATTACHMENT_KINDS = {"image": ("photo", "photos"), "video": ("video", "videos")}
@@ -54,9 +56,12 @@ def restored_caption(text: str, media_text_inlined: Iterable[Optional[bool]]) ->
 def _plain_caption(text: str) -> str:
     """The caption as the header shows it: whitespace collapsed, link-like tokens replaced by
     ``‹link›``. Computed once per message; ``""`` when nothing visible remains."""
-    return " ".join(
-        _LINK_MARKER if any(sign in token.lower() for sign in _LINK_SIGNS) else token
-        for token in text.split())
+    return " ".join(_LINK_MARKER if _is_link_like(token) else token for token in text.split())
+
+
+def _is_link_like(token: str) -> bool:
+    folded = token.translate(_ZERO_WIDTH).lower()
+    return any(sign in folded for sign in _LINK_SIGNS)
 
 
 def _clip(value: str, width: int) -> str:
