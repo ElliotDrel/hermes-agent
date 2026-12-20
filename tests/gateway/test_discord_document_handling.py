@@ -182,22 +182,6 @@ class TestIncomingDocumentHandling:
         # injection prepended before caption
         assert event.text.index("[Content of") < event.text.index("summarize this")
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("caption", ["summarize this", ""], ids=["caption", "no_caption"])
-    async def test_original_text_is_the_caption_before_inlining(self, adapter, caption):
-        """HERMES-FORK-017: the progress header of a restored turn quotes ``original_text``, so it
-        must hold the user's own caption, not the inlined body or the no-text placeholder."""
-        with _mock_aiohttp_download(b"Hello from a text file"):
-            msg = make_message(
-                attachments=[make_attachment(filename="notes.txt", content_type="text/plain")],
-                content=caption,
-            )
-            await adapter._handle_message(msg)
-
-        event = adapter.handle_message.call_args[0][0]
-        assert "[Content of notes.txt]:" in event.text
-        assert event.original_text == caption
-
 
 
 

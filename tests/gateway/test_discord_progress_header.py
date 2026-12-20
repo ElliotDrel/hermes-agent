@@ -230,44 +230,24 @@ def test_descriptor_is_never_clipped_with_the_caption():
     assert variants[5] == f'↪ **{JUMP.format(500)}** "{"A" * 7}…"'
 
 
-PLACEHOLDER = '(The user sent a message with no text content)'
-
-
 @pytest.mark.asyncio
-@pytest.mark.parametrize(('text', 'original', 'types', 'inlined', 'legacy', 'shown'), [
-    ('[Content of notes.txt]:\nsecret body\n\nsee attached', 'see attached', ['text/plain'], [True],
-     False, 'see attached · file'),
-    (PLACEHOLDER, '', ['video/mp4', 'video/quicktime'], [False, False], False, '2 videos'),
-    (PLACEHOLDER, PLACEHOLDER, ['image/png'], [False], False, f'\\{PLACEHOLDER[:-1]}\\) · photo'),
-    ('[Content of notes.txt]:\nsecret body\n\nsee attached', 'see attached', ['text/plain'], [True],
-     True, 'file'),
-    (PLACEHOLDER, '', ['video/mp4'], [False], True, 'video'),
+@pytest.mark.parametrize(('text', 'types', 'inlined', 'shown'), [
+    ('(The user sent a message with no text content)', ['video/mp4', 'video/quicktime'],
+     [False, False], '2 videos'),
+    ('[Content of notes.txt]:\nsecret body\n\nsee attached', ['text/plain'], [True], 'file'),
+    ('look here', ['image/png'], [False], 'look here · photo'),
 ])
-async def test_restored_turn_quotes_the_users_own_text_after_an_envelope_round_trip(
-        monkeypatch, tmp_path, text, original, types, inlined, legacy, shown):
-    """Persist an ingress-shaped event as a durable native admission and restore it (no raw
-    Discord message survives): the header quotes ``original_text``, never ingress-built text.
-    ``legacy`` drops the field from the stored record: records admitted before it existed show
-    only the descriptor."""
-    from gateway.platforms.event import MessageEvent
-    from gateway.session_envelope import restore_native, snapshot_native
-    from tests.gateway.test_discord_receipt_reactions import _owner
-
-    runner, adapter, authority = await _owner(monkeypatch, tmp_path, Board())
-    paths = []
-    for index in range(len(types)):
-        paths.append(tmp_path / f'm{index}')
-        paths[-1].write_bytes(b'attachment %d' % index)
-    source = adapter.build_source(chat_id='room', chat_type='group', user_id='42')
-    payload = snapshot_native(runner, MessageEvent(
-        text=text, source=source, message_id='700', original_text=original,
-        media_urls=[str(p) for p in paths], media_types=types, media_text_inlined=inlined))
-    if legacy:
-        del payload['native_text_v1']['event']['original_text']
-    restored = restore_native(payload, runner)
-    assert restored.raw_message is None and restored.text == text
+async def test_restored_turn_quotes_the_users_caption_not_ingress_text(
+        monkeypatch, tmp_path, text, types, inlined, shown):
+    """A restored turn has no raw Discord message; its event text is what ingress built
+    (adapter.py on_message: placeholder for no text, inlined document bodies before the caption)."""
+    adapter, board = setup(monkeypatch)
+    event = _event(adapter, board, tmp_path, 400, text)
+    event.raw_message = None
+    event.source.guild_id, event.source.chat_id = '10', '20'
+    event.media_urls = [str(tmp_path / f'm{i}') for i in range(len(types))]
+    event.media_types, event.media_text_inlined = types, inlined
     adapter._record_discord_processing_start = lambda *args, **kwargs: None
-    await adapter.on_processing_start(restored)
-    header = adapter._progress_header(adapter._event_session_key(restored))
-    assert capture(header, ['700'])[0].endswith(f'** "{shown}"')
-    await asyncio.to_thread(authority.db.close)
+    await adapter.on_processing_start(event)
+    header = adapter._progress_header(adapter._event_session_key(event))
+    assert capture(header, ['400'])[0] == f'↪ **{JUMP.format(400)}** "{shown}"'
