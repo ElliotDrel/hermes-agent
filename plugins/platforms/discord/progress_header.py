@@ -1,5 +1,18 @@
-"""Discord receipt snapshots and atomic progress-header variants."""
+"""Discord receipt snapshots and atomic progress-header variants.
+
+The link label is always the fixed word ``message``: Discord refuses a masked link whose label
+holds an emoji or a URL and ignores backslash escapes inside labels, so user text there renders
+as raw markdown. The excerpt sits after the link as plain text, where escaping works.
+"""
+import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import Optional
+
+_URL = re.compile(r"https?://[^\s<>]+")
+_MARKUP = "\\[]()`*_~|<"
+_ATTACHMENT_KINDS = {"image": ("photo", "photos"), "video": ("video", "videos")}
+_OTHER_KIND = ("file", "files")
 
 
 @dataclass(frozen=True)
@@ -9,11 +22,47 @@ class MessagePreview:
     number: int = 0
 
 
+def attachment_label(content_types: Iterable[Optional[str]]) -> str:
+    """Describe attachments by MIME kind and count: ``photo``, ``3 photos``, ``2 videos``,
+    ``file``. Anything not image/video is a file; mixed kinds collapse to ``N attachments``."""
+    kinds = [_ATTACHMENT_KINDS.get((t or "").partition("/")[0], _OTHER_KIND) for t in content_types]
+    if not kinds:
+        return ""
+    if len(set(kinds)) > 1:
+        return f"{len(kinds)} attachments"
+    one, many = kinds[0]
+    return one if len(kinds) == 1 else f"{len(kinds)} {many}"
+
+
+def preview_text(text: str, content_types: Iterable[Optional[str]]) -> str:
+    """The caption, then `` · <attachments>`` when the message carries any."""
+    return " · ".join(part for part in (text, attachment_label(content_types)) if part)
+
+
 def excerpt(text: str, width: int) -> str:
+    """Plain-text excerpt: markup characters escaped, URLs in ``<>`` so they stay clickable
+    without unfurling an embed into the progress message."""
     value = " ".join(text.split())
     if len(value) > width:
         value = value[:width - 1] + "…"
-    return "".join("\\" + ch if ch in "\\[]()`*_~|" else ch for ch in value)
+    out, pos = [], 0
+    for match in _URL.finditer(value):
+        out += [_escape(value[pos:match.start()]), f"<{match.group()}>"]
+        pos = match.end()
+    return "".join(out) + _escape(value[pos:])
+
+
+def _escape(value: str) -> str:
+    return "".join("\\" + ch if ch in _MARKUP else ch for ch in value)
+
+
+def _link(preview: MessagePreview) -> str:
+    return f"[message](<{preview.url}>)"
+
+
+def _quote(preview: MessagePreview, width: int) -> str:
+    quoted = excerpt(preview.text, width)
+    return f' "{quoted}"' if quoted else ""
 
 
 @dataclass
@@ -24,10 +73,8 @@ class DiscordProgressHeader:
 
     def remember(self, message, source, number=0):
         mid = str(message.id)
-        text = getattr(message, "content", "") or ""
-        attachments = getattr(message, "attachments", ())
-        if not text and attachments:
-            text = "📎 " + attachments[0].filename
+        text = preview_text(getattr(message, "content", "") or "", [
+            getattr(a, "content_type", None) for a in getattr(message, "attachments", ())])
         channel = source.parent_chat_id if source.auto_thread_created else source.chat_id
         url = getattr(message, "jump_url", None) or (
             f"https://discord.com/channels/{source.guild_id or '@me'}/{channel}/{mid}")
@@ -57,13 +104,13 @@ class DiscordProgressHeader:
         queue = self.queued()
         variants = []
         for width in (25, 12, 4, 0):
-            line = f'↪ **["{excerpt(first.text, 60)}"]({first.url})**{more}'
+            line = f"↪ **{_link(first)}**{_quote(first, 60)}{more}"
             if queue and width:
                 entries = []
                 for number, ids in queue[:3]:
                     preview = self.messages[ids[0]]
                     keycap = str(number) + "️⃣" if number < 10 else ("🔟" if number == 10 else "⏳")
-                    entry = f'{keycap} ["{excerpt(preview.text, width)}"]({preview.url})'
+                    entry = f"{keycap} {_link(preview)}{_quote(preview, width)}"
                     if len(ids) > 1:
                         entry += f" +{len(ids) - 1}"
                     entries.append(entry)
@@ -72,7 +119,7 @@ class DiscordProgressHeader:
                 line += f"\nQueue - **{len(queue)}** - " + " | ".join(entries)
             variants.append(line)
         for width in (30, 8):
-            variants.append(f'↪ **["{excerpt(first.text, width)}"]({first.url})**{more}')
+            variants.append(f"↪ **{_link(first)}**{_quote(first, width)}{more}")
         c.set_header(variants[0], compact=tuple(variants[1:]))
 
     def remove(self, ids):
