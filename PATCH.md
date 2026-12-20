@@ -265,9 +265,15 @@ keeps its existing retention rules. Residual: later progress remains above earli
 since Discord cannot move the original message.
 
 Discord pre-posts Working as a standalone message (never a reply) at receipt before downloads;
-only a turn carrying one of its owned input IDs adopts that same message. A linked, bold
-first-message excerpt heads the progress body, with `+N more` for merged inputs; attachment-only
-inputs show the first filename. A live Queue line shows the queued batch count and up to three
+only a turn carrying one of its owned input IDs adopts that same message. The header reads
+`↪ **[message](<url>)** "excerpt"`, with `+N more` for merged inputs. The link label is always
+the fixed word `message` (Discord refuses masked links whose label holds an emoji or URL and
+ignores escapes inside labels, so user text there printed raw markdown); the excerpt is plain
+text after the link, markup-escaped, URLs in `<>` so they don't unfurl. Attachments are named by
+MIME kind and count (`photo`, `3 photos`, `2 videos`, `file`; mixed kinds `N attachments`),
+after the caption as ` · photo`; the receipt and restored-turn paths share that descriptor.
+Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 22 failed on the prior
+header, 22 passed after. A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the
 next batch. Atomic header variants shorten queued excerpts before dropping the Queue line,
