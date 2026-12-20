@@ -1,6 +1,7 @@
 """Standalone Discord progress follows receipt batches through queue and handoff."""
 import asyncio
 import re
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -196,6 +197,7 @@ LINK_LIKE = re.compile(r'://|\bwww\.|discord\.gg/|/invite', re.IGNORECASE)
     ('join discord.gg/abcdefghijklmnopqrstuvwxyz', 'join ‹link›', 'join ‹l…'),
     ('see www.example.com/x.', 'see ‹link›', 'see ‹li…'),
     ('discord.com/invite/abc and DiscordApp.com/invite/xyz', '‹link› and ‹link›', '‹link› …'),
+    ('_discord.gg/abc_ hi', '‹link› hi', '‹link› …'),
 ])
 def test_excerpt_link_like_tokens_become_a_marker(content, main, compact_8):
     """Every token Discord could link or embed (any scheme, ``www.``, bare invites) is replaced
@@ -216,6 +218,26 @@ def test_bare_descriptor_fits_whole_or_is_dropped():
     assert variants[1].endswith(f'1️⃣ {JUMP.format(501)}') and variants[2].endswith(f'1️⃣ {JUMP.format(501)}')
     assert variants[4] == f'↪ **{JUMP.format(500)}** "3 attachments"'
     assert variants[5] == f'↪ **{JUMP.format(500)}**'
+
+
+def test_whitespace_only_caption_is_attachment_only():
+    """A caption that normalizes to nothing renders as ``photo`` (or drops), never `` · photo``."""
+    blank = (' \n\t ', ['image/png'])
+    variants = render_variants(blank, blank)
+    assert f'1️⃣ {JUMP.format(501)} "photo"' in variants[0]
+    assert variants[2].endswith(f'1️⃣ {JUMP.format(501)}')
+    assert variants[3] == f'↪ **{JUMP.format(500)}** "photo"'
+
+
+def test_long_tokens_render_in_linear_time():
+    """Refresh runs on the event loop: a 4,000-char non-URL token (Discord's message limit) in
+    the active and three queued captions must not scan quadratically (it took seconds)."""
+    long = ('x' * 4000, [])
+    started = time.perf_counter()
+    variants = render_variants(long, long, long, long)
+    elapsed = time.perf_counter() - started
+    assert variants[0].count('[message](<') == 4
+    assert elapsed < 0.25, f'header render took {elapsed * 1000:.0f} ms'
 
 
 def test_descriptor_is_never_clipped_with_the_caption():
