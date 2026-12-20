@@ -269,15 +269,20 @@ only a turn carrying one of its owned input IDs adopts that same message. The he
 `↪ **[message](<url>)** "excerpt"`, with `+N more` for merged inputs. The link label is always
 the fixed word `message` (Discord refuses masked links whose label holds an emoji or URL and
 ignores escapes inside labels, so user text there printed raw markdown); the excerpt is plain
-text after the link, markup-escaped (`<` too, so mentions/timestamps stay literal), with URL
-schemes dropped (`example.com/x`) so Discord never autolinks a truncated or punctuation-adjacent
-URL. Attachments are named by MIME kind and count (`photo`, `3 photos`, `2 videos`, `file`;
-mixed kinds `N attachments`), after the caption as ` · photo`; room for the descriptor is
-reserved before the caption is cut, and both drop together when too narrow. A restored turn
-(no raw message) quotes only the user's caption: the ingress no-text placeholder and captions
-behind an inlined document body are dropped, leaving the descriptor.
-Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 31 failed on the prior
-header (9 on the first fixed-label round), 31 passed after. A live Queue line shows the queued batch count and up to three
+text after the link, markup-escaped (`<` too, so mentions/timestamps stay literal). Before
+clipping, every whitespace-delimited token Discord could link or embed (any `scheme://`, `www.`,
+bare `discord.gg/` and `discord(app).com/invite` invites) becomes `‹link›` in one pass, so the
+header's only link is the jump link. Attachments are named by MIME kind and count (`photo`,
+`3 photos`, `2 videos`, `file`; mixed kinds `N attachments`), after the caption as ` · photo`;
+the descriptor is never clipped: room for it is reserved before the caption is cut, and it is
+dropped (with its separator) when it cannot fit. A restored turn (no raw message) quotes
+`MessageEvent.original_text`, the sender's own text that Discord ingress records before
+inlining documents or substituting the no-text placeholder; it rides the durable native
+envelope as an optional context field (absent when None). Records admitted before it existed
+show only the descriptor when they carry media, else their text.
+Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 38 failed on the prior
+header, 38 passed after (18 of the progress-header and document-ingress tests failed on the
+previous round). A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the
 next batch. Atomic header variants shorten queued excerpts before dropping the Queue line,
