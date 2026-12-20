@@ -745,7 +745,10 @@ Old loaded code cannot stage this lock anyway (its Python 3.11 `uv sync
 Explicit user `/restart` captures the validated pin and uses native drain/Windows
 watcher. Activation refuses changed/dirty revisions or live holders, retains the
 previous installation, rolls back promotion/import/dependency-publication failures and starts the fresh
-native gateway. All post-promotion readiness/import work runs in the fresh promoted
+gateway (`update_pin_stage_recovery.start_gateway`, also used by recovery) through its verified,
+enabled Scheduled Task, so Task Scheduler restarts it after a crash; native `gateway start` runs it
+outside the task, unsupervised until the next logon (upstream #173403). No usable task: native
+start. All post-promotion readiness/import work runs in the fresh promoted
 interpreter, polling exact live PID/code_sha rather than trusting native CLI exit
 status or stale status. Receipt dependencies load before relocation; stage/activate
 steps name previous_sha/target_sha explicitly. Promotion/probe failures roll back;
