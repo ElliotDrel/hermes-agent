@@ -116,18 +116,6 @@ async def test_turn_created_progress_is_standalone_with_id_fallback(monkeypatch,
         '↪ **[message](<https://discord.com/channels/10/20/300>)** "A restored task"')
 
 
-@pytest.mark.asyncio
-async def test_restored_attachment_only_turn_is_described_by_media_kind(monkeypatch, tmp_path):
-    adapter, board = setup(monkeypatch)
-    event = _event(adapter, board, tmp_path, 400)
-    event.raw_message = None
-    event.media_types = ['video/mp4', 'video/quicktime']
-    adapter._record_discord_processing_start = lambda *args, **kwargs: None
-    await adapter.on_processing_start(event)
-    header = adapter._progress_header(adapter._event_session_key(event))
-    assert header.messages['400'].text == '2 videos'
-
-
 SOURCE = SimpleNamespace(auto_thread_created=False, chat_id='20', parent_chat_id=None, guild_id='10')
 NASTY_INPUTS = {
     'emoji': ('🔥 fix it 🚀', []),
@@ -142,19 +130,24 @@ NASTY_INPUTS = {
 }
 
 
+def capture(header, active):
+    """Header variants, full first: main+queue at queue widths 25/12/4, main alone, compact 30/8."""
+    compositor = SimpleNamespace(closed=False, reply_to='x', variants=())
+    compositor.set_header = lambda text, compact=(): setattr(compositor, 'variants', (text, *compact))
+    header.attach(compositor, active)
+    return compositor.variants
+
+
 def render_variants(*inputs):
     """Every header variant for the first input as active and the rest as queued batches."""
     header = DiscordProgressHeader()
-    compositor = SimpleNamespace(closed=False, reply_to='x', variants=())
-    compositor.set_header = lambda text, compact=(): setattr(compositor, 'variants', (text, *compact))
     for number, (content, types) in enumerate(inputs):
         mid = 500 + number
         header.remember(SimpleNamespace(
             id=mid, content=content, jump_url=f'https://discord.com/channels/10/20/{mid}',
             attachments=[SimpleNamespace(filename='IMG_0293.jpg', content_type=t) for t in types],
         ), SOURCE, number)
-    header.attach(compositor, ['500'])
-    return compositor.variants
+    return capture(header, ['500'])
 
 
 @pytest.mark.parametrize('name', NASTY_INPUTS)
@@ -179,8 +172,66 @@ def test_every_variant_labels_links_with_the_fixed_word_message(name):
     ('', ['audio/ogg', None], '2 files'),
     ('', ['image/png', 'video/mp4', 'image/png'], '3 attachments'),
     ('look at IMG_0293.jpg', ['image/jpeg'], 'look at IMG\\_0293.jpg · photo'),
-    ('see https://x.com/a_b now', [], 'see <https://x.com/a_b> now'),
+    ('see https://x.com/a_b now', [], 'see x.com/a\\_b now'),
+    ('<@123> <t:1:R>', [], '\\<@123> \\<t:1:R>'),
 ])
 def test_excerpt_describes_attachments_and_escapes_outside_the_link(content, types, shown):
     assert render_variants((content, types))[0] == (
         f'↪ **[message](<https://discord.com/channels/10/20/500>)** "{shown}"')
+
+
+JUMP = '[message](<https://discord.com/channels/10/20/{}>)'
+
+
+@pytest.mark.parametrize(('content', 'main', 'queued_25', 'compact_8'), [
+    ('go to https://x.com/a.', 'go to x.com/a.', 'go to x.com/a.', 'go to x…'),
+    ('read https://example.com/x, please', 'read example.com/x, please', 'read example.com/x, plea…', 'read ex…'),
+    ('(https://x.com/a) `https://z.com`', '\\(x.com/a\\) \\`z.com\\`', '\\(x.com/a\\) \\`z.com\\`', '\\(x.com/…'),
+    ('<https://x.com>', '\\<x.com>', '\\<x.com>', '\\<x.com>'),
+    ('see https://example.com/abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnop',
+     'see example.com/abcdefghijklmnopqrstuvwxyz0123456789abcdefg…', 'see example.com/abcdefgh…', 'see exa…'),
+])
+def test_excerpt_urls_are_plain_text_never_links(content, main, queued_25, compact_8):
+    """A URL in an excerpt is rendered scheme-less, so Discord cannot autolink it: trailing
+    punctuation, closers and truncation can never produce a link to an altered target."""
+    variants = render_variants((content, []), (content, []))
+    assert variants[0].startswith(f'↪ **{JUMP.format(500)}** "{main}"\nQueue')
+    assert f'1️⃣ {JUMP.format(501)} "{queued_25}"' in variants[0]
+    assert variants[-1] == f'↪ **{JUMP.format(500)}** "{compact_8}"'
+    for variant in variants:
+        assert variant.count('http') == variant.count('[message](<https://')
+
+
+def test_descriptor_is_never_clipped_with_the_caption():
+    """Room for `` · photo`` is reserved before the caption is cut; when the caption would get
+    none, separator and descriptor drop together."""
+    variants = render_variants(('A' * 80, ['image/png']), ('A' * 80, ['image/png']))
+    queued = [re.search(r'1️⃣ \[message\]\(<[^>]+>\) "([^"]*)"', v) for v in variants[:3]]
+    assert [m.group(1) for m in queued] == [
+        'A' * 16 + '… · photo', 'AAA… · photo', 'AAA…']
+    assert variants[3] == f'↪ **{JUMP.format(500)}** "{"A" * 51}… · photo"'
+    assert variants[4] == f'↪ **{JUMP.format(500)}** "{"A" * 21}… · photo"'
+    assert variants[5] == f'↪ **{JUMP.format(500)}** "{"A" * 7}…"'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(('text', 'types', 'inlined', 'shown'), [
+    ('(The user sent a message with no text content)', ['video/mp4', 'video/quicktime'],
+     [False, False], '2 videos'),
+    ('[Content of notes.txt]:\nsecret body\n\nsee attached', ['text/plain'], [True], 'file'),
+    ('look here', ['image/png'], [False], 'look here · photo'),
+])
+async def test_restored_turn_quotes_the_users_caption_not_ingress_text(
+        monkeypatch, tmp_path, text, types, inlined, shown):
+    """A restored turn has no raw Discord message; its event text is what ingress built
+    (adapter.py on_message: placeholder for no text, inlined document bodies before the caption)."""
+    adapter, board = setup(monkeypatch)
+    event = _event(adapter, board, tmp_path, 400, text)
+    event.raw_message = None
+    event.source.guild_id, event.source.chat_id = '10', '20'
+    event.media_urls = [str(tmp_path / f'm{i}') for i in range(len(types))]
+    event.media_types, event.media_text_inlined = types, inlined
+    adapter._record_discord_processing_start = lambda *args, **kwargs: None
+    await adapter.on_processing_start(event)
+    header = adapter._progress_header(adapter._event_session_key(event))
+    assert capture(header, ['400'])[0] == f'↪ **{JUMP.format(400)}** "{shown}"'

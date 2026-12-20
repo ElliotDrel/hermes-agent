@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 
-from .progress_header import DiscordProgressHeader
+from .progress_header import DiscordProgressHeader, restored_caption
 
 logger = logging.getLogger(__name__)
 
@@ -398,8 +398,9 @@ class DiscordReactionsMixin:
         if first not in header.messages:
             raw = event.raw_message
             if raw is None:
-                raw = SimpleNamespace(id=first, content=event.text, jump_url=None, attachments=[
-                    SimpleNamespace(content_type=kind) for kind in event.media_types])
+                raw = SimpleNamespace(
+                    id=first, content=restored_caption(event.text, event.media_text_inlined),
+                    jump_url=None, attachments=[SimpleNamespace(content_type=t) for t in event.media_types])
             header.remember(raw, event.source)
         header.active = ids
         header.refresh()
