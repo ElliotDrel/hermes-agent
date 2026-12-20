@@ -284,7 +284,7 @@ event text unless ingress replaced it with the no-text placeholder.
 A restored document message shows the descriptor only: caption and document text share a
 delimiter, and the durable native envelope is deliberately not widened to carry the caption.
 Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 40 failed on the prior
-header, 41 passed after (3 failed on the previous round; a 4,000-char caption header went from
+header, 42 passed after (3 failed on the previous round; a 4,000-char caption header went from
 7.7 s to under 4 ms). A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the

@@ -221,6 +221,13 @@ def test_bare_descriptor_fits_whole_or_is_dropped():
     assert variants[5] == f'↪ **{JUMP.format(500)}**'
 
 
+def test_zero_width_joiner_emoji_survive():
+    """Zero-width characters only steer classification; a ZWJ emoji reaches Discord intact."""
+    family = '\U0001F468\u200d\U0001F469\u200d\U0001F467'
+    variants = render_variants((f'hi {family}', []), (f'hi {family}', []))
+    assert f'** "hi {family}"' in variants[0]
+
+
 @pytest.mark.parametrize('caption', [' \n\t ', '\u200b \u2060\ufeff'])
 def test_whitespace_only_caption_is_attachment_only(caption):
     """A caption that normalizes to nothing (whitespace or zero-width characters only) renders as
