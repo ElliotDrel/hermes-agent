@@ -3782,6 +3782,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if current_guard is None or (guard is not None and current_guard is not guard):
             return
         del self._active_sessions[session_key]
+        from gateway.session_ingress_burst import release_idle_burst
+        release_idle_burst(self, session_key)  # the conversation just went idle
 
     def _session_task_is_stale(self, session_key: str) -> bool:
         """True if the recorded owner task for ``session_key`` has exited. No owner task at all is

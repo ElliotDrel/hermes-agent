@@ -538,6 +538,8 @@ display:
 
 The gateway reads both timers from each profile's `config.yaml`. Each new message in a burst restarts the quiet window, but the hard cap runs from the first message. The earlier deadline closes the batch. For example, a `15`-second quiet window with the default `1`-second cap still closes after at most `1` second.
 
+The window only matters while the agent is busy. When the running turn ends and the conversation is idle (nothing else running or queued ahead), a held batch starts immediately instead of waiting out what is left of its window (this fork, HERMES-FORK-036). An attachment that is still downloading delays the start until the download finishes. If another queued turn runs first, the batch stays behind it: the quiet window and hard cap still decide when the batch closes to new messages, and it starts after that turn.
+
 Use `hermes config get display.busy_text_debounce_seconds` and `hermes config get display.busy_text_hard_cap_seconds` to check configured values. Older configurations can also set `display.busy_text_mode` to `queue` or `interrupt` to override the text behavior of `display.busy_input_mode`.
 
 The first time you message a busy agent on any platform, Hermes appends a one-line reminder to the busy-ack explaining the knob (`"💡 First-time tip — …"`). The reminder fires once per install — a flag under `onboarding.seen.busy_input_prompt` latches it. Delete that key to see the tip again.
