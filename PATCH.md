@@ -20,7 +20,7 @@ checked-out branch, or a recorded release channel. A null value means "not set",
 
 Approval: Elliot, 2026-12-22. Touchpoints: hermes_cli/main_install_repair.py
 (`_follow_configured_update_branch`), main.py (`cmd_update`, one call), config_defaults.py
-(`updates.branch`). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
+(`updates.branch`), managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
 Tests: tests/hermes_cli/test_update_configured_branch.py; the configured-branch cases fail on the base.
 Upstream status: fork-only; main-tracking installs are the upstream default.
 Rollback: revert the 037 commit, or remove `updates.branch` from config.yaml.

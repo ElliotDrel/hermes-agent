@@ -142,10 +142,12 @@ def test_unusable_setting_stops_before_the_checkout_or_gateway_is_touched(instal
     assert install.touched == []
 
 
-def test_unreadable_managed_config_stops_the_update(install, monkeypatch, tmp_path):
+@pytest.mark.parametrize("content", [b"updates:\n  branch: live\nbroken: [\n", b"- updates:\n    branch: live\n",
+                                     b"updates:\n  branch: live\n# \xff\n"])
+def test_unusable_managed_config_stops_the_update(install, monkeypatch, tmp_path, content):
     managed = tmp_path / "managed"
     managed.mkdir()
-    (managed / "config.yaml").write_text("updates:\n  branch: live\nbroken: [\n", encoding="utf-8")
+    (managed / "config.yaml").write_bytes(content)
     monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
     with pytest.raises(SystemExit) as stopped:
         install.run("--yes")
