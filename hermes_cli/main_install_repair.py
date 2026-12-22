@@ -369,6 +369,8 @@ def _follow_configured_update_branch(args) -> None:
     """
     if any(getattr(args, flag, None) for flag in _UPDATE_BRANCH_NOT_APPLIED):
         return
+    import yaml
+
     from hermes_cli.config import require_readable_config_before_write
     from hermes_cli.config_effective import load_user_config_effective
     from hermes_cli.managed_scope import load_managed_config
@@ -381,7 +383,7 @@ def _follow_configured_update_branch(args) -> None:
         sys.exit(f"✗ Cannot read updates.branch, so no update was started. {exc}")
     try:
         load_managed_config(strict=True)  # the overlay below skips a broken managed file, and its pin with it
-    except Exception as exc:
+    except (OSError, ValueError, yaml.YAMLError) as exc:
         sys.exit(f"✗ Cannot read updates.branch from the managed config.yaml, so no update was started. {exc}")
     updates = load_user_config_effective(config_path, fail_closed=True).get("updates")
     value = updates.get("branch") if isinstance(updates, dict) else updates  # ``updates: live`` is a typo, not "unset"
