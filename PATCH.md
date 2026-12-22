@@ -8,7 +8,7 @@ Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 Rule: with `updates.branch: live` in config.yaml, every plain `hermes update` (`--check` and
 `--stage` too) behaves exactly as if `--branch live` had been typed, whoever runs it. An explicit
 `--branch` or `--channel` wins. The setting belongs to the install, so it is read from the default
-root's config.yaml and `hermes -p other update` follows the same branch. A config that cannot be read,
+root's config.yaml and `hermes -p other update` follows the same branch. A user or managed config that cannot be read,
 or a value that is not a non-empty string, stops the update before the checkout or gateway is
 touched; it never falls back to `main`. Without the setting nothing changes. One line says what is followed.
 

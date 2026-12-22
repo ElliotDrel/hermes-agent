@@ -142,6 +142,18 @@ def test_unusable_setting_stops_before_the_checkout_or_gateway_is_touched(instal
     assert install.touched == []
 
 
+def test_unreadable_managed_config_stops_the_update(install, monkeypatch, tmp_path):
+    managed = tmp_path / "managed"
+    managed.mkdir()
+    (managed / "config.yaml").write_text("updates:\n  branch: live\nbroken: [\n", encoding="utf-8")
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    with pytest.raises(SystemExit) as stopped:
+        install.run("--yes")
+    assert "updates.branch" in str(stopped.value.code)
+    assert git(install.root, "rev-parse", "HEAD") == install.installed
+    assert install.touched == []
+
+
 def test_install_id_ignores_a_bad_config(install):
     configure(install, "updates:\n  branch: [broken\n")
     with pytest.raises(SystemExit) as done:
