@@ -720,7 +720,7 @@ from hermes_cli.main_install_repair import (  # frozen updater surface: update_c
     _pytest_owns_live_checkout,
     _reexec_dependency_sync_off_windows_shim,
     _resolve_node_runtime_npm,
-    _resolve_update_branch,
+    _follow_configured_update_branch, _resolve_update_branch,
     _update_marker_path,
     _venv_scripts_dir,
 )
@@ -2190,8 +2190,8 @@ def cmd_update(args):
     # declare this local, so only they hand off through retired shims.
     _hermes_current_updater_frame = True
     from hermes_cli.update_owning_install import retarget_to_owning_install
-
     retarget_to_owning_install(PROJECT_ROOT)
+    _follow_configured_update_branch(args)
     if getattr(args, "stage", None) or getattr(args, "activate_stage", None):
         from hermes_cli.update_pin_stage import run_stage_command
         return run_stage_command(args, PROJECT_ROOT)

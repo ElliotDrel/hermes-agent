@@ -366,6 +366,8 @@ If you *deliberately* run a custom branch (local patches maintained on top of ma
 
 When the parked branch has **uncommitted changes** (dirty tree), Hermes does **not** touch it. The code update is marked **SKIPPED** with a loud warning naming the branch, how far behind `origin/main` it is, and the exact commands to resolve — instead of pretending the update succeeded. The completion line always shows the actual branch and HEAD (`✓ Update complete! [main @ 30fcf9580]`) so drift is visible at a glance. Set `updates.auto_switch_parked_branch: false` in `config.yaml` to disable the auto-switch entirely (the skip warning still fires).
 
+To make a checkout follow a branch other than `main` (a fork's `live`), set `updates.branch: live` in `config.yaml`. A plain `hermes update`, `hermes update --check` or `hermes update --stage` then behaves as if `--branch live` had been typed and prints `→ Following branch: live (updates.branch)`. `--branch` and `--channel` still win. The setting is read from the default Hermes root's `config.yaml`, so `hermes -p <profile> update` follows the same branch. An empty `branch:` counts as not set. If that file or a managed `config.yaml` cannot be read, or the value is anything else but non-empty text, the update stops before it touches the checkout or the gateway, instead of falling back to `main`.
+
 ### Local commits on the target branch
 
 Commits made directly on the update target (`main`) stop fast-forwards once upstream moves, and the checkout cannot tell them apart from an upstream force-push, so the update resets `main` to `origin/main`. Before the reset it saves the old HEAD as `refs/hermes-update-backups/diverged-main-<stamp>-<sha>` and prints that ref along with how many commits leave the branch. `git log origin/main..<ref>` lists them; `git branch <name> <ref>` or `git cherry-pick` brings them back. Re-running the installer over an existing checkout (`install.sh` / `install.ps1`, which desktop bootstrap does) writes the same refs. Whenever `hermes update` writes one, it keeps the ten newest per kind and drops any older than 30 days. To carry patches across updates, keep them on a custom branch with `updates.parked_branch_strategy: update_in_place` instead.
@@ -403,7 +405,8 @@ You can pass `--keep-stash` to a terminal `hermes update` too if you want the sa
 ### Preview-only: `hermes update --check`
 
 `hermes update --check` compares the checkout with the selected channel's
-target (the latest stable release by default, `origin/main` on the main channel)
+target (the latest stable release by default, `origin/main` on the main channel,
+or `origin/<branch>` when `updates.branch` is set)
 without applying code, installing dependencies, or restarting gateways. The
 comparison can fetch Git metadata; it is not a promise of zero filesystem writes.
 Package-owned installs report their external update method.

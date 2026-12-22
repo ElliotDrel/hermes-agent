@@ -3,6 +3,28 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-037: `updates.branch` decides which branch a plain `hermes update` follows
+
+Rule: with `updates.branch: live` in config.yaml, every plain `hermes update` (`--check` and
+`--stage` too) behaves exactly as if `--branch live` had been typed, whoever runs it. An explicit
+`--branch` or `--channel` wins. The setting belongs to the install, so it is read from the default
+root's config.yaml and `hermes -p other update` follows the same branch. A user or managed config that cannot be read,
+or a value that is not a non-empty string, stops the update before the checkout or gateway is
+touched; it never falls back to `main`. Without the setting nothing changes. One line says what is followed.
+
+Limits: the desktop app passes its own `--branch` (its `updates.json` or `main`), which wins over
+the setting; keep `updates.auto_switch_parked_branch: false` beside it, which makes that update skip
+instead of leaving the branch. The update-available notice does not read the setting: it follows the
+checked-out branch, or a recorded release channel. A null value means "not set", like a missing key.
+`--set-channel`, `--install-id`, `--plan`, `--list-venv-holders` and `--activate-stage` never read it.
+
+Approval: Elliot, 2026-12-22. Touchpoints: hermes_cli/main_install_repair.py
+(`_follow_configured_update_branch`), main.py (`cmd_update`, one call), config_defaults.py
+(`updates.branch`), managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
+Tests: tests/hermes_cli/test_update_configured_branch.py; the configured-branch cases fail on the base.
+Upstream status: fork-only; main-tracking installs are the upstream default.
+Rollback: revert the 037 commit, or remove `updates.branch` from config.yaml.
+
 ## HERMES-FORK-036: A held busy batch starts when the conversation goes idle
 
 Behaviour: with `display.busy_input_mode: queue`, a busy batch (FORK-018) still slides its
