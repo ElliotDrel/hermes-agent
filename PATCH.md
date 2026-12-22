@@ -265,9 +265,27 @@ keeps its existing retention rules. Residual: later progress remains above earli
 since Discord cannot move the original message.
 
 Discord pre-posts Working as a standalone message (never a reply) at receipt before downloads;
-only a turn carrying one of its owned input IDs adopts that same message. A linked, bold
-first-message excerpt heads the progress body, with `+N more` for merged inputs; attachment-only
-inputs show the first filename. A live Queue line shows the queued batch count and up to three
+only a turn carrying one of its owned input IDs adopts that same message. The header reads
+`↪ **[message](<url>)** "excerpt"`, with `+N more` for merged inputs. The link label is always
+the fixed word `message` (Discord refuses masked links whose label holds an emoji or URL and
+ignores escapes inside labels, so user text there printed raw markdown); the excerpt is plain
+text after the link, markup-escaped (`<` too, so mentions/timestamps stay literal). Once per
+message, before clipping, every whitespace-delimited token containing (case-insensitive substring,
+zero-width characters ignored)
+`://`, `www.`, `discord.gg/`, `discord.com/invite` or `discordapp.com/invite` becomes `‹link›`,
+so the header's only link is the jump link; plain substring checks keep long captions linear,
+and a caption that collapses to nothing (whitespace or zero-width only) counts as attachment-only.
+Bare domains without a scheme or `www.` (`example.com/x`) stay plain text: Discord only
+autolinks scheme-prefixed URLs. Attachments are named by MIME kind and count (`photo`,
+`3 photos`, `2 videos`, `file`; mixed kinds `N attachments`), after the caption as ` · photo`;
+the descriptor is never clipped: room for it is reserved before the caption is cut, and it is
+dropped (with its separator) when it cannot fit. A restored turn (no raw message) quotes the
+event text unless ingress replaced it with the no-text placeholder.
+A restored document message shows the descriptor only: caption and document text share a
+delimiter, and the durable native envelope is deliberately not widened to carry the caption.
+Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 40 failed on the prior
+header, 42 passed after (3 failed on the previous round; a 4,000-char caption header went from
+7.7 s to under 4 ms). A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the
 next batch. Atomic header variants shorten queued excerpts before dropping the Queue line,
