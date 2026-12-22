@@ -1628,16 +1628,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
 
     def _heartbeat_set(self, mgr, arg: str) -> None:
         """Set: ``/heartbeat every 10m <prompt>`` (also accepts ``10m <prompt>``)."""
-        from hermes_cli.heartbeat import parse_interval, format_interval
-        tokens = arg.split(None, 2)
-        interval = None
-        prompt = ""
-        if tokens and tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        elif tokens:
-            interval = parse_interval(tokens[0])
-            prompt = arg[len(tokens[0]):].strip() if interval and interval > 0 else ""
+        from hermes_cli.heartbeat import parse_heartbeat_args, format_interval
+        interval, prompt, gate = parse_heartbeat_args(arg)
         if interval is None:
             return _cp(f"  {_t('heartbeat.usage')}", _dim_line(_t("heartbeat.usage_also")))
         if interval < 0:
@@ -1645,6 +1637,8 @@ class CLICommandsMixin(CLICommandsSessionToolsMixin):
             return _cp(f"  {_t('heartbeat.interval_too_small', min_seconds=MIN_INTERVAL_SECONDS)}")
         if not prompt.strip():
             return _cp(f"  {_t('heartbeat.prompt_required')}")
+        if gate:
+            return _cp(f"  {t('gateway.heartbeat.gate_gateway_only')}")
         state = _attempt(_t("heartbeat.invalid_label"), ValueError, mgr.set, prompt, interval)
         if state is _FAILED:
             return

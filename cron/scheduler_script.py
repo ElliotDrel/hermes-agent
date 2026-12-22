@@ -446,6 +446,7 @@ def _script_argv(
 def _run_job_script(
     script_path: str, workdir: Optional[str] = None,
     cancel_event: Optional[_CancelEventLike] = None, interpreter: Optional[str] = None,
+    *, timeout_cap: Optional[int] = None,
 ) -> tuple[bool, str]:
     """Execute a cron job's script and return ``(success, output)``; on failure *output* is the
     error message for the LLM to report. Env goes through ``build_subprocess_env`` (SECURITY.md
@@ -465,6 +466,8 @@ def _run_job_script(
     if path is None:
         return False, err
     script_timeout = _get_script_timeout()
+    if timeout_cap is not None:
+        script_timeout = min(script_timeout, timeout_cap)
     try:
         argv, env_overlay, err = _script_argv(path, interpreter)
         if argv is None:

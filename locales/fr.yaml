@@ -1105,6 +1105,8 @@ gateway:
   approvals:
     admin_only: "Seuls les administrateurs du gateway peuvent modifier le mode d'approbation persistant."
   heartbeat:
+    gate_admin_only: "Seul un administrateur du gateway explicitement configuré peut définir un script de heartbeat."
+    gate_gateway_only: "Les scripts de heartbeat (--gate) fonctionnent uniquement dans les chats du gateway comme Discord ou Telegram, pas dans un chat local CLI, TUI ou Desktop. Rien n'a été modifié."
     unavailable: "Heartbeats indisponibles (aucune session)."
     paused: "⏸ Heartbeat en pause : {prompt}"
     none_set: "Aucun heartbeat défini."
@@ -1112,10 +1114,10 @@ gateway:
     resumed: "▶ Heartbeat repris (toutes les {interval}) : {prompt}"
     cleared: "✓ Heartbeat supprimé."
     usage: |-
-      Usage : /heartbeat every <interval> <prompt>  (ex. /heartbeat every 10m Vérifier la CI)
+      Usage : /heartbeat every <interval> [--gate <script>] <prompt>  (ex. /heartbeat every 10m Vérifier la CI)
       Aussi : /heartbeat status | pause | resume | clear
     interval_too_small: "Intervalle trop court — le minimum est de {min_seconds} s."
-    prompt_required: "Usage : /heartbeat every <interval> <prompt> — le prompt est obligatoire."
+    prompt_required: "Usage : /heartbeat every <interval> [--gate <script>] <prompt> — le prompt est obligatoire."
     invalid_prefix: "Heartbeat invalide"
     set: |-
       ♥ Heartbeat défini (toutes les {interval}) : {prompt}

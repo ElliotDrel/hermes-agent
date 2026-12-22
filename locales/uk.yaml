@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "Лише адміністратори шлюзу можуть змінювати постійний режим схвалення."
   heartbeat:
+    gate_admin_only: "Задати скрипт heartbeat може лише явно налаштований адміністратор шлюзу."
+    gate_gateway_only: "Скрипти heartbeat (--gate) працюють лише в чатах шлюзу, таких як Discord або Telegram, але не в локальному чаті CLI, TUI чи Desktop. Нічого не змінено."
     unavailable: "Heartbeat недоступний (немає сеансу)."
     paused: "⏸ Heartbeat призупинено: {prompt}"
     none_set: "Heartbeat не задано."
     no_resume: "Немає heartbeat для відновлення."
     resumed: "▶ Heartbeat відновлено (кожні {interval}): {prompt}"
     cleared: "✓ Heartbeat очищено."
-    usage: "Використання: /heartbeat every <interval> <prompt>  (напр. /heartbeat every 10m Перевір CI)\nТакож: /heartbeat status | pause | resume | clear"
+    usage: "Використання: /heartbeat every <interval> [--gate <script>] <prompt>  (напр. /heartbeat every 10m Перевір CI)\nТакож: /heartbeat status | pause | resume | clear"
     interval_too_small: "Інтервал надто малий — мінімум {min_seconds}с."
-    prompt_required: "Використання: /heartbeat every <interval> <prompt> — промпт обов'язковий."
+    prompt_required: "Використання: /heartbeat every <interval> [--gate <script>] <prompt> — промпт обов'язковий."
     invalid_prefix: "Недійсний heartbeat"
     set: "♥ Heartbeat задано (кожні {interval}): {prompt}\nСпрацьовує як звичайний хід, щойно цей сеанс простоює й інтервал минув. Діє, поки працює шлюз — для довготривалих розкладів використовуйте `hermes cron`."
   refine:

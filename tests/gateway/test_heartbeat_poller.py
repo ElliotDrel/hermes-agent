@@ -183,3 +183,118 @@ async def test_emergency_stop_gate_drops_heartbeat_silently_but_tells_real_users
     await adapter.handle_message(MessageEvent(text="are you there?", source=source))
     await asyncio.gather(*adapter._background_tasks)
     assert len(sent) == 1 and estop.paused_reply() in sent[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("script", "expected"), [
+    ("print('build ready')", "build ready"),
+    ("""print('data\\n{"wakeAgent": false}\\n')""", None),
+    ("raise SystemExit(1)", "failed"),
+    (None, "failed"),
+    ("raise RuntimeError('private detail')", "failed"),
+    ("import time; time.sleep(30)", "failed"),
+])
+async def test_gate_controls_gateway_admission(poller, monkeypatch, script, expected):
+    from cron import scheduler
+    from hermes_constants import get_hermes_home
+    from tests.waiting import async_wait_until
+
+    runner, adapter, watch, key, clock = poller
+    source, sid = watch[key]
+    path = get_hermes_home() / "scripts" / "ready.py"
+    path.parent.mkdir(exist_ok=True)
+    if script is not None:
+        path.write_text(script, encoding="utf-8")
+    monkeypatch.setattr(scheduler, "_SCRIPT_TIMEOUT", 2)
+    received = []
+
+    async def handler(event):
+        event._heartbeat_execution_started = True
+        received.append(event.text)
+
+    async def manager(event):
+        return HeartbeatManager(sid), None
+
+    runner._resume_caller_is_admin = lambda source: True
+    runner._get_heartbeat_manager_for_event = manager
+    runner._session_key_for_source = lambda source: key
+    runner._register_heartbeat_watch = lambda *args: None
+    adapter.set_message_handler(handler)
+    await runner._handle_heartbeat_command(MessageEvent(
+        text="/heartbeat every 1m --gate ready.py report changes", source=source))
+    clock.now += 60
+
+    async def claimed():
+        await runner._heartbeat_poll_once(watch)
+        return HeartbeatManager(sid).state.fire_count
+
+    await async_wait_until(claimed, timeout=30, what="gate decision")
+    await asyncio.gather(*adapter._background_tasks)
+    assert HeartbeatManager(sid).state.fire_count == 1
+    if expected is None:
+        assert received == []
+    else:
+        assert len(received) == 1
+        assert "report changes" in received[0]
+        assert "--gate" not in received[0]
+        if expected == "build ready":
+            assert received[0].endswith(expected)
+        else:
+            assert "gate failed" in received[0].lower()
+            assert "private detail" not in received[0] and str(path) not in received[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("platform", "admin", "reply"), [
+    (Platform.TELEGRAM, False, "explicitly configured gateway admin"),
+    (Platform.LOCAL, True, "only in gateway chats"),
+])
+async def test_gate_is_refused_for_non_admins_and_local_chats(poller, platform, admin, reply):
+    runner, _, watch, key, _ = poller
+    source, sid = watch[key]
+    source = SessionSource(platform=platform, chat_id="42", user_id="42", chat_type="dm")
+
+    async def manager(event):
+        return HeartbeatManager(sid), None
+
+    runner._get_heartbeat_manager_for_event = manager
+    runner._session_key_for_source = lambda source: key
+    runner._register_heartbeat_watch = lambda *args: None
+    runner._resume_caller_is_admin = lambda source: admin
+    answer = await runner._handle_heartbeat_command(MessageEvent(
+        text="/heartbeat every 1m --gate local.py run", source=source))
+    assert reply in answer
+    assert not HeartbeatManager(sid).state.gate and HeartbeatManager(sid).state.prompt == "check status"
+
+
+@pytest.mark.asyncio
+async def test_blocked_gate_does_not_delay_other_watch(poller, monkeypatch):
+    import threading
+
+    runner, adapter, watch, key, clock = poller
+    other = SessionSource(platform=Platform.TELEGRAM, chat_id="43", user_id="43", chat_type="dm")
+    watch[build_session_key(other)] = (other, "other")
+    HeartbeatManager("other").set("fast", 60)
+    HeartbeatManager(watch[key][1]).set_gated("slow", 60, "slow.py")
+    release = threading.Event()
+    fast = asyncio.Event()
+
+    def block(script):
+        release.wait(5)
+
+    async def handler(event):
+        event._heartbeat_execution_started = True
+        fast.set()
+
+    adapter.set_message_handler(handler)
+    monkeypatch.setattr("hermes_cli.heartbeat._gate_context", block)
+    clock.now += 60
+    poll = asyncio.create_task(runner._heartbeat_poll_once(watch))
+    try:
+        await asyncio.wait_for(fast.wait(), 2)
+        await asyncio.wait_for(asyncio.shield(poll), 2)
+        assert HeartbeatManager(watch[key][1]).state.fire_count == 0
+    finally:
+        release.set()
+        await poll
+        await asyncio.gather(*adapter._background_tasks)

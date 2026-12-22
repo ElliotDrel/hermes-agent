@@ -87,10 +87,10 @@ async def _attached_cli(tmp_path, monkeypatch):
     ref = create_local_session(authority, cli.actor, dict(request_id='cli', source='cli', model='fixture', toolsets=[]))
     cli.subscriptions[ref.session_id] = 'sub-1'
 
-    async def automation(kind, call, *args):
+    async def automation(kind, call, *args, raw=False):
         reply = await cli.dispatch({'id': 1, 'method': 'session.automation', 'params': {
             'session_id': ref.session_id, 'kind': kind, 'call': call, 'args': list(args), 'kwargs': {}}})
-        return reply['result']
+        return reply if raw else reply['result']
     return runner, authority, ref, automation
 
 
@@ -105,6 +105,43 @@ async def test_a_classic_cli_driving_its_heartbeat_keeps_the_tick(tmp_path, monk
     await runner._heartbeat_poll_once(runner._heartbeat_watch)
     assert not _heartbeat_admissions(authority, ref)
     assert 'status tick' in (await automation('heartbeat', 'due_prompt'))['value']
+
+
+@pytest.mark.asyncio
+async def test_gated_heartbeat_runs_once_through_the_poller_with_a_classic_cli_attached(tmp_path, monkeypatch):
+    """A viewer never claims a gated tick (it would run ungated) and never silences the poller."""
+    from gateway.run_heartbeat_restore import restore_heartbeat_watches
+    from hermes_cli.heartbeat import HeartbeatManager, save_heartbeat
+    from tests.waiting import async_wait_until
+    runner, authority, ref, automation = await _attached_cli(tmp_path, monkeypatch)
+    await automation('heartbeat', 'set', 'status tick', 60)  # starts the CLI's watchdog: it now owns ungated ticks
+    state = HeartbeatManager(ref.session_id).set_gated('status tick', 60, 'ready.py')
+    state.created_at = time.time() - 120
+    save_heartbeat(ref.session_id, state)
+    monkeypatch.setattr('hermes_cli.heartbeat._gate_context', lambda script: 'script says go')
+    await restore_heartbeat_watches(runner)
+
+    async def poll():
+        assert (await automation('heartbeat', 'due_prompt'))['value'] is None  # the watchdog's own poll
+        await runner._heartbeat_poll_once(runner._heartbeat_watch)
+        return _heartbeat_admissions(authority, ref)
+
+    admitted = await async_wait_until(poll, what='gated tick admitted by the poller')
+    assert len(admitted) == 1 and 'script says go' in str(admitted[0]['payload'])
+    for _ in range(3):
+        await poll()
+    assert len(_heartbeat_admissions(authority, ref)) == 1
+    assert HeartbeatManager(ref.session_id).state.fire_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_viewer_cannot_attach_a_gate(tmp_path, monkeypatch):
+    """Gates are admin-checked in the gateway's own /heartbeat handler; the viewer verb has no way to set one."""
+    from hermes_cli.heartbeat import load_heartbeat
+    _, _, ref, automation = await _attached_cli(tmp_path, monkeypatch)
+    reply = await automation("heartbeat", "set_gated", "x", 60, "ready.py", raw=True)
+    assert "error" in reply and "result" not in reply
+    assert load_heartbeat(ref.session_id) is None
 
 
 @pytest.mark.asyncio

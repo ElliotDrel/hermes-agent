@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "영구 승인 모드는 게이트웨이 관리자만 변경할 수 있어요."
   heartbeat:
+    gate_admin_only: "명시적으로 설정된 게이트웨이 관리자만 하트비트 스크립트를 설정할 수 있어요."
+    gate_gateway_only: "하트비트 스크립트(--gate)는 Discord나 Telegram 같은 게이트웨이 채팅에서만 작동하고 로컬 CLI, TUI, Desktop 채팅에서는 작동하지 않아요. 변경된 내용은 없어요."
     unavailable: "하트비트를 사용할 수 없어요 (세션 없음)."
     paused: "⏸ 하트비트 일시 중지됨: {prompt}"
     none_set: "설정된 하트비트가 없어요."
     no_resume: "재개할 하트비트가 없어요."
     resumed: "▶ 하트비트 재개됨 ({interval}마다): {prompt}"
     cleared: "✓ 하트비트를 지웠어요."
-    usage: "사용법: /heartbeat every <interval> <prompt>  (예: /heartbeat every 10m Check CI)\n기타: /heartbeat status | pause | resume | clear"
+    usage: "사용법: /heartbeat every <interval> [--gate <script>] <prompt>  (예: /heartbeat every 10m Check CI)\n기타: /heartbeat status | pause | resume | clear"
     interval_too_small: "간격이 너무 짧아요 — 최소 {min_seconds}초예요."
-    prompt_required: "사용법: /heartbeat every <interval> <prompt> — 프롬프트는 필수예요."
+    prompt_required: "사용법: /heartbeat every <interval> [--gate <script>] <prompt> — 프롬프트는 필수예요."
     invalid_prefix: "잘못된 하트비트"
     set: "♥ 하트비트 설정됨 ({interval}마다): {prompt}\n이 세션이 유휴 상태이고 간격이 지나면 일반 턴으로 실행돼요. 게이트웨이가 실행되는 동안만 유지돼요 — 영구적인 예약은 `hermes cron`을 사용하세요."
   refine:
