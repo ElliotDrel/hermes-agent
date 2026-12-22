@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "Ní féidir ach le riarthóirí gateway an mód ceadaithe buan a athrú."
   heartbeat:
+    gate_admin_only: "Ní féidir ach le riarthóir gateway atá cumraithe go sainráite script buille croí a shocrú."
+    gate_gateway_only: "Ní oibríonn scripteanna buille croí (--gate) ach i gcomhráite gateway ar nós Discord nó Telegram, ní i gcomhrá áitiúil CLI, TUI ná Desktop. Níor athraíodh aon rud."
     unavailable: "Níl buillí croí ar fáil (gan seisiún)."
     paused: "⏸ Buille croí ar sos: {prompt}"
     none_set: "Níl aon bhuille croí socraithe."
     no_resume: "Níl aon bhuille croí le hatosú."
     resumed: "▶ Buille croí atosaithe (gach {interval}): {prompt}"
     cleared: "✓ Buille croí glanta."
-    usage: "Úsáid: /heartbeat every <interval> <leid>  (m.sh. /heartbeat every 10m Seiceáil CI)\nChomh maith: /heartbeat status | pause | resume | clear"
+    usage: "Úsáid: /heartbeat every <interval> [--gate <script>] <leid>  (m.sh. /heartbeat every 10m Seiceáil CI)\nChomh maith: /heartbeat status | pause | resume | clear"
     interval_too_small: "Eatramh róbheag — is é {min_seconds}s an t-íosmhéid."
-    prompt_required: "Úsáid: /heartbeat every <interval> <leid> — tá an leid riachtanach."
+    prompt_required: "Úsáid: /heartbeat every <interval> [--gate <script>] <leid> — tá an leid riachtanach."
     invalid_prefix: "Buille croí neamhbhailí"
     set: "♥ Buille croí socraithe (gach {interval}): {prompt}\nLasann sé mar ghnáthsheal aon uair a bhíonn an seisiún seo díomhaoin agus an t-eatramh caite. Maireann sé fad a ritheann an gateway — úsáid `hermes cron` le haghaidh sceideal buan."
   refine:

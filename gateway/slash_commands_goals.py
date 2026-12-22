@@ -116,7 +116,7 @@ class GatewayGoalCommandsMixin:
         """Handle /heartbeat (mirror of the CLI handler): the session's one recurring re-entry
         prompt. The gateway-wide poller injects due heartbeats through the adapter FIFO as
         ordinary user turns, so alternation and caching hold."""
-        from hermes_cli.heartbeat import parse_interval, format_interval, MIN_INTERVAL_SECONDS
+        from hermes_cli.heartbeat import parse_heartbeat_args, format_interval, MIN_INTERVAL_SECONDS
         args = (event.get_command_args() or "").strip()
         lower = args.lower()
         mgr, _session_entry = await self._get_heartbeat_manager_for_event(event)
@@ -146,21 +146,23 @@ class GatewayGoalCommandsMixin:
             return t("gateway.heartbeat.cleared") if had else t("gateway.heartbeat.none_set")
 
         # Set: `/heartbeat every 10m <prompt>` (also accepts `10m <prompt>`).
-        tokens = args.split(None, 2)
-        interval, prompt = None, ""
-        if tokens[0].lower() == "every" and len(tokens) >= 2:
-            interval = parse_interval(f"every {tokens[1]}")
-            prompt = tokens[2] if len(tokens) > 2 else ""
-        else:
-            interval = parse_interval(tokens[0])
-            prompt = args[len(tokens[0]):].strip() if interval and interval > 0 else ""
+        interval, prompt, gate = parse_heartbeat_args(args)
         if interval is None:
             return t("gateway.heartbeat.usage")
         if interval < 0:
             return t("gateway.heartbeat.interval_too_small", min_seconds=MIN_INTERVAL_SECONDS)
         if not prompt.strip():
             return t("gateway.heartbeat.prompt_required")
-        state, err = _mgr_call(t("gateway.heartbeat.invalid_prefix"), mgr.set, prompt, interval, errors=(ValueError,))
+        if gate:
+            # The script runs unattended in this gateway: only messaging admins may attach one, and gates
+            # exist for gateway chats only (a local TUI/Desktop chat gets no gate).
+            from gateway.config import Platform
+            if event.source.platform == Platform.LOCAL:
+                return t("gateway.heartbeat.gate_gateway_only")
+            if not self._resume_caller_is_admin(event.source):
+                return t("gateway.heartbeat.gate_admin_only")
+        args_ = (mgr.set_gated, prompt, interval, gate) if gate else (mgr.set, prompt, interval)
+        state, err = _mgr_call(t("gateway.heartbeat.invalid_prefix"), *args_, errors=(ValueError,))
         if err:
             return err
         _watch()

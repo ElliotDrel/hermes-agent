@@ -149,12 +149,16 @@ class GatewayGoalsMixin:
         adapter = self._delivery_adapter_for(source)
         from gateway.session_local import LocalSessionAdapter
         from gateway.session_viewer_automation import viewer_driven
+        from hermes_cli.heartbeat import load_heartbeat
         local = isinstance(adapter, LocalSessionAdapter)
         # A local chat has no message handler: its owner admits the tick (``admit_heartbeat``).
         if adapter is None or not (adapter._message_handler or local):
             return
-        if local and viewer_driven(adapter.authority, source.chat_id, "viewer_heartbeat"):
-            return  # the classic CLI's watchdog fires it: that CLI paints only the turns it submits
+        # The classic CLI's watchdog fires ungated ticks: that CLI paints only the turns it submits.
+        # A gated schedule is never the watchdog's (``due_prompt`` refuses it): this poller runs its script.
+        if local and viewer_driven(adapter.authority, source.chat_id, "viewer_heartbeat") and not (
+                (stored := load_heartbeat(session_id)) and stored.gate):
+            return
         # Both lanes below answer through this adapter: warm a Relay's egress routing first.
         prime_revived_egress(adapter, MessageEvent(text="", source=source))
         if getattr(self, 'session_authority', None) is not None:
@@ -177,7 +181,7 @@ class GatewayGoalsMixin:
         if not mgr.has_heartbeat():
             watch.pop(quick_key, None)
             return
-        prompt = mgr.due_prompt()
+        prompt = mgr.poll_due_prompt(self, quick_key, asyncio.get_running_loop())
         if not prompt:
             return
         event = self._synthetic_prompt_event(source, prompt)
