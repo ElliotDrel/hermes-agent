@@ -353,3 +353,36 @@ def _resolve_node_runtime_npm() -> str | None:
 def _resolve_update_branch(args) -> str:
     """Normalize ``args.branch`` to a non-empty name (default ``main``; blank/whitespace = default)."""
     return (getattr(args, "branch", None) or "main").strip() or "main"
+
+
+# Flags that name their own target, or that update nothing and so must not fail on a bad config.
+_UPDATE_BRANCH_NOT_APPLIED = ("branch", "channel", "set_channel", "install_id", "plan", "list_venv_holders",
+                              "activate_stage")
+
+
+def _follow_configured_update_branch(args) -> None:
+    """Make a plain ``hermes update`` follow ``updates.branch`` as if ``--branch`` had been typed.
+
+    The setting belongs to the install, so it is read from the default root's config.yaml, not the
+    active profile's. A config that cannot be read, or a value that is not a branch name, stops the
+    update: falling back to ``main`` would drop a fork's patches.
+    """
+    if any(getattr(args, flag, None) for flag in _UPDATE_BRANCH_NOT_APPLIED):
+        return
+    from hermes_cli.config import require_readable_config_before_write
+    from hermes_cli.config_effective import load_user_config_effective
+    from hermes_constants import get_default_hermes_root
+
+    config_path = get_default_hermes_root() / "config.yaml"
+    try:
+        require_readable_config_before_write(config_path)
+    except RuntimeError as exc:
+        sys.exit(f"✗ Cannot read updates.branch, so no update was started. {exc}")
+    updates = load_user_config_effective(config_path, fail_closed=True).get("updates")
+    value = updates.get("branch") if isinstance(updates, dict) else updates  # ``updates: live`` is a typo, not "unset"
+    if value is None:
+        return
+    if not isinstance(updates, dict) or not isinstance(value, str) or not value.strip():
+        sys.exit(f"✗ updates.branch in config.yaml must be a branch name, not {value!r}; no update was started.")
+    args.branch = value.strip()
+    print(f"→ Following branch: {args.branch} (updates.branch)")

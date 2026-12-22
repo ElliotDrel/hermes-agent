@@ -250,7 +250,10 @@ updates:
   backup_keep: 5                 # Keep this many full pre-update backup zips
   non_interactive_local_changes: stash  # stash | discard
   auto_switch_parked_branch: true       # auto-switch a clean, fully merged parked branch back to main
+  branch: null                          # branch a plain `hermes update` follows instead of main, e.g. live
 ```
+
+`branch` makes a plain `hermes update` follow that branch, as if `--branch` had been typed; `--branch` and `--channel` still win. `null` (the default) means not set. It is read from the default Hermes root's `config.yaml` (not a profile's), and an unreadable config or a value that is not non-empty text stops the update rather than falling back to `main`.
 
 `pre_update_backup` is the single pre-update safety knob: `quick` (default) snapshots critical state files (pairing data, cron jobs, config, auth; files over 1 GiB are skipped) into `state-snapshots/`; `full` additionally zips all of `HERMES_HOME` into `backups/` and can add minutes on large homes; `off` disables both. Legacy booleans are honored (`true` → `full`, `false` → `off`).
 
