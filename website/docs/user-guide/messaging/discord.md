@@ -484,7 +484,9 @@ Controls whether the bot marks queued messages (this fork, HERMES-FORK-018). A m
 the bot is busy joins a batch: it shows ⏳ plus the batch's number (1️⃣ to 🔟). Each new busy
 message restarts the batch window (`display.busy_text_debounce_seconds`); when the window closes
 the ⏳ is removed and the number stays until the batch starts running, when all its reactions are
-removed. A message sent while the bot is idle gets no reaction.
+removed. The window also closes as soon as the running turn ends and nothing else is queued ahead
+(HERMES-FORK-036), so the batch starts at once; an attachment still downloading delays it only until
+that download finishes. A message sent while the bot is idle gets no reaction.
 
 Disable this if you find the reactions distracting or if the bot's role doesn't have the **Add Reactions** permission.
 

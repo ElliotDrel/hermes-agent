@@ -3,6 +3,39 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-036: A held busy batch starts when the conversation goes idle
+
+Behaviour: with `display.busy_input_mode: queue`, a busy batch (FORK-018) still slides its
+`display.busy_text_debounce_seconds` window while the agent works. When the running turn ends
+and nothing else holds the conversation, the window has nothing left to wait for and the batch
+commits at once: one merged turn, same receipt order, merged message ids and batch-number
+reactions. Idle means no adapter session guard and a FIFO drain that ran dry. The drain
+runs every kind of turn (first, queued, automation such as a heartbeat or background-task
+completion, which hold no guard), stays alive while rows are queued and delivers each reply
+before it moves on. Otherwise the window keeps sliding and the batch starts when the last of
+guard and drain ends, never ahead of an earlier queued turn or beside it (the FIFO admission
+still orders it). A drain that pauses (another worker's turn, an unknown outcome) releases
+nothing: its rows still wait, so the window runs its length. A stopping gateway (`_draining`)
+releases nothing either, because admission would refuse the batch: shutdown treats it as before. An ordinary restart waits for idle with admission
+open, so a batch released there runs first. A reserved download still waits: the commit starts the
+turn the moment every member is ready, and if they all fail, the batch behind it is released. The previous turn's final delivery is sent first (guard
+released after it; the drain awaits the reply). `/stop` and `/new` while busy, also during an
+automation turn, discard the held batch as before, so the stopped turn ending releases nothing. An
+idle `/new` right after the release cancels the turn the batch became (the held text is already a
+turn then, so it is not dropped) and cannot run in the new conversation: the reset fences
+uncommitted input and cancels queued rows.
+
+Approval: Elliot, 2026-12-21. Touchpoints: gateway/session_ingress_burst.py
+(`release_idle_burst`, `release_drained_route`), gateway/session_authority.py (`_schedule`:
+done-callback on the drain task), gateway/platforms/base.py (`_release_session_guard`). Docs:
+website/docs/user-guide/messaging/{index,discord}.md. Tests: tests/gateway/test_idle_release_of_held_burst.py
+(replaces test_idle_reset_drops_held_burst.py, which pinned the hold-through-idle behaviour) and
+`test_idle_turn_end_waits_for_a_reserved_download_then_starts_the_whole_batch` and the
+automation-turn tests in test_discord_receipt_reactions.py; the promptness, download and
+automation tests fail on the base.
+Upstream status: upstream holds the full window too, so this is an upstream PR candidate.
+Rollback: revert the 036 commit; windows are then held to their full length again.
+
 ## HERMES-FORK-034: Gate gateway heartbeats with a profile script
 
 Approval: Elliot, 2026-12-20, D4.1. Intent: avoid model turns when a local
@@ -432,8 +465,9 @@ This remains fork-specific progress behavior, not a stock-upstream defect.
 
 Discord idle messages keep the existing 0.6s text batch and run immediately, with no
 reactions. Busy same-sender user messages merge across text, images, captions and other
-attachments through the existing sliding busy-burst window. Configure
-`display.busy_text_debounce_seconds: 30` and `display.busy_text_hard_cap_seconds: 3600`.
+attachments through the existing sliding busy-burst window (closed early once the conversation
+goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
+`display.busy_text_hard_cap_seconds: 3600`.
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
 (or drop), preserving receipt order even when downloads complete out of order.

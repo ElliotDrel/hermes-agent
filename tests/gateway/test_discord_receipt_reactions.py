@@ -167,6 +167,176 @@ async def test_busy_burst_shares_number_and_keeps_identity(monkeypatch, tmp_path
 
 
 @pytest.mark.asyncio
+async def test_idle_turn_end_waits_for_a_reserved_download_then_starts_the_whole_batch(monkeypatch, tmp_path):
+    """HERMES-FORK-036: the running turn ends inside a 30s window while one batch member is still
+    downloading. Nothing starts until it is ready; then one merged turn starts at once, with every id,
+    in receipt order, and the batch number it showed (removed only when the turn starts)."""
+    import time
+    from gateway.session_results import execution_result
+    import gateway.session as gateway_session
+
+    monkeypatch.setattr(gateway_session, '_discord_tools_loaded', lambda: True)
+    board = Board()
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board)
+    adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = 30, 3600
+    running, finish, turns = asyncio.Event(), asyncio.Event(), []
+
+    async def turn(event, source, quick_key, run_generation):
+        await adapter.flush_reactions()
+        turns.append({'text': event.text, 'ids': event.message_ids(), 'marks': board.marks(event.message_ids())})
+        if event.text == 'A':
+            running.set()
+            await finish.wait()
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+
+    first = _event(adapter, board, tmp_path, 3000, 'A')
+    await (await _receive(adapter, first))
+    await asyncio.wait_for(running.wait(), 10)
+    key = adapter._event_session_key(first)
+    ready = _event(adapter, board, tmp_path, 3001, 'text')
+    slow = _event(adapter, board, tmp_path, 3002, photo=True)
+    caller = await _receive(adapter, ready)
+    adapter._acknowledge_receipt(slow.raw_message, slow.source)  # reserved: its download is still running
+    await adapter.flush_reactions()
+    assert board.marks([3001, 3002]) == {mid: {'\u23f3', N[0]} for mid in (3001, 3002)}
+    holder = adapter._shared_bursts[key]
+
+    started = time.monotonic()
+    finish.set()
+    await async_wait_until(lambda: holder.commit is not None, timeout=10, what='the idle route closed the window')
+    await async_wait_until(lambda: key not in adapter._active_sessions, timeout=10, what='the turn to end')
+    await adapter.flush_reactions()
+    assert not holder.commit.done() and [t['text'] for t in turns] == ['A'], 'started before its download was ready'
+    assert board.marks([3001, 3002]) == {mid: {N[0]} for mid in (3001, 3002)}, 'waiting mark gone, number kept'
+
+    await adapter.handle_message(slow)  # the download finished
+    await asyncio.wait_for(caller, 10)
+    await async_wait_until(lambda: len(turns) == 2, timeout=10, what='the merged turn')
+    assert time.monotonic() - started < 30, 'the batch waited out its window'
+    assert turns[1]['ids'] == ['3001', '3002'] and turns[1]['marks'] == {3001: set(), 3002: set()}
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turn closed')
+    await asyncio.to_thread(authority.db.close)
+
+
+async def _automation_rig(monkeypatch, tmp_path):
+    """A route that ran a human turn, then an automation turn (``tick``) that parks until released."""
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_results import execution_result
+    import gateway.session as gateway_session
+
+    monkeypatch.setattr(gateway_session, '_discord_tools_loaded', lambda: True)
+    board = Board()
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board)
+    adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = 30, 3600
+    log, release = [], asyncio.Event()
+    send = adapter.send
+
+    async def logged_send(chat_id, content, reply_to=None, metadata=None):
+        log.append(f'send {content}')
+        return await send(chat_id, content, reply_to, metadata)
+    monkeypatch.setattr(adapter, 'send', logged_send)
+
+    async def turn(event, source, quick_key, run_generation):
+        log.append(f'turn {event.text}')
+        if event.text == 'tick':
+            await release.wait()
+        execution_result.get()['result'] = {'final_response': f'reply {event.text}', 'messages': []}
+        return f'reply {event.text}'
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    first = _event(adapter, board, tmp_path, 4000, 'A')
+    await (await _receive(adapter, first))
+    key = adapter._event_session_key(first)
+    await async_wait_until(lambda: 'send reply A' in log and key not in adapter._active_sessions
+                           and not runner._is_session_running(key), timeout=10, what='A delivered and idle')
+    sid = runner.session_store.peek_session_id(key)
+    tick = MessageEvent(text='tick', source=first.source, internal=True,
+                        metadata={'gateway_session_key': key, 'gateway_session_id': sid})
+    await authority.admit_automation(adapter, tick, 'tick-1')
+    await async_wait_until(lambda: 'turn tick' in log, timeout=10, what='the automation turn running')
+    return board, runner, adapter, authority, log, release, key
+
+
+@pytest.mark.asyncio
+async def test_message_held_during_an_automation_turn_starts_when_it_ends_after_its_reply(monkeypatch, tmp_path):
+    """A heartbeat or background-task turn takes no adapter guard, yet Discord still holds a message sent
+    during it as a busy batch: the agent going idle must start that batch, not its 30s window."""
+    import time
+    board, runner, adapter, authority, log, release, key = await _automation_rig(monkeypatch, tmp_path)
+    held = _event(adapter, board, tmp_path, 4001, 'B')
+    caller = await _receive(adapter, held)
+    await async_wait_until(lambda: key in adapter._shared_bursts, timeout=10, what='B held as a batch')
+    started = time.monotonic()
+    release.set()
+    await async_wait_until(lambda: 'turn B' in log, timeout=10, what='B started by the idle route')
+    assert time.monotonic() - started < 30, 'B waited out its window'
+    assert log.index('send reply tick') < log.index('turn B'), 'the automation reply was sent first'
+    await asyncio.wait_for(caller, 10)
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turns closed')
+    await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_download_releases_the_batch_behind_it(monkeypatch, tmp_path):
+    """The idle route closed a batch whose only download then fails: no turn follows it, so a message
+    sent meanwhile must start now, not when its own 30s window ends."""
+    from gateway.session_ingress_burst import drop_busy_receipts
+    board, runner, adapter, authority, log, release, key = await _automation_rig(monkeypatch, tmp_path)
+    photo = _event(adapter, board, tmp_path, 4001, photo=True)
+    adapter._acknowledge_receipt(photo.raw_message, photo.source)  # its download is still running
+    holder = adapter._shared_bursts[key]
+    release.set()
+    await async_wait_until(lambda: holder.commit is not None, timeout=10, what='the idle route closed the window')
+    caller = await _receive(adapter, _event(adapter, board, tmp_path, 4002, 'N'))
+    await async_wait_until(lambda: key in adapter._shared_bursts, timeout=10, what='N held behind it')
+    drop_busy_receipts(adapter, ['4001'])
+    await async_wait_until(lambda: 'turn N' in log, timeout=10, what='N started once the download failed')
+    await asyncio.wait_for(caller, 10)
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turns closed')
+    await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_gateway_does_not_turn_the_held_batch_into_a_refusal(monkeypatch, tmp_path):
+    """Admission is closed while the gateway stops: releasing the batch then would only refuse it."""
+    from gateway.session_ingress_burst import _flush
+    board, runner, adapter, authority, log, release, key = await _automation_rig(monkeypatch, tmp_path)
+    caller = await _receive(adapter, _event(adapter, board, tmp_path, 4001, 'B'))
+    await async_wait_until(lambda: key in adapter._shared_bursts, timeout=10, what='B held as a batch')
+    runner._draining = True
+    release.set()
+    await async_wait_until(lambda: all(live.task.done() for live in authority.sessions.values() if live.task),
+                           timeout=10, what='the drain to end')
+    await asyncio.sleep(0)  # the drain's done-callbacks
+    assert key in adapter._shared_bursts and not caller.done()
+    assert not any('not accepting' in line for line in log)
+    runner._draining = False
+    _flush(adapter, key, adapter._shared_bursts[key])  # intact: when its window elapses it runs
+    await asyncio.wait_for(caller, 10)
+    await async_wait_until(lambda: 'turn B' in log and not adapter._background_tasks, timeout=10, what='B ran')
+    await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('command', ['/stop', '/new'])
+async def test_stop_or_new_during_an_automation_turn_discards_the_held_batch(monkeypatch, tmp_path, command):
+    from gateway.session_ingress_burst import holds_busy_burst
+    board, runner, adapter, authority, log, release, key = await _automation_rig(monkeypatch, tmp_path)
+    monkeypatch.setattr(runner, '_read_user_config', lambda: {'approvals': {'destructive_slash_confirm': False}})
+    caller = await _receive(adapter, _event(adapter, board, tmp_path, 4001, 'B'))
+    await async_wait_until(lambda: key in adapter._shared_bursts, timeout=10, what='B held as a batch')
+    await adapter.handle_message(_event(adapter, board, tmp_path, 4002, command))
+    await asyncio.wait_for(caller, 10)
+    assert not holds_busy_burst(adapter, key), 'the command did not discard the held batch'
+    release.set()
+    await async_wait_until(lambda: not runner._is_session_running(key), timeout=10, what='the turn to end')
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turns closed')
+    assert not holds_busy_burst(adapter, key) and 'turn B' not in log
+    await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
 async def test_idle_message_makes_no_reaction_calls(monkeypatch, tmp_path):
     from gateway.platforms.base import SendResult
     from gateway.session import build_session_key

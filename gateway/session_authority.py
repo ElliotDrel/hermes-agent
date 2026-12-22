@@ -497,6 +497,8 @@ class SessionAuthority:
         if live.task is None or live.task.done():
             live.task = asyncio.create_task(self._drain(ref))
             live.task.add_done_callback(_log_drain_failure)
+            from gateway.session_ingress_burst import release_drained_route
+            live.task.add_done_callback(partial(release_drained_route, self.runner, live))
             from gateway.session_runtime_workers import persist_work_count
             live.task.add_done_callback(lambda task: persist_work_count(self, task))
 
@@ -1361,7 +1363,7 @@ class SessionAuthority:
                     continue
                 from gateway.session_retirement import retire_at_idle
                 retire_at_idle(self, ref, live)
-                return
+                return True  # ran dry, so the route is idle; a paused drain returns None
             admission_id = row['admission_id']
             from gateway.run_plugin_injection import admission_turn_scope
             try:
