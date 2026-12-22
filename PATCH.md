@@ -36,6 +36,31 @@ automation tests fail on the base.
 Upstream status: upstream holds the full window too, so this is an upstream PR candidate.
 Rollback: revert the 036 commit; windows are then held to their full length again.
 
+## HERMES-FORK-035: Windows gateway starts through its own Scheduled Task
+
+Intent: a gateway started from an agent session is a child of that session's Job
+Object and dies when the session closes; one started by `schtasks /Run` is outside
+it. Rule: when this home's own Scheduled Task is verified and enabled, a start runs
+it. In every other case (no task, Startup entry, disabled, another home or account,
+a customised registration, a missing launcher) the gateway starts directly, as before.
+
+Behaviour: `/Run` is repeated once, because `IgnoreNew` drops it while the previous
+launcher is still exiting. The gateway starts directly only when Windows refused every
+request, never after an accepted or timed-out one, which could start two. When the task
+cannot be read at all, `restart` refuses before it stops anything, and a start with
+the gateway down goes directly with a warning.
+Limits: gateways that an update cannot map to a profile, and a paused gateway whose
+old process is still alive, still use the detached restart watcher.
+
+Approval: Elliot, 2026-12-20. Touchpoints: hermes_cli/gateway_windows_launch.py
+(`resolve_task` over `discover_existing_gateway_service`, `launch_gateway`),
+gateway_windows.py (`start`, `restart`, `install --start-now`, Startup fallback),
+update_cmd_windows.py (cold starts, and paused profiles whose old process is gone).
+Tests: tests/hermes_cli/test_gateway_windows_task_launch.py and the task cases in
+test_gateway_job_teardown_live.py, which fail on the base.
+Upstream status: #173665 (first version `7b0a9016313`, geofflosophy); retire when upstream
+ships the same behaviour. Rollback: revert the 035 commit.
+
 ## HERMES-FORK-034: Gate gateway heartbeats with a profile script
 
 Approval: Elliot, 2026-12-20, D4.1. Intent: avoid model turns when a local
