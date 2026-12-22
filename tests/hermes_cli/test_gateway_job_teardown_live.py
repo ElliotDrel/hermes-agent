@@ -34,8 +34,13 @@ import sys
 import time
 from ctypes import wintypes
 from pathlib import Path
+from xml.sax.saxutils import escape
 
+import psutil
 import pytest
+
+from hermes_cli import gateway_windows as gw
+from hermes_cli.gateway_runtime_service import _windows_task_name
 
 pytestmark = pytest.mark.platforms("windows")  # native Windows only
 
@@ -391,3 +396,107 @@ class TestResumeVerificationLive:
             f"(#48820). Printed:\n{text}"
         )
         assert "could not be verified" in text
+
+
+def _launcher_children(launcher):
+    # A slow interpreter may still be importing when teardown starts, before gateway.pid exists.
+    for proc in psutil.process_iter(["name"]):
+        if (proc.info["name"] or "").lower() == "wscript.exe":
+            with contextlib.suppress(psutil.NoSuchProcess, psutil.AccessDenied):
+                if str(launcher) in proc.cmdline():
+                    yield from proc.children(recursive=True)
+
+
+def _reap_test_gateway(home, launcher, children):
+    children.extend(_launcher_children(launcher))
+    for pid in gw._live_gateway_pids(home=home):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            children.append(psutil.Process(pid))
+    for proc in reversed(children):
+        with contextlib.suppress(psutil.NoSuchProcess):
+            if proc.is_running():
+                proc.kill()
+                proc.wait(timeout=15)
+
+
+def _remove_disposable_task(home, launcher, name):
+    # Disable new triggers before snapshotting. /End alone can orphan the interpreter.
+    children = []
+    try:
+        gw._exec_schtasks(["/Change", "/TN", name, "/Disable"])
+        children.extend(_launcher_children(launcher))
+    finally:
+        try:
+            code, out, err = gw._exec_schtasks(["/Delete", "/TN", name, "/F"])
+        finally:
+            _reap_test_gateway(home, launcher, children)
+    assert code == 0, (out, err)
+    assert not gw.is_task_registered()
+
+
+@pytest.fixture
+def disposable_task(tmp_path, monkeypatch, request):
+    home = tmp_path / "gateway-home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_GATEWAY_INSTALL_START_ON_LOGIN", "0")
+    name = gw.get_task_name()
+    assert name == _windows_task_name(home)
+    assert name.startswith("Hermes_Gateway_")
+    user = subprocess.check_output(["whoami"], text=True).strip()
+    launcher = gw._write_task_script().with_suffix(".vbs")
+    xml = gw._build_scheduled_task_xml(name, launcher, user).replace(
+        "</LogonTrigger>", f"<UserId>{escape(user)}</UserId></LogonTrigger>"
+    )
+    path = home / "task.xml"
+    path.write_text(xml, encoding="utf-16")
+    assert not gw.is_task_registered()
+    code, out, err = gw._exec_schtasks(["/Create", "/TN", name, "/XML", str(path)])
+    if code and gw._is_access_denied(err or out):
+        pytest.skip(f"Task creation refused ({code}): {err or out}")
+    assert code == 0, (out, err)
+    # Pytest reports a finalizer error separately from the test's original failure.
+    request.addfinalizer(lambda: _remove_disposable_task(home, launcher, name))
+    return home, name
+
+
+def _running_gateway(home, *, not_pid=None):
+    def new_pids():
+        return [p for p in gw._live_gateway_pids(home=home) if p != not_pid]
+
+    assert _wait_for(new_pids, timeout_s=90), gw.query_task_status()
+    return psutil.Process(next(iter(new_pids())))
+
+
+_RESUME_DRIVER = (
+    "import subprocess, sys; "
+    "from hermes_cli.update_cmd_windows import _relaunch_paused_gateways; "
+    "old = subprocess.Popen([sys.executable, '-c', 'pass']); old.wait(); "
+    "launched, _ = _relaunch_paused_gateways({'default': old.pid}, [], {}); assert launched"
+)
+
+
+@pytest.mark.spawns_gateway_lookalike  # Isolated home, owned task and identity-checked teardown.
+@pytest.mark.parametrize("entry", ["start", "restart", "update_resume"])
+def test_task_started_gateway_survives_the_starting_job_closing(disposable_task, entry):
+    home, name = disposable_task
+    before = None
+    if entry == "restart":
+        assert gw._exec_schtasks(["/Run", "/TN", name])[0] == 0
+        before = _running_gateway(home)
+    argv = {
+        "start": [sys.executable, "-m", "hermes_cli.main", "gateway", "start"],
+        "restart": [sys.executable, "-m", "hermes_cli.main", "gateway", "restart"],
+        "update_resume": [sys.executable, "-c", _RESUME_DRIVER],
+    }[entry]
+    k = _kernel32()
+    job = _make_kill_on_close_job(k, allow_breakaway=False)
+    try:
+        driver = _start_driver_in_job(k, job, argv)
+        assert driver.wait(timeout=180) == 0
+        gateway = _running_gateway(home, not_pid=before.pid if before else None)
+    finally:
+        assert k.CloseHandle(job)
+    with pytest.raises(psutil.TimeoutExpired):
+        gateway.wait(timeout=3)
+    assert gateway.is_running() and gateway.pid in gw._live_gateway_pids(home=home)
