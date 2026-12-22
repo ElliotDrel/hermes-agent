@@ -3,6 +3,47 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-034: Gate gateway heartbeats with a profile script
+
+Approval: Elliot, 2026-12-20, D4.1. Intent: avoid model turns when a local
+condition is false. `/heartbeat every <interval> --gate <script> <prompt>` runs
+a script under `HERMES_HOME/scripts` before each tick, with cron's provisional
+wake contract: exit zero with `{"wakeAgent": false}` as the last non-empty
+stdout line spends the tick silently; any other success appends the scanned
+output (8,000 characters max); a crash, timeout or missing script fails open
+with a fixed note. See the [heartbeat guide](website/docs/user-guide/features/heartbeat.md).
+
+Scope is the messaging gateway only. A gate is set only by an explicitly
+configured gateway admin in a messaging chat; the CLI, TUI, Desktop and local
+chats refuse `--gate` and leave the current heartbeat unchanged. `hermes pause`
+holds the script as well as the turn on both delivery paths. Only the
+gateway poller runs a gate: `HeartbeatManager.due_prompt` never claims a gated
+schedule, so a viewer's `due_prompt` RPC, the classic CLI watchdog and the TUI
+poller cannot run it ungated, and `_heartbeat_poll_watch` does not stand down
+for a viewer when the schedule is gated. `set_gated` is not in the viewer
+`session.automation` call table. The poller starts the script on a dedicated
+thread pool (`cron/scheduler_script.py` caps it at 10 seconds) and claims on a
+later poll. The result is bound to the exact schedule it ran for and expires
+after two poll intervals. The `gate` field of the `heartbeat:<session_id>`
+`state_meta` row (omitted when empty) is read by an external watchdog.
+
+Residual: a classic CLI attached to a local chat whose gated tick the poller
+runs does not paint that turn (it paints only turns it submits). A CLI or TUI
+process outside a gateway never runs a gated schedule. `HeartbeatManager.set`
+now takes `_CLAIM_LOCK` like pause and resume, so a viewer-thread replacement
+cannot be overwritten by a claim, and gateway-thread calls can wait on it.
+
+Windows verification: heartbeat, viewer automation, cron script, slash-command and
+TUI heartbeat suites, 28 files: 281 passed, 17 POSIX/Linux skips, 2 failed
+(`test_authority_automation.py` probes spawn a subprocess whose scrubbed
+environment makes `import asyncio` fail with WinError 10106, before any Hermes
+code runs). `scripts/check` reports the same four failing checks and 46 health
+findings as `origin/live`, none in the changed files.
+
+Upstream status: generic, upstreamable. Rollback: clear gated heartbeats
+before reverting the feature commit. Older versions ignore the gate and would
+run those schedules unconditionally.
+
 ## HERMES-FORK-033: Refresh gateway identity on every status write
 
 Intent: a reused `gateway_state.json` must identify the current gateway so
