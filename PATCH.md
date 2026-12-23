@@ -74,7 +74,13 @@ the gateway down goes directly with a warning.
 Limits: gateways that an update cannot map to a profile, and a paused gateway whose
 old process is still alive, still use the detached restart watcher.
 
-Approval: Elliot, 2026-12-20. Touchpoints: hermes_cli/gateway_windows_launch.py
+Priority: the task is registered with priority 4, like a directly started process. The
+template's old value, 7, also means low disk priority: beside one busy program, 250 small
+database reads took over 19 seconds instead of 0.3, the likely cause of the watchdog exit on
+2026-12-22. An older task is not repaired on its own, because the repair deletes the task
+before it creates the new one: run `hermes gateway install`.
+
+Approval: Elliot, 2026-12-20; priority 2026-12-23. Touchpoints: hermes_cli/gateway_windows_launch.py
 (`resolve_task` over `discover_existing_gateway_service`, `launch_gateway`),
 gateway_windows.py (`start`, `restart`, `install --start-now`, Startup fallback),
 update_cmd_windows.py (cold starts, and paused profiles whose old process is gone).

@@ -605,9 +605,8 @@ def _resolve_task_user() -> str | None:
 
 def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | None) -> str:
     """Task Scheduler XML with safe long-running defaults. ``launcher_path`` is the console-less
-    ``.vbs`` run via ``wscript.exe`` (see ``_build_gateway_vbs_script`` for why not cmd.exe).
-
-    See #45599.
+    ``.vbs`` run via ``wscript.exe`` (see ``_build_gateway_vbs_script`` for why not cmd.exe). See #45599.
+    Priority 4 matches a direct start; the default 7 also means low disk priority, which stalls database reads.
     """
     user_principal = f"\n      <UserId>{escape(user)}</UserId>" if user else ""
     return f"""<?xml version="1.0" encoding="UTF-16"?>
@@ -644,7 +643,7 @@ def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | N
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>4</Priority>
     <RestartOnFailure>
       <Interval>{_TASK_RESTART_INTERVAL}</Interval>
       <Count>{_TASK_RESTART_COUNT}</Count>

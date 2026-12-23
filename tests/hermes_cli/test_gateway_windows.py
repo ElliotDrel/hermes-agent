@@ -650,6 +650,13 @@ _PRE_HARDENING_TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 """
 
 
+def test_scheduled_task_does_not_run_the_gateway_at_background_priority():
+    """Task Scheduler priorities 7 to 10 also mean low disk priority, which stalls the gateway's database
+    reads while another program is busy."""
+    xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", Path(r"C:\hermes\gateway.vbs"), r"PC\me")
+    assert int(gateway_windows._task_xml_leaf_values(xml)["Task/Settings/Priority"]) < 7
+
+
 def test_scheduled_task_drift_names_missing_hardening_leaves(monkeypatch):
     """A pre-hardening registration is reported leaf by leaf, and the report is what
     ``hermes gateway status`` prints together with the ``hermes gateway install`` repair hint."""
