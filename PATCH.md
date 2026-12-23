@@ -428,8 +428,14 @@ automation turn beside a waiting input still shows its own message until it ends
 The base adapter parks before processing hooks, so only replay claims the input
 and records its outcome. A failed replay or clean shutdown clears waiting marks.
 The queue remains in memory. A crash can leave reactions behind and recovery
-still depends on enabled backfill, scan coverage and claim limits. Gate duration
-and durable FIFO ordering are unchanged.
+still depends on enabled backfill, scan coverage and claim limits. Durable FIFO
+ordering is unchanged. The gate waits for resumed turns and warm-up, not for the
+missed-message scan: parked input replays in arrival order, so waiting for the scan
+never put a missed message ahead of a newer one, it only held every chat for the
+full 30 s. While a scan runs, replies do not advance the per-channel recovery
+cursors, so the scan still finds an older missed message in a chat that is already
+answering (`adapter.py` `_ensure_missed_message_backfill_task`,
+`_record_discord_response`; tests in test_discord_missed_message_backfill.py).
 Touchpoints: gateway/platforms/base.py, gateway/run_inbound.py, gateway/run_startup.py
 and plugins/platforms/discord/adapter_reactions.py. Tests in
 tests/gateway/test_discord_receipt_reactions.py cover parked and late-flushed

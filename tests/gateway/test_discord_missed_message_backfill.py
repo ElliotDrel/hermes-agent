@@ -589,6 +589,58 @@ async def test_stored_cursor_cannot_widen_scan_window_or_leak_into_threads(adapt
     assert thread.seen_after[-1] == window_floor
 
 
+@pytest.mark.asyncio
+async def test_live_reply_during_a_scan_does_not_hide_an_older_missed_message(adapter, monkeypatch):
+    """The scan walks channels one after another. A live message answered in a channel it has not
+    reached yet must not move that channel's cursor past the message missed before it."""
+    from gateway.platforms.base import SendResult
+
+    class History(FakeChannel):
+        def history(self, *, after, **_kwargs):
+            floor = 0 if isinstance(after, dt.datetime) else after.id
+
+            async def _gen():
+                if self.id == 1:  # still reading the first channel: the live turn finishes now
+                    adapter._record_discord_message_seen(live, status="processing")
+                    await asyncio.to_thread(adapter._record_discord_response, reply_to=str(live.id), final=True,
+                                            result=SendResult(success=True, message_id="1"), content="done")
+                for message in self._history_messages:
+                    if message.id > floor:
+                        yield message
+            return _gen()
+
+    now = (int(datetime.now(dt.UTC).timestamp() * 1000) - 1420070400000) << 22
+    second = History(channel_id=2)
+    missed, live = (make_message(message_id=now + i, channel=second) for i in (1, 2))
+    second._history_messages = [live, missed]  # Discord returns the newest first
+    channels = {1: History(channel_id=1), 2: second}
+    adapter._client.get_channel = channels.get
+    monkeypatch.setenv("DISCORD_REQUIRE_MENTION", "false")
+    monkeypatch.setattr(adapter, "_missed_message_backfill_channels", lambda: {"1", "2"})
+
+    await adapter._ensure_missed_message_backfill_task()
+
+    assert [call.args[0].id for call in adapter._handle_message.await_args_list] == [missed.id]
+
+
+@pytest.mark.asyncio
+async def test_startup_opens_to_messages_while_the_missed_message_scan_still_runs(adapter, monkeypatch):
+    from gateway.config import GatewayConfig
+    from gateway.run import GatewayRunner
+
+    monkeypatch.setattr(adapter, "_run_missed_message_backfill", asyncio.Event().wait)
+    runner = GatewayRunner(GatewayConfig())
+    runner._startup_restore_in_progress = True
+    adapter.gateway_runner = runner
+    scan = adapter._ensure_missed_message_backfill_task()
+    try:
+        await asyncio.wait_for(runner._finish_startup_restore(), 5)
+        assert not scan.done()
+        assert runner._startup_restore_in_progress is False
+    finally:
+        scan.cancel()
+
+
 def _merged_backfill_adapter(adapter, monkeypatch, messages):
     async def fake_candidates(_channels):
         for message in messages:

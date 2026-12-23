@@ -2441,13 +2441,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             return task
         task = asyncio.create_task(self._run_missed_message_backfill())
         self._missed_message_backfill_task = task
-        runner = getattr(self, "gateway_runner", None)
-        if runner is not None and getattr(runner, "_startup_restore_in_progress", False):
-            tasks = getattr(runner, "_startup_restore_tasks", None)
-            if tasks is None:
-                tasks = []
-                runner._startup_restore_tasks = tasks
-            tasks.append(task)
         return task
 
     async def _finish_recovery_scan(self, scan_id: str, status: str, counts: dict, error: Optional[str] = None) -> None:
@@ -2941,7 +2934,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 ),
             )
         self._with_discord_recovery_db(_op)
-        if completed:
+        # A running scan may not have reached this channel: moving its cursor now would skip, for good,
+        # an older missed message there. The first reply after the scan moves it instead.
+        scan = self._missed_message_backfill_task
+        if completed and (scan is None or scan.done()):
             def _channel_for_message(conn):
                 row = conn.execute(
                     "SELECT COALESCE(thread_id, channel_id) FROM discord_messages "
