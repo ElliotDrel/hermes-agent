@@ -278,6 +278,34 @@ async def test_message_held_during_an_automation_turn_starts_when_it_ends_after_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('prompt', ['question', 'approval'])
+async def test_typed_answer_to_a_waiting_prompt_skips_the_hold_window(monkeypatch, tmp_path, prompt):
+    """The running turn waits for this very message, so it cannot go idle and release the batch: the
+    answer must not sit out the 30s window."""
+    from tools import clarify_gateway
+    from tools.approval import _gateway_queues
+    from tools.approval_gateway_wait import _ApprovalEntry
+    board, runner, adapter, authority, log, release, key = await _automation_rig(monkeypatch, tmp_path)
+    if prompt == 'question':
+        entry = clarify_gateway.register('q1', key, 'Which one?', None)
+    else:
+        entry = _ApprovalEntry({'command': 'rm -rf build'})
+        _gateway_queues.setdefault(key, []).append(entry)
+    try:
+        caller = await _receive(adapter, _event(adapter, board, tmp_path, 4001, 'yes'))
+        await async_wait_until(entry.event.is_set, timeout=10, what='the answer to reach the prompt')
+        await asyncio.wait_for(caller, 10)
+    finally:
+        clarify_gateway.clear_session(key)
+        _gateway_queues.pop(key, None)
+    release.set()
+    await async_wait_until(lambda: 'send reply tick' in log and not adapter._background_tasks,
+                           timeout=10, what='the turn closed')
+    assert 'turn yes' not in log, 'the answer also ran as a turn'
+    await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
 async def test_a_failed_download_releases_the_batch_behind_it(monkeypatch, tmp_path):
     """The idle route closed a batch whose only download then fails: no turn follows it, so a message
     sent meanwhile must start now, not when its own 30s window ends."""

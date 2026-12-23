@@ -205,11 +205,20 @@ def _track(adapter, task):
     return task
 
 
+def _prompt_waits(session_key):
+    """The running turn is blocked on this chat's answer (a question or an approval)."""
+    from tools.approval import has_blocking_approval
+    from tools.clarify_gateway import has_pending
+    return has_pending(session_key) or has_blocking_approval(session_key)
+
+
 def _arm(adapter, session_key, burst):
     if burst.timer is not None:
         burst.timer.cancel()
     delay = max(0.0, min(burst.last_ts + adapter._busy_text_debounce_seconds,
                          burst.first_ts + adapter._busy_text_hard_cap_seconds) - time.monotonic())
+    if _prompt_waits(session_key):
+        delay = 0.0  # that turn cannot end before it gets this input
 
     async def fire():
         await asyncio.sleep(delay)

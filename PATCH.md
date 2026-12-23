@@ -577,6 +577,8 @@ reactions. Busy same-sender user messages merge across text, images, captions an
 attachments through the existing sliding busy-burst window (closed early once the conversation
 goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
 `display.busy_text_hard_cap_seconds: 3600`.
+While the running turn waits for an answer (a question or an approval) nothing is held
+(`_prompt_waits`): the message may be that answer, and the turn cannot end without it.
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
 (or drop), preserving receipt order even when downloads complete out of order.
