@@ -6190,6 +6190,20 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 return _Snowflake(int(_ref_mid))
         return None
 
+    def _reply_context(self, message: Any) -> dict[str, Optional[str]]:
+        """``reply_to_*`` fields of *message*, all from its own payload: known on receipt, before any download."""
+        reference = getattr(message, "reference", None)
+        if not reference:
+            return {}
+        quoted = reference.resolved
+        text = getattr(quoted, "content", None) or None
+        if text and getattr(quoted, "author", None) == self._client.user:
+            from gateway.response_metadata import strip_response_metadata_footer
+            text = strip_response_metadata_footer(text) or None
+        if is_discord_draft_message(text or ""):
+            text = None
+        return {"reply_to_message_id": str(reference.message_id), "reply_to_text": text}
+
     async def _handle_message(
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
@@ -6405,24 +6419,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
-        reply_to_id = None
-        reply_to_text = None
-        if message.reference:
-            reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved:
-                reply_to_text = getattr(message.reference.resolved, "content", None) or None
-                if reply_to_text and getattr(message.reference.resolved, "author", None) == self._client.user:
-                    from gateway.response_metadata import strip_response_metadata_footer
-                    reply_to_text = strip_response_metadata_footer(reply_to_text) or None
-                if is_discord_draft_message(reply_to_text or ""):
-                    reply_to_text = None
         event = MessageEvent(
             text=event_text, message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.id), media_urls=media_urls, media_types=media_types,
             media_text_inlined=media_text_inlined,
-            reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context,
+            channel_context=_channel_context, **self._reply_context(message),
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]

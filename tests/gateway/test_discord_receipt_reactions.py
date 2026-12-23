@@ -220,6 +220,64 @@ async def test_idle_turn_end_waits_for_a_reserved_download_then_starts_the_whole
     await asyncio.to_thread(authority.db.close)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case,messages,batches', [
+    # (id, replied-to message, fate of its download); batches: (ids, quote)
+    ('split', [(5001, None, 'ready'), (5002, 'x', 'slow'), (5003, 'y', 'ready'), (5004, None, 'ready')],
+     [(['5001', '5002'], 'x'), (['5003', '5004'], 'y')]),
+    ('dropped', [(5001, 'x', 'dropped'), (5002, None, 'ready'), (5003, 'y', 'ready')], [(['5002', '5003'], 'y')]),
+])
+async def test_replies_to_different_messages_split_the_batch_on_receipt(monkeypatch, tmp_path, case, messages, batches):
+    """A turn has room for one quote. The batch is chosen (and numbered) on receipt, before a reply's
+    download ends, so the quote must count from then; a dropped reply no longer holds the batch's quote."""
+    from gateway.session_results import execution_result
+    import gateway.session as gateway_session
+
+    monkeypatch.setattr(gateway_session, '_discord_tools_loaded', lambda: True)
+    board = Board()
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board)
+    adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = 30, 3600
+    running, finish, turns = asyncio.Event(), asyncio.Event(), []
+
+    async def turn(event, source, quick_key, run_generation):
+        turns.append((event.message_ids(), event.reply_to_message_id, event.reply_to_text))
+        if event.text == 'A':
+            running.set()
+            await finish.wait()
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    await (await _receive(adapter, _event(adapter, board, tmp_path, 5000, 'A')))
+    await asyncio.wait_for(running.wait(), 10)
+
+    slow, callers = [], []
+    for mid, target, fate in messages:
+        event = _event(adapter, board, tmp_path, mid, f'text {mid}', photo=fate != 'ready')
+        if target:
+            event.reply_to_message_id, event.reply_to_text = target, f'quoted {target}'
+            event.raw_message.reference = SimpleNamespace(
+                message_id=target, resolved=SimpleNamespace(content=f'quoted {target}', author=None))
+        if fate == 'ready':
+            callers.append(await _receive(adapter, event))
+            continue
+        adapter._acknowledge_receipt(event.raw_message, event.source)  # its download is still running
+        if fate == 'dropped':
+            adapter.on_messages_dropped(event.source, [str(mid)])
+        else:
+            slow.append(event)
+    await adapter.flush_reactions()
+    shown = [{next(iter(board.shown[int(mid)] & set(N)), None) for mid in ids} for ids, _ in batches]
+    assert shown == [{N[i]} for i in range(len(batches))], 'each turn has its own number'
+
+    finish.set()
+    callers += [asyncio.create_task(adapter.handle_message(event)) for event in slow]
+    await asyncio.wait_for(asyncio.gather(*callers), 10)
+    await async_wait_until(lambda: len(turns) == 1 + len(batches), timeout=10, what='every batch ran')
+    assert turns[1:] == [(ids, target, f'quoted {target}') for ids, target in batches]
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turns closed')
+    await asyncio.to_thread(authority.db.close)
+
+
 async def _automation_rig(monkeypatch, tmp_path):
     """A route that ran a human turn, then an automation turn (``tick``) that parks until released."""
     from gateway.platforms.event import MessageEvent

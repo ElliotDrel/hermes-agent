@@ -580,6 +580,13 @@ goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
 (or drop), preserving receipt order even when downloads complete out of order.
+A merged turn keeps one quote (`reply_to_*`), so replies to different messages become separate turns
+in order, and a plain message joined by a reply takes its quote. Ported from upstream a577a59ab5d and
+766d491e9ae (drop our copies when upgrading past them). Fork part: the batch and its number are chosen on
+receipt, so the reservation stub carries the quote (`DiscordAdapter._reply_context`, also used for the
+final event) and `_fits` compares every message the batch still holds, not only its head; a dropped
+reply stops counting. The 0.6s idle batch (`_enqueue_text_event`) follows the same rule. A reply whose
+quoted text Discord does not provide carries no quote, as before, and never splits a batch.
 Each burst commits as one FIFO turn. With `discord.reactions`, every message in the
 open batch gets ⏳ plus the same stable batch number (1️⃣ through 🔟; beyond ten, ⏳ only).
 Window close removes ⏳; turn start or drop removes all its marks. Numbers reset once

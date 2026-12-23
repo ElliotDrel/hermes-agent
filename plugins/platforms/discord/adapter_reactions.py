@@ -27,6 +27,7 @@ class DiscordReactionsMixin:
     _record_discord_processing_start: Any
     _record_discord_processing_complete: Any
     _source_session_key: Any
+    _reply_context: Any
     _active_sessions: Any
     _background_tasks: Any
 
@@ -195,7 +196,8 @@ class DiscordReactionsMixin:
                 return
             if staged := self.__dict__.get("_receipt_progress", {}).get(key):
                 staged[1].add(mid)  # a later waiting input co-owns the kept Working message
-            stub = MessageEvent(text="", source=source, raw_message=message, message_id=mid)
+            stub = MessageEvent(text="", source=source, raw_message=message, message_id=mid,
+                                **self._reply_context(message))
             # A live burst would intercept the parked head on replay. Until then only
             # number the receipt; the startup queue already orders these inputs.
             burst = None

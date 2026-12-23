@@ -38,6 +38,8 @@ class _Burst:
     absorbed: list = field(default_factory=list)
     # Receipt order is retained while attachments prepare independently.
     receipts: dict = field(default_factory=dict)
+    # Each reserved message as it was on receipt: sender and quote are known before its downloads.
+    stubs: dict = field(default_factory=dict)
     prepared: asyncio.Event | None = None
     number: int | None = None
 
@@ -91,18 +93,27 @@ def release_drained_route(runner, live, _task):
         release_idle_burst(adapter, live.route)
 
 
+def _fits(adapter, burst, event):
+    """One turn keeps one sender and one quote. A reserved batch merges only when it commits, so its
+    head shows neither a later member's quote nor that a member was dropped: ask every member it holds."""
+    if burst.prepared is None:
+        return adapter._can_merge_text_debounce_events(burst.head, event)
+    return burst.head.same_burst_sender(event) and not any(
+        (member or burst.stubs[mid]).reply_context_conflicts(event) for mid, member in burst.receipts.items())
+
+
 def reserve_busy_receipt(adapter, event, session_key):
     """Reserve membership before downloads; the existing holder owns both timer and batch number."""
     bursts = _state(adapter, '_shared_bursts')
     burst = bursts.get(session_key)
-    if burst is not None and (burst.prepared is None or not adapter._can_merge_text_debounce_events(burst.head, event)):
+    if burst is not None and (burst.prepared is None or not _fits(adapter, burst, event)):
         _flush(adapter, session_key, burst)
         burst = None
     now = time.monotonic()
     if burst is None:
         burst = bursts[session_key] = _Burst(event, asyncio.get_running_loop().create_future(), now, now,
                                            prepared=asyncio.Event())
-    burst.receipts[str(event.message_id)] = None
+    burst.receipts[str(event.message_id)], burst.stubs[str(event.message_id)] = None, event
     burst.prepared.clear()
     _state(adapter, '_shared_burst_receipts')[str(event.message_id)] = burst
     burst.last_ts = now
@@ -164,8 +175,7 @@ async def dispatch_busy_burst(adapter, event, session_key):
         return await _accepted(adapter, reserved, event)
     kind, bursts = _kind(adapter, event), _state(adapter, '_shared_bursts')
     while (burst := bursts.get(session_key)) is not None:
-        if kind is not None and kind == _kind(adapter, burst.head) and adapter._can_merge_text_debounce_events(
-                burst.head, event):
+        if kind is not None and kind == _kind(adapter, burst.head) and _fits(adapter, burst, event):
             if burst.prepared is not None:
                 burst.receipts[str(event.message_id)] = event
                 if all(item is not None for item in burst.receipts.values()):

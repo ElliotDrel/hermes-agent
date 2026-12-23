@@ -486,7 +486,9 @@ message restarts the batch window (`display.busy_text_debounce_seconds`); when t
 the ⏳ is removed and the number stays until the batch starts running, when all its reactions are
 removed. The window also closes as soon as the running turn ends and nothing else is queued ahead
 (HERMES-FORK-036), so the batch starts at once; an attachment still downloading delays it only until
-that download finishes. A message sent while the bot is idle gets no reaction.
+that download finishes. A batch keeps one quoted message: a plain message followed by a reply keeps
+the quote, and a reply to a different message starts the next batch with its own number. A message
+sent while the bot is idle gets no reaction.
 
 While the gateway restores sessions, even the first message waits. With
 `discord.reactions` enabled, each receipt gets a queue number (up to ten, then ⏳ only).

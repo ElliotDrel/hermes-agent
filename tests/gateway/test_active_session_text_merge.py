@@ -36,6 +36,7 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
+from tests.waiting import async_wait_until
 
 
 def _make_event(
@@ -241,6 +242,25 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
     assert await adapter._flush_text_debounce_now(session_key) is True
     queued = adapter._pending_messages[session_key]
     assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
+
+
+@pytest.mark.asyncio
+async def test_idle_text_batch_keeps_each_reply():
+    """The short batch of an idle chat follows the same rule: a plain message joined by a reply takes
+    its quote, and a reply to another message is dispatched after it, as its own turn."""
+    adapter = _make_adapter()
+    adapter._text_batch_delay_seconds, adapter._pending_text_batches, adapter._pending_text_batch_tasks = 0.01, {}, {}
+    dispatched = []
+
+    async def dispatch(event):
+        dispatched.append((event.text, event.reply_to_message_id, event.reply_to_text))
+    adapter._dispatch_text_batch = dispatch
+    for text, target in (("one", None), ("two", "x"), ("three", "y")):
+        event = _make_event(text)
+        event.reply_to_message_id, event.reply_to_text = target, target and f"quoted {target}"
+        adapter._enqueue_text_event(event)
+    await async_wait_until(lambda: len(dispatched) == 2, timeout=5, what="both batches dispatched")
+    assert dispatched == [("one\ntwo", "x", "quoted x"), ("three", "y", "quoted y")]
 
 
 @pytest.mark.asyncio
