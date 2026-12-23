@@ -4,6 +4,7 @@ Real ``_run_agent`` turns, the real queued-follow-up handoff and the adapter's d
 against fakes; no live Discord. Progress cleanup never changes what the model receives."""
 import asyncio
 import copy
+import threading
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,6 +17,7 @@ from tests.gateway.test_composed_progress_lifecycle import (
     LifecycleAdapter, composed_config, install_configured_runner, make_context, start_compositor,
 )
 from tests.gateway.test_run_cleanup_progress import _make_runner
+from tests.waiting import async_wait_until
 
 
 @pytest.mark.asyncio
@@ -90,17 +92,53 @@ async def test_actual_turn_chain_owns_progress_and_preserves_input(monkeypatch, 
 
 
 @pytest.mark.asyncio
-async def test_stop_command_ends_the_working_status_and_keeps_the_activity():
-    """/stop retires the run's generation before its result exists."""
-    from gateway.run_turn_bubble_cleanup import mark_stopped_progress
-    adapter = LifecycleAdapter()
-    ctx, turn = make_context(_make_runner(adapter), adapter)
-    compositor = await start_compositor(turn)
-    compositor.publish_activity("terminal: build")
-    ctx._run_still_current = lambda: False
-    await mark_stopped_progress(ctx)
+async def test_stop_command_ends_the_working_status_and_keeps_the_activity(monkeypatch, tmp_path):
+    """/stop through the adapter's command path: it retires the run and cancels the turn's task."""
+    release = threading.Event()
+
+    class Agent:
+        def __init__(self, **kwargs):
+            self.tools = []
+            self.tool_progress_callback = None
+
+        def interrupt(self, *args, **kwargs):
+            release.set()
+
+        def run_conversation(self, message, conversation_history=None, **kwargs):
+            self.tool_progress_callback("tool.started", "terminal", "build", {"command": "build"})
+            release.wait(20)
+            return {"final_response": "", "messages": [], "interrupted": True, "completed": False}
+
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(), Agent)
+    runner._draining = False
+    source = SessionSource(platform=Platform.DISCORD, chat_id="thread")
+    first = MessageEvent(text="first input", source=source, message_id="first")
+    key = adapter._event_session_key(first)
+
+    async def handler(event):
+        if event.get_command() == "stop":  # what _handle_stop_command does for a running agent
+            event.accept_interrupt()
+            await runner._interrupt_and_clear_session(
+                key, source, interrupt_reason="stop", invalidation_reason="stop_command_handler")
+            return "Stopped."
+        result = await runner._run_agent(
+            message=event.text, context_prompt="", history=[], source=source, session_id="session",
+            session_key=key, run_generation=runner._begin_session_run_generation(key))
+        return result["final_response"]
+
+    adapter._message_handler = handler
+    try:
+        await adapter.handle_message(first)
+        await async_wait_until(lambda: any("build" in edit["content"] for edit in adapter.edits),
+                               timeout=10, what="activity shown")
+        await adapter.handle_message(MessageEvent(text="/stop", source=source, message_id="stop"))
+        await async_wait_until(lambda: "Stopped" in adapter.edits[-1]["content"], timeout=10, what="stopped status")
+    finally:
+        release.set()
+        await adapter.cancel_background_tasks()
     last = adapter.edits[-1]["content"]
-    assert "Stopped" in last and "Working" not in last and "terminal: build" in last
+    assert "Working" not in last and "build" in last
+    assert adapter.deleted == []
 
 
 @pytest.mark.asyncio
