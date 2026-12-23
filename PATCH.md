@@ -3,6 +3,23 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-041: A Discord read with both bounds stays inside them
+
+Rule: `fetch_messages` with `before` and `after` returns only messages between the two. Discord accepts
+one bound per request and ignores `before` when both are sent, so the tool sends `after` and drops
+everything from `before` on. Order stays newest first. When the page is full and `before` was not
+reached, the result carries a `note` naming the `after` value that continues the range. Calls with one
+bound or none are unchanged, and so is the tool's schema text.
+
+Limits: one request, at most 100 messages, per call. A range that ends exactly on a full page also gets
+the note; the follow-up call then returns nothing. A read without `before` can still return a message
+that is waiting in the queue.
+
+Touchpoints: tools/discord_tool.py (`_fetch_messages`). Tests: tests/tools/test_discord_tool.py
+(`TestFetchMessages`); the two range tests fail on the base.
+Upstream status: same defect on upstream `main` when this was written; retire 041 when upstream fixes it.
+Rollback: revert the 041 commit.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the

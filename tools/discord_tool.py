@@ -348,19 +348,32 @@ def _search_members(token: str, guild_id: str, query: str, limit: int = 20, **_k
 def _fetch_messages(
     token: str, channel_id: str, limit: int = 50,
     before: Optional[str] = None, after: Optional[str] = None, **_kwargs: Any) -> str:
-    """``before``/``after`` are message snowflakes for reverse/forward pagination."""
+    """``before``/``after`` are message snowflakes for reverse/forward pagination.
+
+    Discord takes only one bound per request and ignores ``before`` when both are sent, so a range
+    is read forward from ``after`` and cut at ``before`` here.
+    """
     _validate_snowflake(channel_id, "channel_id")
     if before:
         _validate_snowflake(before, "before")
     if after:
         _validate_snowflake(after, "after")
     params: dict[str, str] = {"limit": _limit_param(limit, 50)}
-    if before:
-        params["before"] = before
     if after:
         params["after"] = after
+    elif before:
+        params["before"] = before
     messages = _discord_request("GET", f"/channels/{channel_id}/messages", token, params=params)
-    return _listing("messages", [_message_summary(msg) for msg in messages])
+    if not (before and after):
+        return _listing("messages", [_message_summary(msg) for msg in messages])
+    in_range = [_message_summary(msg) for msg in messages if int(msg["id"]) < int(before)]
+    result: dict[str, Any] = {"messages": in_range, "count": len(in_range)}
+    if in_range and len(in_range) == int(params["limit"]):  # a full page that never reached ``before``
+        newest = max((msg["id"] for msg in in_range), key=int)
+        result["note"] = (
+            f"Range may be incomplete: these are its oldest {len(in_range)} messages. "
+            f"For the rest, repeat with after={newest} and the same before.")
+    return json.dumps(result)
 
 
 def _list_pins(token: str, channel_id: str, **_kwargs: Any) -> str:

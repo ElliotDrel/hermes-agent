@@ -264,6 +264,44 @@ class TestFetchMessages:
         assert result["messages"][0]["content"] == "Hello world"
         assert result["messages"][0]["author"]["username"] == "user1"
 
+    @staticmethod
+    def _channel(newest):
+        """Discord's documented endpoint over messages 1..newest: newest first, one bound honoured.
+
+        With both bounds the real API answers as if only ``after`` had been sent.
+        """
+        def respond(method, path, token, params):
+            ids, limit = range(1, newest + 1), int(params["limit"])
+            if "after" in params:
+                page = [i for i in ids if i > int(params["after"])][:limit]
+            else:
+                page = [i for i in ids if i < int(params.get("before", newest + 1))][-limit:]
+            return [{"id": str(i), "content": f"m{i}"} for i in reversed(page)]
+        return respond
+
+    def _fetch(self, monkeypatch, newest, **kwargs):
+        monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
+        with patch("tools.discord_tool._discord_request", side_effect=self._channel(newest)):
+            result = json.loads(discord_core(action="fetch_messages", channel_id="11", **kwargs))
+        assert result["count"] == len(result["messages"])
+        return [int(m["id"]) for m in result["messages"]], result.get("note")
+
+    def test_a_range_never_returns_messages_at_or_after_before(self, monkeypatch):
+        """The ids straddle 99/100: they compare as numbers, not as text."""
+        ids, note = self._fetch(monkeypatch, 200, after="97", before="101", limit=100)
+        assert ids == [100, 99, 98]
+        assert note is None
+
+    def test_following_the_note_reads_a_long_range_without_gaps(self, monkeypatch):
+        seen, after, note = [], "10", "start"
+        while note:
+            ids, note = self._fetch(monkeypatch, 200, after=after, before="36", limit=10)
+            seen = ids + seen
+            if note:
+                after = str(ids[0])
+                assert f"after={after} " in note
+        assert seen == list(range(35, 10, -1))
+
 
 # ---------------------------------------------------------------------------
 # Action: create_thread
@@ -836,14 +874,14 @@ class TestSnowflakeValidation:
         assert f"Invalid Discord {field}" in data["error"]
         mock_req.assert_not_called()
 
+    @pytest.mark.parametrize("bound", [{"before": "1001"}, {"after": "999"}])
     @patch("tools.discord_tool._discord_request")
-    def test_valid_pagination_ids_reach_request(self, mock_req, monkeypatch):
+    def test_valid_pagination_ids_reach_request(self, mock_req, monkeypatch, bound):
         monkeypatch.setenv("DISCORD_BOT_TOKEN", "tok")
         mock_req.return_value = []
-        data = json.loads(discord_core(
-            action="fetch_messages", channel_id="11", before="1001", after="999"))
+        data = json.loads(discord_core(action="fetch_messages", channel_id="11", **bound))
         assert "error" not in data
-        assert mock_req.call_args.kwargs["params"] == {"limit": "50", "before": "1001", "after": "999"}
+        assert mock_req.call_args.kwargs["params"] == {"limit": "50", **bound}
 
 
 def test_create_thread_schema_default_matches_handler_default():
