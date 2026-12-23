@@ -44,21 +44,23 @@ Rollback: revert the 038 commit, then `hermes update` or `hermes gateway install
 
 Rule: with `updates.branch: live` in config.yaml, every plain `hermes update` (`--check` and
 `--stage` too) behaves exactly as if `--branch live` had been typed, whoever runs it. An explicit
-`--branch` or `--channel` wins. The setting belongs to the install, so it is read from the default
-root's config.yaml and `hermes -p other update` follows the same branch. A user or managed config that cannot be read,
-or a value that is not a non-empty string, stops the update before the checkout or gateway is
+`--branch` or `--channel` wins. The setting belongs to the install, so it is read once, as written, from the
+default root's config.yaml (no managed overlay, no `${VAR}`; the recorded channel is read the same way) and
+`hermes -p other update` follows the same branch. A config that cannot be read, or a value that is not a non-empty string, stops the update before the checkout or gateway is
 touched; it never falls back to `main`. Without the setting nothing changes. One line says what is followed.
 
 Limits: the desktop app passes its own `--branch` (its `updates.json` or `main`), which wins over
 the setting; keep `updates.auto_switch_parked_branch: false` beside it, which makes that update skip
 instead of leaving the branch. The update-available notice does not read the setting: it follows the
-checked-out branch, or a recorded release channel. A null value means "not set", like a missing key.
+checked-out branch, or a recorded release channel. A null value means "not set", like a missing key, an
+empty config.yaml or none at all: an update started with another HERMES_HOME goes to `main`.
 `--set-channel`, `--install-id`, `--plan`, `--list-venv-holders` and `--activate-stage` never read it.
 
 Approval: Elliot, 2026-12-22. Touchpoints: hermes_cli/main_install_repair.py
 (`_follow_configured_update_branch`), main.py (`cmd_update`, one call), config_defaults.py
-(`updates.branch`), managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
-Tests: tests/hermes_cli/test_update_configured_branch.py; the configured-branch cases fail on the base.
+(`updates.branch`). managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root) came with 037
+and now serves only the MCP trust check (tools/mcp_tool_handlers.py). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
+Tests: tests/hermes_cli/test_update_configured_branch.py, test_managed_scope.py (strict read); the configured-branch cases fail on the base.
 Upstream status: fork-only; main-tracking installs are the upstream default.
 Rollback: revert the 037 commit, or remove `updates.branch` from config.yaml.
 
