@@ -697,3 +697,36 @@ async def test_ids_owned_by_an_unresolved_durable_envelope_are_not_backfilled(ad
     assert await adapter._should_backfill_discord_message(_mentioned(adapter, 402)) is False
     assert await adapter._should_backfill_discord_message(_mentioned(adapter, 401)) is False
     assert await adapter._should_backfill_discord_message(_mentioned(adapter, 403)) is True
+
+
+@pytest.mark.asyncio
+async def test_scan_clears_what_a_dead_process_left_on_screen(adapter, monkeypatch):
+    """Queue reactions and the Working line are tracked in memory only, so the next process ends them.
+    Other people's reactions, normal answers and messages of the running process stay as they are."""
+    def reaction(emoji, me=True):
+        return SimpleNamespace(emoji=emoji, me=me)
+
+    def shown(message_id, content="x", reactions=(), author_id=42, age=60):
+        message = make_message(message_id=message_id, author_id=author_id, content=content, reactions=reactions)
+        message.created_at = datetime.now(dt.UTC) - dt.timedelta(seconds=age)
+        message.add_reaction, message.remove_reaction = AsyncMock(), AsyncMock()
+        message.edit = AsyncMock()
+        return message
+
+    header = '↪ **[message](<https://discord.com/channels/1/2/3>)** "build it"\n'
+    queue = 'Queue - **1** - 1️⃣ [message](<https://discord.com/channels/1/2/4>)\n'
+    waiting = shown(1, reactions=[reaction("⏳"), reaction("1️⃣"), reaction("👍"), reaction("2️⃣", me=False)])
+    working = shown(2, header + queue + "⏳ Working 3m · iteration 4 · terminal\n\nterminal: build", author_id=999)
+    answer = shown(3, "The status line reads:\n⏳ Working 3m · iteration 4", author_id=999)
+    current = shown(4, header + "⏳ Working 0m · iteration 1 · starting", [reaction("⏳")], author_id=999, age=-60)
+    _merged_backfill_adapter(adapter, monkeypatch, [waiting, working, answer, current])
+    monkeypatch.setattr(adapter, "_should_backfill_discord_message", AsyncMock(return_value=False))
+
+    await adapter._run_missed_message_backfill()
+    await adapter.flush_reactions()
+
+    assert [call.args[0] for call in waiting.remove_reaction.await_args_list] == ["⏳", "1️⃣"]
+    working.edit.assert_awaited_once_with(content=header + "⏹️ Interrupted by a restart\n\nterminal: build")
+    answer.edit.assert_not_awaited()
+    current.edit.assert_not_awaited()
+    current.remove_reaction.assert_not_awaited()

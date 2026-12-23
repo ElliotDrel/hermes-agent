@@ -597,7 +597,10 @@ every absorbed id are marked with the turn's outcome.
 Approval: Elliot, 2026-11-17, T3 session, change-specific manual override after
 assessment (protected: merged-message identity and the model-facing triggering line).
 Approved by Elliot 2026-11-21 in T3 session.
-Residual: numbers may remain after a gateway restart; reaction rate limits may delay marks.
+Residual: reaction rate limits may delay marks. After a crash or restart the missed-message scan
+clears what the old process left on the messages it reads: queue reactions are removed and a
+Working line becomes `⏹️ Interrupted by a restart` (`_clear_leftovers`; needs backfill, covers the
+scanned channels only).
 
 Recovery claim for merged ids: processing start upserts a `processing` row for every id the
 turn carries (the head's channel/thread/parent columns, or the restored source's), and a steer

@@ -495,6 +495,10 @@ disabled, there is no visible acknowledgment while it waits. In single-message p
 mode (`display.platforms.discord.progress_compositor: single_message`), Working appears
 when the turn starts. Consecutive queued turns can reuse that message.
 
+After a crash or restart, the [missed-message scan](#discordmissed_message_backfill) removes the
+queue reactions the old process left on the messages it reads and marks its unfinished progress
+messages as interrupted. Without that scan they stay.
+
 Disable this if you find the reactions distracting or if the bot's role doesn't have the **Add Reactions** permission.
 
 #### `discord.ignored_channels`

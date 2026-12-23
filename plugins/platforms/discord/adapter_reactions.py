@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from typing import Any
 from types import SimpleNamespace
@@ -17,6 +18,8 @@ _DISCORD_EPOCH_MS = 1420070400000
 
 _POSITIONS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟")
 _BEYOND = "⏳"
+# The live status line of a progress message, with the Queue line above it.
+_LIVE_STATUS = re.compile(r"^(?:Queue - \*\*.*\n)?⏳ Working(?:…| \d+m · ).*$", re.MULTILINE)
 
 
 class DiscordReactionsMixin:
@@ -365,6 +368,21 @@ class DiscordReactionsMixin:
             if undispatched is not None or (burst is not None and burst.receipts.get(mid) is None):
                 self.on_messages_dropped(None, [mid])
             reservations.pop(mid, None)
+
+    async def _clear_leftovers(self, message: Any) -> None:
+        """*message* predates this process: waiting marks and a Working line on it belong to a process
+        that is gone, and only its memory knew of them. Remove the marks; end the Working line."""
+        ops = [("remove", str(reaction.emoji)) for reaction in getattr(message, "reactions", ())
+               if getattr(reaction, "me", False) and str(reaction.emoji) in (_BEYOND, *_POSITIONS)]
+        if ops:
+            self._schedule_reaction(str(message.id), message, "", *ops)
+        content = getattr(message, "content", "") or ""
+        status = _LIVE_STATUS.search(content) if message.author.id == self._client.user.id else None
+        if status and (status.start() == 0 or content.startswith("↪ **[message](<")):
+            try:
+                await message.edit(content=_LIVE_STATUS.sub("⏹️ Interrupted by a restart", content, count=1))
+            except Exception as exc:  # health: allow BLE001 -- best-effort display; the scan must go on
+                logger.debug("[%s] leftover progress message not updated: %s", self.name, exc)
 
     async def _settle_reactions(self, timeout: float = 5.0) -> None:
         """Let scheduled reaction calls finish (bounded) before shutdown cancels background tasks."""

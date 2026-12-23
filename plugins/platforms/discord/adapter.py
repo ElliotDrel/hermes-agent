@@ -1218,6 +1218,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
     def __init__(self, config: PlatformConfig):
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
+        self._created_at = dt.datetime.now(dt.UTC)
         self._auto_thread_cooldown = AutoThreadCooldown()  # parent-channel 429 cooldowns (HERMES-FORK-004)
         self._ready_event = asyncio.Event()
         self._allowed_user_ids: set = set()  # For button approval authorization
@@ -2481,6 +2482,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             async for message in self._iter_missed_message_backfill_candidates(channels):
                 counts["scanned"] += 1
                 message_id = str(getattr(message, "id", ""))
+                if message.created_at < self._created_at:
+                    await self._clear_leftovers(message)
                 self._record_discord_message_seen(message, status="discovered")
                 # Live events may race this REST scan: check without claiming; ingress owns the dedup write.
                 if self._dedup.contains(message_id):
