@@ -488,6 +488,13 @@ removed. The window also closes as soon as the running turn ends and nothing els
 (HERMES-FORK-036), so the batch starts at once; an attachment still downloading delays it only until
 that download finishes. A message sent while the bot is idle gets no reaction.
 
+While the gateway restores sessions, even the first message waits. With
+`discord.reactions` enabled, each receipt gets a queue number (up to ten, then ⏳ only).
+Its marks disappear when its turn starts or the message is dropped. With reactions
+disabled, there is no visible acknowledgment while it waits. In single-message progress
+mode (`display.platforms.discord.progress_compositor: single_message`), Working appears
+when the turn starts. Consecutive queued turns can reuse that message.
+
 Disable this if you find the reactions distracting or if the bot's role doesn't have the **Add Reactions** permission.
 
 #### `discord.ignored_channels`

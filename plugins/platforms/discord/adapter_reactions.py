@@ -183,20 +183,30 @@ class DiscordReactionsMixin:
             key = self._source_session_key(source)
             if key in self._active_sessions:
                 self._heal_stale_session_lock(key)
-            self._post_receipt_progress(message, source)
-            from gateway.session_ingress_burst import reserve_busy_receipt
-            if not self._receipt_session_busy(key):
+            startup = getattr(self.gateway_runner, "_startup_restore_in_progress", False) is True
+            if not startup and not self._receipt_session_busy(key):
+                self._post_receipt_progress(message, source)
                 return
+            from gateway.session_ingress_burst import reserve_busy_receipt
             mid = str(message.id)
             self.__dict__.setdefault("_progress_waiting", {}).setdefault(key, set()).add(mid)
+            self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
+            if startup and not self._reactions_enabled():
+                return
             if staged := self.__dict__.get("_receipt_progress", {}).get(key):
                 staged[1].add(mid)  # a later waiting input co-owns the kept Working message
             stub = MessageEvent(text="", source=source, raw_message=message, message_id=mid)
-            burst = reserve_busy_receipt(self, stub, key) if self._shared_runtime_owns_input(stub) else None
-            self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
+            # A live burst would intercept the parked head on replay. Until then only
+            # number the receipt; the startup queue already orders these inputs.
+            burst = None
+            if not startup and self._shared_runtime_owns_input(stub):
+                burst = reserve_busy_receipt(self, stub, key)
             queue = self._queues().setdefault(key, [0, set(), None])
             sender = source.user_id_alt or source.user_id
-            if burst is not None:
+            if startup:
+                queue[0] += 1
+                number = queue[0]
+            elif burst is not None:
                 if burst.number is None:
                     queue[0] += 1
                     burst.number = queue[0]
@@ -221,7 +231,6 @@ class DiscordReactionsMixin:
             if emoji != _BEYOND:
                 ops.append(("add", emoji))
             self._schedule_reaction(mid, message, marks[mid][2], *ops, receipt=True)
-            self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
         except Exception:
             logger.debug("[%s] queue position skipped", self.name, exc_info=True)
 
@@ -252,8 +261,6 @@ class DiscordReactionsMixin:
     def _post_receipt_progress(self, message: Any, source: Any) -> None:
         """Start the existing compositor before downloads; same-session text chunks share it."""
         key = self._source_session_key(source)
-        if self._receipt_session_busy(key):
-            return
         pending = self.__dict__.setdefault("_receipt_progress", {})
         mid = str(message.id)
         if key not in pending:
@@ -277,7 +284,13 @@ class DiscordReactionsMixin:
     def keep_receipt_progress(self, compositor: Any) -> Any:
         """Lend a delivered turn's message only to inputs already waiting on this route."""
         ids = self.__dict__.get("_progress_waiting", {}).get(compositor.session_key)
+        pending = self.__dict__.setdefault("_receipt_progress", {})
         if compositor.handed_off or not ids or not compositor.message_id:
+            return None
+        # One message per route: a second one staged here would orphan the first. While the startup
+        # gate is closed only internal turns run, and more of them can start before any parked input.
+        if (compositor.session_key in pending
+                or getattr(self.gateway_runner, "_startup_restore_in_progress", False) is True):
             return None
         successor = compositor.successor()
         header = self._progress_header(compositor.session_key)
@@ -285,7 +298,7 @@ class DiscordReactionsMixin:
         queued = header.queued()
         if queued:
             header.attach(successor, queued[0][1])
-        self.__dict__.setdefault("_receipt_progress", {})[compositor.session_key] = [successor, set(ids)]
+        pending[compositor.session_key] = [successor, set(ids)]
         return successor
 
     def _forget_progress_waiting(self, message_ids: list[str]) -> None:
@@ -355,6 +368,9 @@ class DiscordReactionsMixin:
 
     async def _settle_reactions(self, timeout: float = 5.0) -> None:
         """Let scheduled reaction calls finish (bounded) before shutdown cancels background tasks."""
+        for event in getattr(self.gateway_runner, "_startup_restore_queue", ()):
+            if getattr(event, "_receipt_adapter", None) is self:
+                self.on_messages_dropped(event.source, event.message_ids())
         try:
             await asyncio.wait_for(self.flush_reactions(), timeout)
         except TimeoutError:
