@@ -8,7 +8,8 @@ Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the
 Startup entry) starts the gateway again only when the gateway exited 75 and its lifecycle ledger
 (`state\gateway.lifecycle.json`), written during that run, names a liveness watchdog
-(`loop_liveness_watchdog`, `startup_liveness_watchdog`). It waits 5 seconds first. After 3 relaunches
+(`loop_liveness_watchdog`, `startup_liveness_watchdog`). It waits 5 seconds, then makes the
+checks below, so a stop or an update that begins during the wait counts. After 3 relaunches
 in a row it gives up and stays off; a run of an hour or more starts the count again. Each relaunch
 and the give-up is a line in `logs\gateway-exit-diag.log` (`launcher.crash_relaunch`,
 `launcher.crash_relaunch_gave_up`). It stays off when a stop request (`.gateway-planned-stop.json`) or

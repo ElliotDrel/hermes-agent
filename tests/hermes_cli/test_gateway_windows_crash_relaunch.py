@@ -11,6 +11,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import psutil
 import pytest
 
 from hermes_cli import gateway_windows
@@ -30,6 +31,8 @@ plan = sys.argv[2].split(",")
 with runs.open("a", encoding="ascii") as fh:
     fh.write("run\n")
 step = plan[min(len(runs.read_text(encoding="ascii").splitlines()), len(plan)) - 1]
+if step == "refused":
+    raise SystemExit(75)
 lifecycle_ledger.record_startup()
 if step == "wedge":
     async def wedged():
@@ -51,7 +54,8 @@ def _launcher(tmp_path, monkeypatch, plan):
     stand_in = tmp_path / "stand_in.py"
     stand_in.write_text(_STAND_IN, encoding="utf-8")
     stub = tmp_path / "gateway.cmd"
-    stub.write_text(f'@"{sys.executable}" "{stand_in}" "{runs}" {plan}\r\n@exit /b %ERRORLEVEL%\r\n', encoding="ascii")
+    stub.write_text(f'@"{sys.executable}" "{stand_in}" "{runs}" {plan}\r\n@set code=%ERRORLEVEL%\r\n'
+                    f'@echo.>"{tmp_path / "gone"}"\r\n@exit /b %code%\r\n', encoding="ascii")
     monkeypatch.setattr(gateway_windows, "_resolve_detached_python", lambda exe: (str(stub), tmp_path / "venv", []))
     script = gateway_windows._build_gateway_vbs_script(str(stub), str(tmp_path), str(home), "")
     vbs = tmp_path / "gateway.vbs"
@@ -65,7 +69,7 @@ def _run(vbs: Path, while_running=None) -> int:
                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as launcher:
         try:
             if while_running:
-                while_running()
+                while_running(launcher)
             return launcher.wait(timeout=240)
         finally:
             launcher.kill()  # only reached with a live launcher when the wait above timed out or raised
@@ -112,11 +116,42 @@ def test_a_stop_or_an_update_is_never_followed_by_a_relaunch(tmp_path, monkeypat
 
 
 @pytest.mark.platforms("windows")
+@pytest.mark.parametrize("held", [".gateway-planned-stop.json", MARKER_NAME])
+def test_a_stop_or_an_update_that_begins_after_the_crash_cancels_the_relaunch(tmp_path, monkeypatch, held):
+    """The updater finds no gateway to pause between a crash and its relaunch, so nothing else would
+    keep the launcher from starting one on a checkout that is being replaced."""
+    home, vbs, runs = _launcher(tmp_path, monkeypatch, "wedge")
+
+    def begin(launcher):
+        gone, wscript = tmp_path / "gone", psutil.Process(launcher.pid)
+        wait_until(lambda: gone.exists() and not wscript.children(), timeout=60)  # the launcher is in its pause
+        (home / held).write_text("{}", encoding="utf-8")
+
+    assert _run(vbs, begin) == 75
+    assert runs.read_text(encoding="ascii").splitlines() == ["run"]
+    assert _launcher_log(home) == []
+
+
+@pytest.mark.platforms("windows")
+def test_an_earlier_crash_record_does_not_explain_this_exit(tmp_path, monkeypatch):
+    """A gateway can exit 75 before it claims the ledger (a refused second gateway). The record it finds
+    there is not its own, even when the clock says it is newer."""
+    home, vbs, runs = _launcher(tmp_path, monkeypatch, "refused")
+    ledger = home / "state" / "gateway.lifecycle.json"
+    ledger.parent.mkdir()
+    ledger.write_text('{"phase": "exited", "exit_reason": "loop_liveness_watchdog"}', encoding="utf-8")
+    later = ledger.stat().st_mtime + 120
+    os.utime(ledger, (later, later))
+    assert _run(vbs) == 75
+    assert runs.read_text(encoding="ascii").splitlines() == ["run"]
+
+
+@pytest.mark.platforms("windows")
 def test_an_uninstalled_launcher_does_not_relaunch(tmp_path, monkeypatch):
     """``hermes gateway uninstall`` removes the launcher file but not the launcher already running."""
     home, vbs, runs = _launcher(tmp_path, monkeypatch, "wedge")
 
-    def uninstall():
+    def uninstall(_launcher_process):
         wait_until(runs.exists, timeout=60)  # the gateway is up, so wscript has loaded the script
         vbs.unlink()
 

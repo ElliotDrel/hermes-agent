@@ -10,8 +10,8 @@ Exit 75 alone proves nothing: an update's pause, a refused second gateway and a 
 and stays off when any cannot be read:
 
 * the gateway exited 75 and its lifecycle ledger, written during this run, names a liveness watchdog;
-* no stop request and no update marker exists (a watchdog can fire while either is waiting), and
-  the launcher file is still there (``hermes gateway uninstall`` removes it);
+* after the pause, no stop request and no update marker exists (a watchdog can fire while either is
+  waiting), and the launcher file is still there (``hermes gateway uninstall`` removes it);
 * fewer than :data:`MAX_RELAUNCHES` relaunches since a run that lasted :data:`HEALTHY_RUN_S`.
 
 Each relaunch, and giving up, is one line in ``logs\\gateway-exit-diag.log``.
@@ -28,8 +28,7 @@ from hermes_constants import get_default_hermes_root
 #: Relaunches in a row before the launcher gives up; a run of :data:`HEALTHY_RUN_S` starts the count again.
 MAX_RELAUNCHES = 3
 HEALTHY_RUN_S = 3600
-#: Pause before a relaunch. ``hermes gateway stop`` ends the task within it, and a ledger left by the
-#: crashed run is older than the next run's start.
+#: Pause between a crash and the last checks before its relaunch.
 RELAUNCH_DELAY_MS = 5_000
 #: ``gateway.lifecycle_ledger.mark_exited`` reasons that mean "wedged, restart me".
 WATCHDOG_REASONS = ("loop_liveness_watchdog", "startup_liveness_watchdog")
@@ -44,25 +43,32 @@ def run_lines(command: str, hermes_home: str) -> list[str]:
     marker = str(get_default_hermes_root(home=hermes_home) / MARKER_NAME).replace('"', '""')
     recorded = " And ".join(f'InStr(record, """exit_reason"":""{reason}""") = 0' for reason in WATCHDOG_REASONS)
     return [
-        "Dim fso, home, ledger, began, stamp, record, crashes, tag, at",
+        "Dim fso, home, ledger, began, before, stamp, record, crashes, tag, at",
         'Set fso = CreateObject("Scripting.FileSystemObject")',
         'home = env.Item("HERMES_HOME")',
         'ledger = home & "\\state\\gateway.lifecycle.json"',
         "crashes = 0",
         "Do",
         "  began = Now",
+        "  before = 0",
+        "  On Error Resume Next",
+        "  before = fso.GetFile(ledger).DateLastModified",
+        "  On Error GoTo 0",
         # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway (#146976).
         f"  code = sh.Run({command}, 0, True)",
         f"  If code <> {GATEWAY_SERVICE_RESTART_EXIT_CODE} Then Exit Do",
         "  stamp = 0",
         '  record = ""',
-        # A failed read leaves both empty, which is "not a recorded crash". Never inside an If: with
+        # This run's record is one the run changed, whatever the clock says. A failed read leaves
+        # ``record`` empty, which is "not a recorded crash". Never inside an If: with
         # Resume Next an error in a condition runs the Then branch.
         "  On Error Resume Next",
         "  stamp = fso.GetFile(ledger).DateLastModified",
         '  record = Replace(fso.OpenTextFile(ledger, 1).ReadAll, " ", "")',
         "  On Error GoTo 0",
-        f"  If stamp < began Or ({recorded}) Then Exit Do",
+        f"  If stamp = before Or ({recorded}) Then Exit Do",
+        # Before the checks below, so a stop, an update or an uninstall during the pause counts too.
+        f"  WScript.Sleep {RELAUNCH_DELAY_MS}",
         f'  If fso.FileExists(home & "\\.gateway-planned-stop.json") Or fso.FileExists("{marker}") '
         "Or Not fso.FileExists(WScript.ScriptFullName) Then Exit Do",
         f'  If DateDiff("s", began, Now) >= {HEALTHY_RUN_S} Then crashes = 0',
@@ -77,7 +83,6 @@ def run_lines(command: str, hermes_home: str) -> list[str]:
         '"{""ts"": """ & at & """, ""tag"": """ & tag & """, ""crashes"": " & crashes & "}"',
         "  On Error GoTo 0",
         f"  If crashes > {MAX_RELAUNCHES} Then Exit Do",
-        f"  WScript.Sleep {RELAUNCH_DELAY_MS}",
         "Loop",
     ]
 
