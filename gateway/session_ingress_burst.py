@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from functools import partial
 import logging
 import time
+import weakref
 
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
@@ -25,6 +26,7 @@ from gateway.receipt_drops import notify_dropped, _call
 from hermes_cli.observability.shared_metrics_busy import note_busy_merged, settle_busy_arrival, stamp_busy_arrival
 
 logger = logging.getLogger(__name__)
+_first_commits = weakref.WeakKeyDictionary()  # an idle chat's turn task -> its input's queue commit
 
 
 @dataclass(eq=False)
@@ -156,6 +158,20 @@ async def burst_gate(adapter, event, session_key):
     return False
 
 
+def start_first_input(adapter, event, session_key):
+    """Start an idle chat's turn, noting when its input is queued: a burst sent after it commits behind it."""
+    from gateway.session_ingress import busy_commit
+    if event.internal or _serial(adapter) or not adapter._shared_runtime_owns_input(event):
+        return adapter._start_session_processing(event, session_key)
+    committed = asyncio.get_running_loop().create_future()
+    token = busy_commit.set(committed)
+    started = adapter._start_session_processing(event, session_key)
+    busy_commit.reset(token)
+    if (turn := adapter._session_tasks.get(session_key)) is not None:
+        _first_commits[turn] = committed
+    return started
+
+
 async def dispatch_busy_burst(adapter, event, session_key):
     """Merge same-sender busy input before admission (all user content on Discord)."""
     from gateway.platforms.base import merge_pending_message_event
@@ -252,6 +268,9 @@ async def _commit(adapter, session_key, burst, previous):
         # Empty batches still own their predecessor's FIFO position.
         if previous is not None:
             await asyncio.wait({previous})
+        turn = adapter._session_tasks.get(session_key)
+        if turn in _first_commits:
+            await asyncio.wait({_first_commits[turn], turn}, return_when=asyncio.FIRST_COMPLETED)
         if burst.prepared is not None:
             await burst.prepared.wait()
             events = list(burst.receipts.values())

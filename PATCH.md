@@ -573,10 +573,29 @@ no such field, so duck-typed contexts in stock tests keep stock (uncomposed) beh
 initial send is only freed by `settle()`, which the pending-send test asserts.
 This remains fork-specific progress behavior, not a stock-upstream defect.
 
+## HERMES-FORK-042: Idle Discord messages start in send order
+
+Rule: in one Discord conversation, a message waits for the one received before it before it
+starts its turn. Attachments still download in parallel; only the hand-over to the gateway is
+ordered. A dropped or failed message releases the next one. Text still in its 0.6s batch starts
+before a photo sent after it. Commands (`/stop`) never wait, and neither do messages the
+missed-message scan recovers.
+The first message of an idle chat starts in the background, so a burst sent after it also waits
+until that first message is queued. Without this, `display.busy_text_debounce_seconds: 0`
+lets the second message be queued first. Adapters with a serial receive loop are unchanged.
+
+Limit: a message waits as long as the download before it takes.
+Approval: owner, 2026-12-23. Touchpoints: plugins/platforms/discord/adapter.py (`_last_preparing`,
+`_handle_message`, `_start_after_text`), gateway/session_ingress_burst.py (`start_first_input`,
+`_commit`), gateway/platforms/base.py (`handle_message`, one call).
+Tests: tests/gateway/test_discord_intake_order.py; the send-order cases fail on the base with
+a window of 15 and of 0 seconds (photo then caption at 0 is a race there, so it sometimes passes).
+Rollback: revert the 042 commit.
+
 ## HERMES-FORK-018: Discord receipt acknowledgement and merged-message identity
 
 Discord idle messages keep the existing 0.6s text batch and run immediately, with no
-reactions. Busy same-sender user messages merge across text, images, captions and other
+reactions, in send order (FORK-042). Busy same-sender user messages merge across text, images, captions and other
 attachments through the existing sliding busy-burst window (closed early once the conversation
 goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
 `display.busy_text_hard_cap_seconds: 3600`.
