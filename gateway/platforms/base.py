@@ -3877,12 +3877,10 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         await dispatch_active_session_command(self, event, session_key, cmd)
 
     async def handle_message(self, event: MessageEvent) -> None:
-        """Process an incoming message; returns quickly by spawning a background
-        task so new messages (and interrupts) can arrive while an agent runs."""
+        """Dispatch without blocking subsequent input or interrupts on a running turn."""
         event._gateway_accepted = False
         if not self._message_handler:
-            # No handler = every inbound silently discarded on an adapter that still polls and sends;
-            # say so once per adapter (#102260).
+            # Report a missing handler once per adapter (#102260).
             if not getattr(self, "_no_message_handler_logged", False):
                 self._no_message_handler_logged = True
                 logger.error("[%s] Dropping inbound message: no gateway message handler is installed on this "
@@ -3898,8 +3896,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             drop_event(event)
             return
         expected_session_key = str((event.metadata or {}).get("gateway_session_key") or "").strip()
-        # Explicitly routed events already name their destination; recovering a
-        # different topic would redirect them and yield before the session claim.
+        # Topic recovery would redirect explicitly routed events and yield before the claim.
         if (not expected_session_key and getattr(self, "_topic_recovery_fn", None) is not None
                 and event.source.platform == Platform.TELEGRAM and event.source.chat_type == "dm"):
             await asyncio.to_thread(self._apply_topic_recovery, event)
@@ -3911,14 +3908,17 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return
         from gateway.session_ingress_burst import burst_gate
         behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
-        # On-entry self-heal: clear a guard whose owner task already exited.
         if session_key in self._active_sessions:
             self._heal_stale_session_lock(session_key)
         if session_key in self._active_sessions or behind_burst:
             await self._handle_message_while_active(event, session_key)
             return
-        # Guard installed synchronously BEFORE the task spawns so a second message can't race in.
-        event._gateway_accepted = self._start_session_processing(event, session_key)
+        # Park before spawning: only replay owns processing hooks and recovery claims.
+        runner = self.gateway_runner
+        if getattr(runner, "_startup_restore_in_progress", False) is True and runner._ignore_or_park_inbound(event):
+            event._gateway_accepted = True
+        else:
+            event._gateway_accepted = self._start_session_processing(event, session_key)
 
     def _shared_runtime_owns_input(self, event: MessageEvent) -> bool:
         """True when a non-command input belongs to the shared runtime's session authority."""

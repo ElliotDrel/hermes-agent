@@ -1103,7 +1103,28 @@ async def test_dropped_queue_deletes_working_after_a_slow_previous_delivery(monk
 
 
 @pytest.mark.asyncio
-async def test_committed_discord_queue_reuses_working_through_real_delivery(monkeypatch, tmp_path):
+async def test_restart_can_recover_an_input_parked_before_its_turn(monkeypatch, tmp_path):
+    board = Board()
+    options = dict(missed_message_backfill={'enabled': True})
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board, **options)
+    runner._startup_restore_in_progress = True
+    event = _event(adapter, board, tmp_path, 9919, 'pending')
+    adapter._record_discord_message_seen(event.raw_message, status='discovered')
+    try:
+        await (await _receive(adapter, event))
+        await async_wait_until(lambda: runner._startup_restore_queue and not adapter._active_sessions,
+                               timeout=10, what='park without replay')
+        # A new adapter has no in-memory queue or dedup state, only the same SQLite ledger.
+        restarted = _adapter(board, **options)
+        assert await restarted._should_backfill_discord_message(event.raw_message)
+    finally:
+        await adapter.cancel_background_tasks()
+        await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('startup', [None, 'both_parked', 'flush_after_replay'])
+async def test_committed_discord_queue_reuses_working_through_real_delivery(monkeypatch, tmp_path, startup):
     from unittest.mock import AsyncMock
     from gateway.platforms.base import SendResult
     from gateway.run_turn_bubble_cleanup import register_bubble_cleanup
@@ -1113,7 +1134,8 @@ async def test_committed_discord_queue_reuses_working_through_real_delivery(monk
     monkeypatch.setattr('hermes_cli.config.read_raw_config_readonly', lambda: {
         'display': {'platforms': {'discord': {'progress_compositor': 'single_message'}}}})
     board = Board()
-    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board, reactions=False)
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board, reactions=bool(startup))
+    runner._startup_restore_in_progress = bool(startup)
     adapter._busy_text_debounce_seconds = adapter._busy_text_hard_cap_seconds = 0.03
     entered, finish = asyncio.Event(), asyncio.Event()
     second_entered, finish_second = asyncio.Event(), asyncio.Event()
@@ -1166,9 +1188,27 @@ async def test_committed_discord_queue_reuses_working_through_real_delivery(monk
 
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
     try:
-        await (await _receive(adapter, _event(adapter, board, tmp_path, 9921, 'one')))
+        first = _event(adapter, board, tmp_path, 9921, 'one')
+        second = _event(adapter, board, tmp_path, 9922, 'two')
+        await (await _receive(adapter, first))
+        if startup:
+            await async_wait_until(lambda: runner._startup_restore_queue and not adapter._active_sessions
+                                   and sends, timeout=10, what='first receipt parked')
+            adapter._acknowledge_receipt(second.raw_message, second.source)
+            if startup == 'both_parked':
+                await adapter.handle_message(second)
+                await async_wait_until(lambda: len(runner._startup_restore_queue) == 2
+                                       and not adapter._active_sessions, timeout=10, what='both parked')
+            await adapter.flush_reactions()
+            assert N[0] in board.shown[9922]
+            adapter.delete_message.assert_not_awaited()
+            assert not turns
+            await runner._finish_startup_restore()
         await asyncio.wait_for(entered.wait(), 10)
-        await (await _receive(adapter, _event(adapter, board, tmp_path, 9922, 'two')))
+        if startup == 'flush_after_replay':
+            await adapter.handle_message(second)
+        elif not startup:
+            await (await _receive(adapter, second))
         await async_wait_until(lambda: not adapter.__dict__.get('_shared_burst_commits'),
                                timeout=10, what='second input committed')
         finish.set()
@@ -1181,6 +1221,8 @@ async def test_committed_discord_queue_reuses_working_through_real_delivery(monk
         await async_wait_until(lambda: len(turns) == 3 and adapter.delete_message.await_count == 1,
                                timeout=10, what='last reply and progress deletion')
         assert turns == ['1', '1', '1']
+        assert [text for text in sends if text.startswith('answer ')] == [
+            'answer one', 'answer two', 'answer three']
         assert sum('Working' in text for text in sends) == 1
         assert any(mid == '1' and 'one' in text for mid, text in edits)
         assert any(mid == '1' and 'two' in text for mid, text in edits)

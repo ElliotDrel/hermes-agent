@@ -183,16 +183,21 @@ class DiscordReactionsMixin:
             key = self._source_session_key(source)
             if key in self._active_sessions:
                 self._heal_stale_session_lock(key)
-            self._post_receipt_progress(message, source)
-            from gateway.session_ingress_burst import reserve_busy_receipt
-            if not self._receipt_session_busy(key):
+            parked = self._startup_receipt_pending(key)
+            if not parked and not self._receipt_session_busy(key):
+                self._post_receipt_progress(message, source)
                 return
+            from gateway.session_ingress_burst import reserve_busy_receipt
             mid = str(message.id)
             self.__dict__.setdefault("_progress_waiting", {}).setdefault(key, set()).add(mid)
             if staged := self.__dict__.get("_receipt_progress", {}).get(key):
                 staged[1].add(mid)  # a later waiting input co-owns the kept Working message
             stub = MessageEvent(text="", source=source, raw_message=message, message_id=mid)
-            burst = reserve_busy_receipt(self, stub, key) if self._shared_runtime_owns_input(stub) else None
+            # A live burst would intercept the parked head on replay. Until then only
+            # number the receipt; the startup queue already orders these inputs.
+            burst = None
+            if not parked and self._shared_runtime_owns_input(stub):
+                burst = reserve_busy_receipt(self, stub, key)
             self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
             queue = self._queues().setdefault(key, [0, set(), None])
             sender = source.user_id_alt or source.user_id
@@ -242,6 +247,13 @@ class DiscordReactionsMixin:
             if queue and queue[2] and mid in queue[2][2]:
                 queue[2] = None
 
+    def _startup_receipt_pending(self, key: str) -> bool:
+        runner = self.gateway_runner
+        return any(
+            runner._intake_adapter_for(event.source) is self and self._source_session_key(event.source) == key
+            for event in getattr(runner, "_startup_restore_queue", ())
+        )
+
     def _receipt_session_busy(self, key: str) -> bool:
         """Queued-turn observers can be running after the original adapter guard is released."""
         from gateway.session_ingress_burst import holds_busy_burst
@@ -252,8 +264,6 @@ class DiscordReactionsMixin:
     def _post_receipt_progress(self, message: Any, source: Any) -> None:
         """Start the existing compositor before downloads; same-session text chunks share it."""
         key = self._source_session_key(source)
-        if self._receipt_session_busy(key):
-            return
         pending = self.__dict__.setdefault("_receipt_progress", {})
         mid = str(message.id)
         if key not in pending:

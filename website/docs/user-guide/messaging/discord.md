@@ -488,6 +488,10 @@ removed. The window also closes as soon as the running turn ends and nothing els
 (HERMES-FORK-036), so the batch starts at once; an attachment still downloading delays it only until
 that download finishes. A message sent while the bot is idle gets no reaction.
 
+During startup, a message waiting for the gateway to finish restoring sessions keeps its
+Working message in single-message mode. Later messages in the same conversation get a
+queue number while they wait. The first turn reuses the original Working message.
+
 Disable this if you find the reactions distracting or if the bot's role doesn't have the **Add Reactions** permission.
 
 #### `discord.ignored_channels`
