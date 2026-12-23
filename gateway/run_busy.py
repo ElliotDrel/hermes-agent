@@ -1352,6 +1352,9 @@ class GatewayBusySessionMixin:
         the route's /stop and /new epoch read when the command arrived, before any rewrite."""
         if not self._command_turn_admitted(event, session_key):
             return False, None
+        if (adapter := self._delivery_adapter_for(source)) is not None:
+            from gateway.session_ingress_burst import commit_held_first
+            await commit_held_first(adapter, session_key)
         return await self._hm_authority_admission(self._as_fifo_turn(event, stop_epoch), source, session_key, False)
 
     async def _queue_command_turn(self, session_key: str, command: MessageEvent, event: MessageEvent, adapter,
@@ -1369,6 +1372,8 @@ class GatewayBusySessionMixin:
         epoch = self._route_stop_epoch(session_key) if stop_epoch is None else stop_epoch
         if ack:
             event._on_commit = functools.partial(self._send_after_commit, adapter, event, ack)
+        from gateway.session_ingress_burst import commit_held_first
+        await commit_held_first(adapter, session_key)
         await dispatch_shared_busy(adapter, self._as_fifo_turn(event, epoch), session_key)
         return True
 

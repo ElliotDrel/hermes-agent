@@ -145,6 +145,19 @@ async def burst_gate(adapter, event, session_key):
     return False
 
 
+async def commit_held_first(adapter, session_key):
+    """A command that becomes a turn of its own (``/queue``, a skill) runs behind the input sent before it:
+    close the held batch now and wait until it has its queue position (its downloads included). Held text
+    that a hook rewrote into a command arrives here inside its own commit, which must not wait for itself."""
+    from gateway.session_ingress import busy_acceptance
+    if busy_acceptance.get() is not None:
+        return
+    if (burst := adapter.__dict__.get('_shared_bursts', {}).get(session_key)) is not None:
+        _flush(adapter, session_key, burst)
+    if (tail := adapter.__dict__.get('_shared_burst_commits', {}).get(session_key)) is not None:
+        await asyncio.wait({tail})
+
+
 async def dispatch_busy_burst(adapter, event, session_key):
     """Merge same-sender busy input before admission (all user content on Discord)."""
     from gateway.platforms.base import merge_pending_message_event

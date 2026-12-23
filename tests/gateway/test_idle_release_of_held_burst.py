@@ -117,6 +117,46 @@ async def test_held_text_waits_behind_a_queued_turn_and_never_overlaps_it(monkey
 
 
 @pytest.mark.asyncio
+async def test_queue_command_runs_after_the_message_held_before_it(monkeypatch):
+    """A turn of its own does not mean ahead of its turn: B was sent first, so B runs first."""
+    from gateway.platforms.event import MessageEvent
+
+    adapter, authority, gates, log, _ = await _rig(monkeypatch, {'A'})
+    source = adapter.build_source(chat_id='dm-42', chat_type='dm', user_id='42')
+    await adapter.handle_message(MessageEvent(text='A', source=source, message_id='A'))
+    await async_wait_until(lambda: 'turn A' in log, timeout=10, what='A running')
+    held = await _held(adapter, source, 'B', 'B')
+    await asyncio.wait_for(adapter.handle_message(MessageEvent(text='/queue C', source=source, message_id='C')), 10)
+    gates['A'].set()
+    await async_wait_until(lambda: 'send reply B' in log and 'send reply C' in log, timeout=20, what='both follow-ups')
+    await asyncio.wait_for(held, 10)
+    assert [line for line in log if line.startswith('turn')] == ['turn A', 'turn B', 'turn C']
+    await _settle(authority)
+
+
+@pytest.mark.asyncio
+async def test_held_text_rewritten_into_a_command_does_not_wait_for_its_own_batch(monkeypatch):
+    from gateway.platforms.event import MessageEvent
+    import gateway.session_ingress_burst as bursts
+
+    async def hooks(name, **kwargs):
+        rewrite = name == 'pre_gateway_dispatch' and kwargs['event'].text == 'B'
+        return [{'action': 'rewrite', 'text': '/queue C'}] if rewrite else []
+    adapter, authority, gates, log, _ = await _rig(monkeypatch, {'A'})
+    monkeypatch.setattr('hermes_cli.lifecycle.ainvoke_hook', hooks)
+    source = adapter.build_source(chat_id='dm-42', chat_type='dm', user_id='42')
+    await adapter.handle_message(MessageEvent(text='A', source=source, message_id='A'))
+    await async_wait_until(lambda: 'turn A' in log, timeout=10, what='A running')
+    held = await _held(adapter, source, 'B', 'B')
+    key = adapter._event_session_key(MessageEvent(text='', source=source))
+    bursts._flush(adapter, key, adapter._shared_bursts[key])
+    await asyncio.wait_for(held, 10)
+    gates['A'].set()
+    await async_wait_until(lambda: 'send reply C' in log, timeout=10, what='the rewritten turn')
+    await _settle(authority)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('queued_turn', [False, True])
 async def test_stop_discards_the_batch_so_the_stopped_turn_ending_releases_nothing(monkeypatch, queued_turn):
     """/stop while busy drops the held batch (as before), whether the running turn holds the adapter

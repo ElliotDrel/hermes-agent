@@ -84,6 +84,10 @@ idle `/new` right after the release cancels the turn the batch became (the held 
 turn then, so it is not dropped) and cannot run in the new conversation: the reset fences
 uncommitted input and cancels queued rows.
 
+A command that becomes its own turn (`/queue`, `/moa`, a skill) closes the held batch and takes its
+place behind it (`commit_held_first`), so a message sent first also runs first. Upstream has the same
+gap, but its window is at most 1s.
+
 Approval: Elliot, 2026-12-21. Touchpoints: gateway/session_ingress_burst.py
 (`release_idle_burst`, `release_drained_route`), gateway/session_authority.py (`_schedule`:
 done-callback on the drain task), gateway/platforms/base.py (`_release_session_guard`). Docs:
