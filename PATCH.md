@@ -417,18 +417,21 @@ v0.23.2 verification: 26 passed across the three account_usage suites.
 
 ## HERMES-FORK-017: One Discord progress message
 
-Startup restore (approval: Elliot, 2026-12-23). An input parked before its turn
-keeps its Working message. The base adapter applies the runner's startup gate
-before processing hooks, so only replay claims the input and records its outcome.
-Discord numbers later receipts in that conversation without reserving a busy
-burst that could intercept the head on replay. The startup queue remains in
-memory. Recovery after a crash still depends on enabled backfill, scan coverage
-and claim limits. Gate duration and durable FIFO ordering are unchanged.
-Touchpoints: gateway/platforms/base.py, gateway/run_inbound.py and
-plugins/platforms/discord/adapter_reactions.py. Tests in
-tests/gateway/test_discord_receipt_reactions.py cover two parked inputs, a
-follow-up flushed after replay starts, and a fresh adapter reading the ledger
-before replay. Rollback: revert the startup receipt fix.
+Startup restore (approval: Elliot, 2026-12-23). Every Discord receipt while the
+gate is closed waits for its turn before showing Working in single-message mode.
+With reactions enabled, even the first receipt gets a queue number (018 limits).
+With reactions disabled there is no early signal. Do not reserve a live burst
+that would intercept the head on replay. A boot resume keeps its own progress.
+The base adapter parks before processing hooks, so only replay claims the input
+and records its outcome. A failed replay or clean shutdown clears waiting marks.
+The queue remains in memory. A crash can leave reactions behind and recovery
+still depends on enabled backfill, scan coverage and claim limits. Gate duration
+and durable FIFO ordering are unchanged.
+Touchpoints: gateway/platforms/base.py, gateway/run_inbound.py, gateway/run_startup.py
+and plugins/platforms/discord/adapter_reactions.py. Tests in
+tests/gateway/test_discord_receipt_reactions.py cover parked and late-flushed
+inputs, internal resume, shutdown, lost adapter and fresh-adapter recovery.
+Rollback: revert the startup receipt changes.
 
 Approved by Elliot on 2026-11-21 (T3 session): consecutive queued Discord turns in
 single_message mode reuse the same Working message. On completion, waiting
