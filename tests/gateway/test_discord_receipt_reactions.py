@@ -1068,6 +1068,35 @@ async def test_later_waiting_input_keeps_the_working_message_when_an_earlier_one
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('startup', [True, False])
+async def test_automation_turns_beside_a_waiting_input_leave_at_most_one_working(tmp_path, startup):
+    """Background-task turns can end one after another while an input waits. Each has its own Working
+    message: at most one may be kept for the waiter, and none while the startup gate is closed."""
+    from gateway.progress_compositor import ProgressCompositor
+
+    board = Board()
+    adapter = _adapter(board, reactions=False)
+    adapter.gateway_runner = SimpleNamespace(
+        _startup_restore_in_progress=startup, _is_session_running=lambda key: True)
+    waiting = _event(adapter, board, tmp_path, 9941, 'x')
+    key = adapter._event_session_key(waiting)
+    adapter._acknowledge_receipt(waiting.raw_message, waiting.source)
+    kept = []
+    for number in ('1', '2'):
+        adapter._progress_header(key).active = ['task-' + number]  # its identity, not a user message
+        ended = ProgressCompositor(adapter, 'room', session_key=key, generation=int(number))
+        ended.message_id = number
+        kept.append(adapter.keep_receipt_progress(ended))
+    assert kept[1] is None  # the caller deletes a message that is not kept
+    assert (kept[0] is None) is startup
+    adopted = adapter.take_receipt_progress(key, 3, ['9941'])
+    assert (adopted and adopted.message_id) == (None if startup else '1')
+    from gateway.session_ingress_burst import discard_busy_burst
+    discard_busy_burst(adapter, key)
+    await adapter.cancel_background_tasks()
+
+
+@pytest.mark.asyncio
 async def test_dropped_queue_deletes_working_after_a_slow_previous_delivery(monkeypatch, tmp_path):
     """Dropping the waiting input while the previous reply is still being delivered must still delete
     the kept Working message once that delivery is confirmed, however long the delivery took."""
@@ -1227,9 +1256,10 @@ async def test_committed_discord_queue_reuses_working_through_real_delivery(monk
         second = _event(adapter, board, tmp_path, 9922, 'two')
         if startup == 'quiet':
             adapter._acknowledge_receipt(first.raw_message, first.source)
+            await adapter.handle_message(first)
+            assert runner._startup_restore_queue == [first]
             assert not adapter.__dict__.get('_receipt_progress') and not sends
             await runner._finish_startup_restore()
-            await adapter.handle_message(first)
         else:
             await (await _receive(adapter, first))
         if numbered:

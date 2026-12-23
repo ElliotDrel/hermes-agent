@@ -284,18 +284,21 @@ class DiscordReactionsMixin:
     def keep_receipt_progress(self, compositor: Any) -> Any:
         """Lend a delivered turn's message only to inputs already waiting on this route."""
         ids = self.__dict__.get("_progress_waiting", {}).get(compositor.session_key)
+        pending = self.__dict__.setdefault("_receipt_progress", {})
         if compositor.handed_off or not ids or not compositor.message_id:
             return None
-        header = self._progress_header(compositor.session_key)
-        # A boot resume has no inbound IDs. Do not leave its Working message for a parked input.
-        if not header.active and getattr(self.gateway_runner, "_startup_restore_in_progress", False) is True:
+        # One message per route: a second one staged here would orphan the first. While the startup
+        # gate is closed only internal turns run, and more of them can start before any parked input.
+        if (compositor.session_key in pending
+                or getattr(self.gateway_runner, "_startup_restore_in_progress", False) is True):
             return None
         successor = compositor.successor()
+        header = self._progress_header(compositor.session_key)
         header.remove(header.active)
         queued = header.queued()
         if queued:
             header.attach(successor, queued[0][1])
-        self.__dict__.setdefault("_receipt_progress", {})[compositor.session_key] = [successor, set(ids)]
+        pending[compositor.session_key] = [successor, set(ids)]
         return successor
 
     def _forget_progress_waiting(self, message_ids: list[str]) -> None:

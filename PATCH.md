@@ -421,7 +421,10 @@ Startup restore (approval: Elliot, 2026-12-23). Every Discord receipt while the
 gate is closed waits for its turn before showing Working in single-message mode.
 With reactions enabled, even the first receipt gets a queue number (018 limits).
 With reactions disabled there is no early signal. Do not reserve a live burst
-that would intercept the head on replay. A boot resume keeps its own progress.
+that would intercept the head on replay. Internal turns (boot resume, automation)
+keep their own progress while the gate is closed. At any time only one finished
+turn's message is kept for a waiting input. Limit: outside startup, a second
+automation turn beside a waiting input still shows its own message until it ends.
 The base adapter parks before processing hooks, so only replay claims the input
 and records its outcome. A failed replay or clean shutdown clears waiting marks.
 The queue remains in memory. A crash can leave reactions behind and recovery
