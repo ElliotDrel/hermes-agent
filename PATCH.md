@@ -493,7 +493,8 @@ transport, typed edit-failure backoff and one-message ownership remain.
 
 Single-message progress is temporary regardless of cleanup_progress. Ordinary turns delete
 it only after confirmed terminal delivery (a delivered error reply counts); refused or
-empty delivery and interrupted/cancelled/incomplete turns keep it. Scheduled heartbeats
+empty delivery and interrupted/cancelled/incomplete turns keep it; a turn that was stopped
+or did not complete changes its status line from Working to `⏹️ Stopped`. Scheduled heartbeats
 show normal progress by default (display.heartbeat_progress, normal per-platform
 overrides) and delete their own progress on completion, including intentional silence;
 false hides execution and pre-agent compression progress, including hold-expiry notices,

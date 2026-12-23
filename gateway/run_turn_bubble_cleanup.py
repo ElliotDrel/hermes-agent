@@ -145,6 +145,25 @@ def detach_turn_bubble_delete(turn_ctx: TurnContext) -> None:
         )
 
 
+def _keeps_progress(result: Any) -> bool:
+    """A turn that did not complete keeps its single progress message as a breadcrumb."""
+    return bool(result.get("interrupted") or result.get("cancelled") or result.get("completed", True) is False)
+
+
+async def mark_stopped_progress(turn_ctx: TurnContext) -> None:
+    """A kept message must not claim that work goes on: the turn is over, so say so and freeze it.
+    No-op for a completed turn and for a message already closed or handed to the next turn."""
+    compositor, result = _composed(turn_ctx), turn_ctx.result_holder[0]
+    if compositor is None or compositor.closed or (
+            turn_ctx._run_still_current() and isinstance(result, dict) and not _keeps_progress(result)):
+        return
+    compositor.publish_status("⏹️ Stopped")
+    if compositor._start_task is not None:
+        await asyncio.wait({compositor._start_task}, timeout=compositor.TRANSPORT_TIMEOUT_SECONDS + 1.0)
+    await compositor.flush(force=True)
+    compositor.closed = True
+
+
 def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
     """Register deletion of the turn's tracked progress bubbles as its post-delivery callback.
 
@@ -163,7 +182,7 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
     ):
         return
     if compositor is not None:
-        if response.get("interrupted") or response.get("cancelled") or response.get("completed", True) is False:
+        if _keeps_progress(response):
             return
 
         delivery_check = asyncio.get_running_loop().create_future()

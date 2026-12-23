@@ -38,7 +38,8 @@ from gateway.session import (
 from gateway.session_context import scoped_turn_actor
 from gateway.session_transcript import TranscriptReadError
 from gateway.platforms.base_post_delivery import delivery_confirmed
-from gateway.run_turn_bubble_cleanup import detach_turn_bubble_delete, register_bubble_cleanup, settle_turn_senders
+from gateway.run_turn_bubble_cleanup import (
+    detach_turn_bubble_delete, mark_stopped_progress, register_bubble_cleanup, settle_turn_senders)
 from gateway.turn_context import TurnContext
 from gateway.turn_lease import DEFAULT_LEASE_WAIT, TurnLeaseTimeoutError
 from hermes_constants import get_hermes_home_override
@@ -1737,6 +1738,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             await self._run_agent_deliver_first_response(turn_ctx, adapter, response, result, stream_task)
         # A retained (undelivered, interrupted) predecessor message is never lent to its successor,
         # even within one run generation.
+        await mark_stopped_progress(turn_ctx)
         if getattr(turn_ctx, "progress_compositor", None) is not None:
             turn_ctx.progress_compositor.closed = True
 
@@ -1913,6 +1915,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 except Exception:
                     # A background task that died of a real error must not abort the cleanup path.
                     logger.debug("background turn task failed during cleanup", exc_info=True)
+        await mark_stopped_progress(turn_ctx)
 
     async def _run_agent_mark_streamed_delivery(self, response: Any, turn_ctx: TurnContext) -> None:
         """Set ``response["already_sent"]`` when streaming already delivered the final reply.

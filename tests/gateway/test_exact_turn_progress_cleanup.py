@@ -77,6 +77,9 @@ async def test_actual_turn_chain_owns_progress_and_preserves_input(monkeypatch, 
     else:
         # An undelivered, interrupted or cancelled predecessor keeps its own breadcrumb.
         assert progress[0] not in deleted
+        if first_state != "refused":  # the turn is over: what stays must not claim that it works
+            last = [op[2] for op in adapter.operations if op[1] == progress[0]][-1]
+            assert "Stopped" in last and "Working" not in last
         if first_state != "cancelled":
             assert len(inputs) == 2 and len(progress) == 2
             assert deleted == [progress[1]]
@@ -84,6 +87,20 @@ async def test_actual_turn_chain_owns_progress_and_preserves_input(monkeypatch, 
         first_delete = next(i for i, op in enumerate(adapter.operations) if op[0] == "delete")
         next_progress = next(i for i, op in enumerate(adapter.operations) if op[0] == "send" and op[1] == progress[1])
         assert first_delete < next_progress
+
+
+@pytest.mark.asyncio
+async def test_stop_command_ends_the_working_status_and_keeps_the_activity():
+    """/stop retires the run's generation before its result exists."""
+    from gateway.run_turn_bubble_cleanup import mark_stopped_progress
+    adapter = LifecycleAdapter()
+    ctx, turn = make_context(_make_runner(adapter), adapter)
+    compositor = await start_compositor(turn)
+    compositor.publish_activity("terminal: build")
+    ctx._run_still_current = lambda: False
+    await mark_stopped_progress(ctx)
+    last = adapter.edits[-1]["content"]
+    assert "Stopped" in last and "Working" not in last and "terminal: build" in last
 
 
 @pytest.mark.asyncio
