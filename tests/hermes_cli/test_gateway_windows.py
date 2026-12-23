@@ -2,7 +2,6 @@
 
 import logging
 import os
-import re
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -651,6 +650,13 @@ _PRE_HARDENING_TASK_XML = """<?xml version="1.0" encoding="UTF-16"?>
 """
 
 
+def test_scheduled_task_does_not_run_the_gateway_at_background_priority():
+    """Task Scheduler priorities 7 to 10 also mean low disk priority, which stalls the gateway's database
+    reads while another program is busy."""
+    xml = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", Path(r"C:\hermes\gateway.vbs"), r"PC\me")
+    assert int(gateway_windows._task_xml_leaf_values(xml)["Task/Settings/Priority"]) < 7
+
+
 def test_scheduled_task_drift_names_missing_hardening_leaves(monkeypatch):
     """A pre-hardening registration is reported leaf by leaf, and the report is what
     ``hermes gateway status`` prints together with the ``hermes gateway install`` repair hint."""
@@ -658,7 +664,7 @@ def test_scheduled_task_drift_names_missing_hardening_leaves(monkeypatch):
     template = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", launcher, r"PC\me")
     drift = gateway_windows.compare_scheduled_task_drift(_PRE_HARDENING_TASK_XML, template)
     assert drift == [
-        "missing: RestartOnFailure, Priority, LogonTrigger Delay",
+        "missing: RestartOnFailure, LogonTrigger Delay",
         "launcher arguments differs",
         "version 1.3 vs 1.4",
     ]
@@ -671,17 +677,6 @@ def test_scheduled_task_drift_names_missing_hardening_leaves(monkeypatch):
     gateway_windows._print_scheduled_task_drift("Hermes_Gateway")
     assert printed[0].startswith("⚠ Scheduled Task registration predates the current template (missing: RestartOnFailure")
     assert "hermes gateway install" in printed[1]
-
-
-def test_low_priority_scheduled_task_is_drift():
-    """A task at the Task Scheduler default runs the gateway at low disk priority. Windows omits that
-    default from its export, so a missing value counts like an explicit 7."""
-    launcher = Path(r"C:\Users\me\.hermes\gateway-service\Hermes_Gateway.vbs")
-    template = gateway_windows._build_scheduled_task_xml("Hermes_Gateway", launcher, r"PC\me")
-    low = re.sub(r"<Priority>\d+</Priority>", "<Priority>7</Priority>", template)
-    omitted = re.sub(r"<Priority>\d+</Priority>", "", template)
-    assert gateway_windows.compare_scheduled_task_drift(low, template) == ["Priority differs"]
-    assert gateway_windows.compare_scheduled_task_drift(omitted, template) == ["missing: Priority"]
 
 
 def test_scheduled_task_drift_is_silent_when_aligned_or_unqueryable(monkeypatch):

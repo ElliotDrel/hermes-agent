@@ -606,6 +606,7 @@ def _resolve_task_user() -> str | None:
 def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | None) -> str:
     """Task Scheduler XML with safe long-running defaults. ``launcher_path`` is the console-less
     ``.vbs`` run via ``wscript.exe`` (see ``_build_gateway_vbs_script`` for why not cmd.exe). See #45599.
+    Priority 4 matches a direct start; the default 7 also means low disk priority, which stalls database reads.
     """
     user_principal = f"\n      <UserId>{escape(user)}</UserId>" if user else ""
     return f"""<?xml version="1.0" encoding="UTF-16"?>
@@ -1531,7 +1532,6 @@ def _task_xml_leaf_values(xml: str) -> dict[str, str] | None:
 # writes DOMAIN\user, so equality would flag every healthy registration.
 _TASK_DRIFT_LEAVES = {
     "Task/Settings/RestartOnFailure/Interval": "RestartOnFailure",
-    "Task/Settings/Priority": "Priority",  # 7, the default exports omit, also starves disk reads
     "Task/Triggers/LogonTrigger/Delay": "LogonTrigger Delay",
     "Task/Actions/Exec/Arguments": "launcher arguments",
 }
