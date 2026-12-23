@@ -644,7 +644,7 @@ def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | N
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>4</Priority>
     <RestartOnFailure>
       <Interval>{_TASK_RESTART_INTERVAL}</Interval>
       <Count>{_TASK_RESTART_COUNT}</Count>
@@ -1533,6 +1533,7 @@ def _task_xml_leaf_values(xml: str) -> dict[str, str] | None:
 # writes DOMAIN\user, so equality would flag every healthy registration.
 _TASK_DRIFT_LEAVES = {
     "Task/Settings/RestartOnFailure/Interval": "RestartOnFailure",
+    "Task/Settings/Priority": "Priority",  # 7, the default exports omit, also starves disk reads
     "Task/Triggers/LogonTrigger/Delay": "LogonTrigger Delay",
     "Task/Actions/Exec/Arguments": "launcher arguments",
 }
