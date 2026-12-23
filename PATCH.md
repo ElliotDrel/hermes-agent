@@ -3,6 +3,21 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-039: The missed-message scan skips idle channels and threads
+
+Rule: the Discord missed-message scan sends no history request for a channel or thread whose
+`last_message_id` is older than the scan window. Nothing inside the window is skipped, and an
+unknown `last_message_id` is still read. Why: the scan reads the history of every archived thread,
+new messages wait for it at startup, and on the owner's server it took 50 to 90 seconds, so every
+restart used the whole 30-second wait (`_startup_restore_drain_timeout_secs`).
+
+Approval: the merge of this change. Touchpoint: plugins/platforms/discord/adapter.py
+(`_iter_channel_and_thread_messages`). Docs: website/docs/user-guide/messaging/discord.md. Test:
+`test_scan_reads_only_threads_with_a_message_inside_the_window` in
+tests/gateway/test_discord_missed_message_backfill.py fails on the base.
+Upstream status: the same scan on `main`, so this is an upstream PR candidate.
+Rollback: revert the 039 commit.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the

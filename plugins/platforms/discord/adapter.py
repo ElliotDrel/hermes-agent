@@ -2617,13 +2617,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 if not isinstance(after, dt.datetime) or _discord_snowflake_time(cursor_id) > after:
                     channel_after = discord.Object(id=cursor_id)
         history = getattr(channel, "history", None)
-        if callable(history):
+        # A restart visits every archived thread while inbound waits: no request for one idle since before the window.
+        newest = getattr(channel, "last_message_id", None)
+        idle = isinstance(newest, int) and isinstance(after, dt.datetime) and _discord_snowflake_time(newest) < after
+        if callable(history) and not idle:
             try:
                 # Fetch the latest N then restore order; oldest_first=True could starve newer work forever.
-                history_iter = history(limit=limit, after=channel_after, oldest_first=False)
-                messages = []
-                async for message in history_iter:  # type: ignore[attr-defined]
-                    messages.append(message)
+                messages = [message async for message in history(limit=limit, after=channel_after, oldest_first=False)]
                 for message in reversed(messages):
                     yield message
             except Exception as exc:

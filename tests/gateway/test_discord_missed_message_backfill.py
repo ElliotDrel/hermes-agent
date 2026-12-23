@@ -589,6 +589,38 @@ async def test_stored_cursor_cannot_widen_scan_window_or_leak_into_threads(adapt
     assert thread.seen_after[-1] == window_floor
 
 
+@pytest.mark.asyncio
+async def test_scan_reads_only_threads_with_a_message_inside_the_window(adapter):
+    """Every restart lists all archived threads, and new messages wait for this scan: a thread whose
+    newest message predates the window costs no history request."""
+    window_floor = datetime.now(dt.UTC) - dt.timedelta(hours=1)
+    requested = []
+
+    class Thread(FakeChannel):
+        def __init__(self, channel_id, newest_at):
+            super().__init__(channel_id, [f"message in {channel_id}"], parent_id=123)
+            self.last_message_id = newest_at and (int(newest_at.timestamp() * 1000) - 1420070400000) << 22
+
+        def history(self, **kwargs):
+            requested.append(self.id)
+            return super().history(**kwargs)
+
+    async def archived_threads(**_kwargs):
+        for index in range(50):
+            yield Thread(1000 + index, window_floor - dt.timedelta(days=index + 1))
+        yield Thread(2001, window_floor + dt.timedelta(minutes=5))
+
+    channel = FakeChannel(channel_id=123)
+    channel.threads = [Thread(3001, None)]  # newest message unknown: still read
+    channel.archived_threads = archived_threads
+
+    found = [message async for message in adapter._iter_channel_and_thread_messages(
+        channel, limit=10, after=window_floor, seen_channels=set())]
+
+    assert requested == [3001, 2001]
+    assert found == ["message in 3001", "message in 2001"]
+
+
 def _merged_backfill_adapter(adapter, monkeypatch, messages):
     async def fake_candidates(_channels):
         for message in messages:
