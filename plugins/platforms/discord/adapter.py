@@ -2446,12 +2446,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
     async def _finish_recovery_scan(self, scan_id: str, status: str, counts: dict, error: Optional[str] = None) -> None:
         await asyncio.to_thread(self._record_recovery_scan_complete, scan_id, status=status, error=error, **counts)
 
-    async def _run_missed_message_backfill(self) -> None:
+    async def _run_missed_message_backfill(self) -> bool:
         """Enqueue recent Discord messages missed while the bot was down: Gateway events aren't
         replayed offline, so scan history and re-dispatch messages lacking a substantive bot
-        response (emoji-only acks aren't completion evidence)."""
+        response (emoji-only acks aren't completion evidence). True: every candidate was looked at."""
         if not self._client:
-            return
+            return False
         channels = self._missed_message_backfill_channels()
         ledger_ok = await self._with_discord_recovery_db_async(
             lambda conn: conn.execute("SELECT 1").fetchone() is not None, False,
@@ -2460,12 +2460,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             logger.error(
                 "[%s] Missed-message recovery aborted: durable ledger unavailable", self.name,
             )
-            return
+            return False
         scan_id = await asyncio.to_thread(self._record_recovery_scan_start, channels)
         if not channels:
             logger.info("[%s] Missed-message backfill enabled but no channels configured", self.name)
             await self._finish_recovery_scan(scan_id, "skipped", dict(scanned=0, missed=0, dispatched=0))
-            return
+            return False
         max_dispatches = self._missed_message_backfill_max_dispatches()
         counts = dict(scanned=0, missed=0, dispatched=0)
         self._scan_envelope_ids = None
@@ -2506,12 +2506,14 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 "[%s] Missed-message backfill complete: scanned=%d missed=%d dispatched=%d",
                 self.name, counts["scanned"], counts["missed"], counts["dispatched"],
             )
+            return counts["dispatched"] < max_dispatches
         except asyncio.CancelledError:
             await self._finish_recovery_scan(scan_id, "cancelled", counts)
             raise
         except Exception as exc:  # pragma: no cover - defensive logging
             await self._finish_recovery_scan(scan_id, "failed", counts, error=str(exc))
             logger.warning("[%s] Missed-message backfill failed: %s", self.name, exc, exc_info=True)
+            return False
         finally:
             self._scan_envelope_ids = None
 
@@ -2934,10 +2936,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 ),
             )
         self._with_discord_recovery_db(_op)
-        # A running scan may not have reached this channel: moving its cursor now would skip, for good,
-        # an older missed message there. The first reply after the scan moves it instead.
+        # A scan that is running, failed or stopped early may not have reached this channel: moving its
+        # cursor now would skip, for good, an older missed message there. Only a full scan frees them.
         scan = self._missed_message_backfill_task
-        if completed and (scan is None or scan.done()):
+        if completed and (scan is None or (
+                scan.done() and not scan.cancelled() and not scan.exception() and scan.result())):
             def _channel_for_message(conn):
                 row = conn.execute(
                     "SELECT COALESCE(thread_id, channel_id) FROM discord_messages "

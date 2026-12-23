@@ -432,8 +432,9 @@ still depends on enabled backfill, scan coverage and claim limits. Durable FIFO
 ordering is unchanged. The gate waits for resumed turns and warm-up, not for the
 missed-message scan: parked input replays in arrival order, so waiting for the scan
 never put a missed message ahead of a newer one, it only held every chat for the
-full 30 s. While a scan runs, replies do not advance the per-channel recovery
-cursors, so the scan still finds an older missed message in a chat that is already
+configured limit (30 s) whenever the scan took longer. Until a scan has looked at every
+candidate, replies do not advance the per-channel recovery cursors, so this scan, or the
+next one after a failure, still finds an older missed message in a chat that is already
 answering (`adapter.py` `_ensure_missed_message_backfill_task`,
 `_record_discord_response`; tests in test_discord_missed_message_backfill.py).
 Touchpoints: gateway/platforms/base.py, gateway/run_inbound.py, gateway/run_startup.py

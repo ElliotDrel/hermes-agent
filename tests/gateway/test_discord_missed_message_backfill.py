@@ -557,39 +557,6 @@ async def test_redispatch_of_one_message_is_bounded(adapter, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_stored_cursor_cannot_widen_scan_window_or_leak_into_threads(adapter):
-    """after = max(cursor, now - window): an old cursor must not resurrect messages outside the window,
-    and a parent channel's cursor is never applied to its child threads."""
-    class RecordingChannel(FakeChannel):
-        def __init__(self, *args, threads=(), **kwargs):
-            super().__init__(*args, **kwargs)
-            self.threads = list(threads)
-            self.seen_after = []
-
-        def history(self, **kwargs):
-            self.seen_after.append(kwargs["after"])
-            return super().history(**kwargs)
-
-    thread = RecordingChannel(channel_id=456, parent_id=123)
-    channel = RecordingChannel(channel_id=123, threads=[thread])
-    window_floor = datetime.now(dt.UTC) - dt.timedelta(hours=1)
-    old_cursor = ((int((window_floor - dt.timedelta(hours=11)).timestamp() * 1000) - 1420070400000) << 22)
-    fresh_cursor = ((int((window_floor + dt.timedelta(minutes=30)).timestamp() * 1000) - 1420070400000) << 22)
-
-    adapter._advance_discord_recovery_cursor("123", str(old_cursor))
-    async for _ in adapter._iter_channel_and_thread_messages(channel, limit=10, after=window_floor, seen_channels=set()):
-        pass
-    assert channel.seen_after == [window_floor]  # stale cursor ignored
-    assert thread.seen_after == [window_floor]  # parent's cursor not inherited
-
-    adapter._advance_discord_recovery_cursor("123", str(fresh_cursor))
-    async for _ in adapter._iter_channel_and_thread_messages(channel, limit=10, after=window_floor, seen_channels=set()):
-        pass
-    assert not isinstance(channel.seen_after[-1], dt.datetime)  # newer cursor narrows (discord.Object)
-    assert thread.seen_after[-1] == window_floor
-
-
-@pytest.mark.asyncio
 async def test_live_reply_during_a_scan_does_not_hide_an_older_missed_message(adapter, monkeypatch):
     """The scan walks channels one after another. A live message answered in a channel it has not
     reached yet must not move that channel's cursor past the message missed before it."""
@@ -624,6 +591,33 @@ async def test_live_reply_during_a_scan_does_not_hide_an_older_missed_message(ad
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("ending", ["failed", "cancelled", "dispatch_cap", "complete"])
+async def test_only_a_full_scan_lets_a_reply_move_the_recovery_cursor(adapter, monkeypatch, ending):
+    """A scan that ended early leaves missed messages behind; a reply in their channel must not
+    hide them from the next scan."""
+    from gateway.platforms.base import SendResult
+
+    async def dispatch(*_args, **_kwargs):
+        if ending == "failed":
+            raise RuntimeError("dispatch failed")
+        if ending == "cancelled":
+            raise asyncio.CancelledError
+        return True
+
+    first, live = _mentioned(adapter, 301), _mentioned(adapter, 303)  # 302 was never reached
+    _merged_backfill_adapter(adapter, monkeypatch, [first])
+    monkeypatch.setattr(adapter, "_missed_message_backfill_max_dispatches", lambda: 1 if ending == "dispatch_cap" else 9)
+    adapter._handle_message = dispatch
+    await asyncio.wait({adapter._ensure_missed_message_backfill_task()})
+
+    adapter._record_discord_message_seen(live, status="processing")
+    adapter._record_discord_response(
+        reply_to="303", result=SendResult(success=True, message_id="1"), content="done", final=True)
+
+    assert adapter._discord_recovery_cursor("123") == ("303" if ending == "complete" else None)
+
+
+@pytest.mark.asyncio
 async def test_startup_opens_to_messages_while_the_missed_message_scan_still_runs(adapter, monkeypatch):
     from gateway.config import GatewayConfig
     from gateway.run import GatewayRunner
@@ -639,6 +633,39 @@ async def test_startup_opens_to_messages_while_the_missed_message_scan_still_run
         assert runner._startup_restore_in_progress is False
     finally:
         scan.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stored_cursor_cannot_widen_scan_window_or_leak_into_threads(adapter):
+    """after = max(cursor, now - window): an old cursor must not resurrect messages outside the window,
+    and a parent channel's cursor is never applied to its child threads."""
+    class RecordingChannel(FakeChannel):
+        def __init__(self, *args, threads=(), **kwargs):
+            super().__init__(*args, **kwargs)
+            self.threads = list(threads)
+            self.seen_after = []
+
+        def history(self, **kwargs):
+            self.seen_after.append(kwargs["after"])
+            return super().history(**kwargs)
+
+    thread = RecordingChannel(channel_id=456, parent_id=123)
+    channel = RecordingChannel(channel_id=123, threads=[thread])
+    window_floor = datetime.now(dt.UTC) - dt.timedelta(hours=1)
+    old_cursor = ((int((window_floor - dt.timedelta(hours=11)).timestamp() * 1000) - 1420070400000) << 22)
+    fresh_cursor = ((int((window_floor + dt.timedelta(minutes=30)).timestamp() * 1000) - 1420070400000) << 22)
+
+    adapter._advance_discord_recovery_cursor("123", str(old_cursor))
+    async for _ in adapter._iter_channel_and_thread_messages(channel, limit=10, after=window_floor, seen_channels=set()):
+        pass
+    assert channel.seen_after == [window_floor]  # stale cursor ignored
+    assert thread.seen_after == [window_floor]  # parent's cursor not inherited
+
+    adapter._advance_discord_recovery_cursor("123", str(fresh_cursor))
+    async for _ in adapter._iter_channel_and_thread_messages(channel, limit=10, after=window_floor, seen_channels=set()):
+        pass
+    assert not isinstance(channel.seen_after[-1], dt.datetime)  # newer cursor narrows (discord.Object)
+    assert thread.seen_after[-1] == window_floor
 
 
 def _merged_backfill_adapter(adapter, monkeypatch, messages):
