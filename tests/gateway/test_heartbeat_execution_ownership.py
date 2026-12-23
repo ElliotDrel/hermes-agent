@@ -100,3 +100,75 @@ async def test_restart_does_not_restore_suspended_heartbeat(tmp_path):
         assert restored.suspended and restored.session_id == entry.session_id
     finally:
         runner.session_store.close_all_db_handles()
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("authority_cwd_in_tmp")
+@pytest.mark.parametrize("change", ["pause", "clear", "replace", "pause-during-write", "unchanged"])
+async def test_queued_tick_is_dropped_once_its_heartbeat_changed(monkeypatch, change):
+    """A due tick waits in the durable FIFO behind a running reply. ``/heartbeat pause``, ``clear`` or
+    a new ``/heartbeat`` in that time wins: the old instruction never runs."""
+    import threading
+
+    from gateway import session_automation
+    from gateway.platforms.base import SendResult
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_authority import initialize_session_authority
+    from hermes_cli.heartbeat import HeartbeatManager
+    from hermes_state_runtime import list_session_admissions
+    from plugins.platforms.discord.adapter import DiscordAdapter
+    from tests.waiting import async_wait_until
+
+    monkeypatch.setenv("DISCORD_ALLOWED_USERS", "42")
+    runner = GatewayRunner(GatewayConfig())
+    adapter = DiscordAdapter(PlatformConfig(enabled=True, token="fixture-token", typing_indicator=False))
+    monkeypatch.setattr(adapter, "send", AsyncMock(return_value=SendResult(success=True, message_id="sent")))
+    adapter.gateway_runner = runner
+    runner.adapters = {Platform.DISCORD: adapter}
+    authority = await initialize_session_authority(runner, profile_id="default", instance_id="owner")
+    runner._wire_adapter_handlers(adapter)
+    executed, reply_done, write_may_run = [], asyncio.Event(), threading.Event()
+
+    async def model(**kwargs):
+        executed.append(kwargs["message"])
+        if len(executed) == 1:
+            await reply_done.wait()
+        return {"final_response": "reply", "messages": [], "api_calls": 1}
+
+    monkeypatch.setattr(runner, "_run_agent", model)
+    source = adapter.build_source(chat_id="42", chat_type="dm", user_id="42")
+    await adapter.handle_message(MessageEvent(text="hello", source=source, message_id="A"))
+    await async_wait_until(lambda: executed, timeout=20, what="the running reply")
+    key = runner._session_key_for_source(source)
+    entry = runner.session_store.lookup_by_session_key(key)
+    sid = entry.session_id
+    save_heartbeat(sid, HeartbeatState(prompt="old work", interval_seconds=60, created_at=1))
+
+    if change == "pause-during-write":
+        insert = session_automation.admit_session_input
+
+        def held(*args, **kwargs):
+            assert write_may_run.wait(10)
+            return insert(*args, **kwargs)
+        monkeypatch.setattr(session_automation, "admit_session_input", held)
+    poll = asyncio.create_task(runner._heartbeat_poll_once({key: (entry.origin, sid)}))
+    if change == "pause-during-write":
+        await async_wait_until(lambda: HeartbeatManager(sid).state.fire_count, timeout=10, what="the claim")
+    else:
+        await poll
+    if change.startswith("pause"):
+        HeartbeatManager(sid).pause()
+    elif change == "clear":
+        HeartbeatManager(sid).clear()
+    elif change == "replace":
+        HeartbeatManager(sid).set("new work", 3600)
+    write_may_run.set()
+    await poll
+    owner = authority.logical_owner(sid)
+    assert len(list_session_admissions(authority.db, session_id=owner)) == 2  # the reply and the tick behind it
+
+    reply_done.set()
+    await async_wait_until(lambda: not list_session_admissions(authority.db, session_id=owner), timeout=20,
+                           what="both turns to settle")
+    ticks = [text for text in executed if "old work" in str(text)]
+    assert len(ticks) == (1 if change == "unchanged" else 0)

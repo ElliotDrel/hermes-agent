@@ -3,6 +3,20 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+## HERMES-FORK-039: A queued heartbeat tick stops with its heartbeat
+
+Rule: a due tick can wait in the durable FIFO behind a running reply (or for the store's writer).
+When it reaches the front it runs only if the session's heartbeat is still active and is the one that
+admitted it (`created_at` in the admission identity). `/heartbeat pause`, `clear` and a new
+`/heartbeat` therefore win over a tick already queued; the tick is dropped and logged at INFO.
+
+Touchpoints: gateway/run_heartbeat_acceptance.py (`_heartbeat_still_set`, called by the existing
+`heartbeat_owner_is_current` check). Docs: website/docs/user-guide/features/heartbeat.md.
+Tests: tests/gateway/test_heartbeat_execution_ownership.py (real authority and Discord adapter; the
+pause, clear, replace and pause-during-write cases fail on the base).
+Upstream status: the same rule exists for `/loop` (e07b5baf3f4), which replaces `/heartbeat` there.
+Retire 039 when this fork takes that version.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the

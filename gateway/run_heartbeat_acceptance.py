@@ -5,6 +5,7 @@ not reserving an adapter slot, successful model completion, or outbound delivery
 The done callback retains the watch's profile ContextVars and manager claim.
 """
 import asyncio
+import json
 import logging
 
 logger = logging.getLogger("gateway.run")
@@ -34,7 +35,22 @@ def heartbeat_owner_is_current(runner, event, session_key):
     if not expected:
         return True
     current = runner.session_store.lookup_by_session_key(session_key)
-    return current is not None and not current.suspended and current.session_id == expected
+    return (current is not None and not current.suspended and current.session_id == expected
+            and _heartbeat_still_set(event, expected))
+
+
+def _heartbeat_still_set(event, session_id):
+    """False once ``/heartbeat pause``, ``clear`` or a replacement landed while this admitted tick waited
+    in the FIFO. The admission identity names the heartbeat; the adapter path never queues and has none."""
+    from hermes_cli.heartbeat import load_heartbeat
+    identity = event.message_id or ""
+    if not identity.startswith('["heartbeat"'):
+        return True
+    state = load_heartbeat(session_id)
+    if state is not None and state.status == "active" and state.created_at == json.loads(identity)[2]:
+        return True
+    logger.info("Dropping a queued heartbeat tick: its heartbeat was paused, cleared or replaced")
+    return False
 
 
 def settle_heartbeat_attempt(event, manager):
@@ -47,7 +63,6 @@ def settle_heartbeat_attempt(event, manager):
 
 async def admit_heartbeat(runner, adapter, source, session_id, route):
     """Coalesce overdue ticks behind the canonical FIFO, not an adapter-local slot."""
-    import json
     from gateway.platforms.event import MessageEvent
     from hermes_cli.heartbeat import HeartbeatManager
     from hermes_state_runtime import list_session_admissions
