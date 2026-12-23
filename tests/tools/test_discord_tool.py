@@ -280,9 +280,14 @@ class TestFetchMessages:
         return respond
 
     def _fetch(self, monkeypatch, newest, **kwargs):
+        """Read a range through the registered ``discord`` tool; only the Discord request is faked."""
+        from tools.registry import registry
+
         monkeypatch.setenv("DISCORD_BOT_TOKEN", "test-token")
-        with patch("tools.discord_tool._discord_request", side_effect=self._channel(newest)):
-            result = json.loads(discord_core(action="fetch_messages", channel_id="11", **kwargs))
+        with patch("tools.discord_tool._discord_request", side_effect=self._channel(newest)) as request:
+            result = json.loads(registry.dispatch(
+                "discord", {"action": "fetch_messages", "channel_id": "11", **kwargs}))
+        assert request.call_args.kwargs["params"] == {"limit": str(kwargs["limit"]), "after": kwargs["after"]}
         assert result["count"] == len(result["messages"])
         return [int(m["id"]) for m in result["messages"]], result.get("note")
 
