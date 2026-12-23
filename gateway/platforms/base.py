@@ -3908,7 +3908,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
                            expected_session_key, session_key)
             drop_event(event)
             return
-        from gateway.session_ingress_burst import burst_gate
+        from gateway.session_ingress_burst import burst_gate, start_first_input
         behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
         if session_key in self._active_sessions:
             self._heal_stale_session_lock(session_key)
@@ -3918,7 +3918,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         # Park before spawning: only replay owns processing hooks and recovery claims.
         runner = self.gateway_runner
         parked = getattr(runner, "_startup_restore_in_progress", False) is True and runner._ignore_or_park_inbound(event)
-        event._gateway_accepted = parked or self._start_session_processing(event, session_key)
+        event._gateway_accepted = parked or start_first_input(self, event, session_key)
 
     def _shared_runtime_owns_input(self, event: MessageEvent) -> bool:
         """True when a non-command input belongs to the shared runtime's session authority."""

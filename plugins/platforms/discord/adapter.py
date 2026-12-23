@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import traceback
+import weakref
 from collections import defaultdict
 from contextlib import nullcontext, suppress
 from utils import is_truthy_value
@@ -1220,6 +1221,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         self._client: Optional[commands.Bot] = None
         self._auto_thread_cooldown = AutoThreadCooldown()  # parent-channel 429 cooldowns (HERMES-FORK-004)
         self._ready_event = asyncio.Event()
+        self._last_preparing = weakref.WeakValueDictionary()  # session key -> newest message's handed_over
         self._allowed_user_ids: set = set()  # For button approval authorization
         self._username_resolved_ids: set = set()  # IDs resolved from username entries (gateway authz union)
         self._username_to_id: dict[str, str] = {}  # lowercased username -> ID, kept across gate refreshes
@@ -6194,11 +6196,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
         """``_handle_message_dispatch``; a receipt mark it leaves on a message it never dispatched is cleared."""
-        return await self._guard_receipt(
-            message, lambda: self._handle_message_dispatch(message, role_authorized, recovered=recovered))
+        handed_over = asyncio.Event()
+        try:
+            return await self._guard_receipt(message, lambda: self._handle_message_dispatch(
+                message, role_authorized, handed_over, recovered=recovered))
+        finally:
+            handed_over.set()  # dropped or failed: the next message must not wait for it
 
     async def _handle_message_dispatch(
-        self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
+        self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Event, *, recovered: bool = False,
     ) -> bool:
         """Handle one Discord message and report whether it reached dispatch."""
         if is_discord_draft_message(getattr(message, "content", "")):
@@ -6366,8 +6372,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._semantic_thread_initial_name(effective_channel) if is_thread else None
             ),
         )
+        earlier = asyncio.Event()
+        earlier.set()  # nothing to wait for
         if msg_type != MessageType.COMMAND and not recovered:
             self._acknowledge_receipt(message, source)  # before the attachment downloads: ack on receipt
+            key = self._source_session_key(source)
+            earlier, self._last_preparing[key] = self._last_preparing.get(key, earlier), handed_over
         media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
             all_attachments)
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
@@ -6432,6 +6442,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         # Track participation so follow-ups in this thread don't need @mention.
         if thread_id:
             await self._threads.mark_async(thread_id)
+        await earlier.wait()  # downloads run in parallel, turns start in send order
         self._receipt_dispatched(message)  # from here the event's own drop paths clear its mark
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0
@@ -6439,9 +6450,19 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 and str(message.id) not in self.__dict__.get('_shared_burst_receipts', {})):
             self._enqueue_text_event(event)
             return True
-        await self.handle_message(event)
+        await self._start_after_text(event, handed_over)
         # The base records the gateway's admission verdict; recovery counts only accepted messages.
         return event._gateway_accepted is True
+
+    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Event) -> None:
+        """Hand *event* over behind text sent before it that still waits in its batch."""
+        if event.message_type != MessageType.COMMAND:
+            flush = asyncio.create_task(self._flush_text_batch_now(self._text_batch_key(event)))
+            self._background_tasks.add(flush)
+            flush.add_done_callback(self._background_tasks.discard)
+            await asyncio.sleep(0)  # it takes its place now; in a busy chat it ends only with this event's batch
+        handed_over.set()  # its waiter resumes after the synchronous claim in handle_message
+        await self.handle_message(event)
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:
         """A bot handoff's continuation chunks arrive at Discord's send rate (~1/s), so a
