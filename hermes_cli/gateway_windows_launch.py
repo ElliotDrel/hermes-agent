@@ -15,6 +15,7 @@ from hermes_cli import gateway_runtime_service as service
 # Task discovery imports these on first use. ``hermes update`` resumes here after the checkout moved, so
 # they must already be loaded then (tests/hermes_cli/test_update_post_swap_imports.py).
 from hermes_cli import gateway_runtime_service_identity, service_manager
+from hermes_cli.gateway_windows_keepalive import clear_stopped
 
 logger = logging.getLogger(__name__)
 
@@ -48,11 +49,21 @@ def resolve_task(home: Path | None = None) -> service.ExistingService | None:
     raise TaskUnreadable(f"Could not read the gateway's Scheduled Task ({failure}).")
 
 
+def require_readable_task() -> None:
+    """``restart``'s check before it stops anything. ``SystemExit``: ``gateway restart`` answers a
+    ``RuntimeError`` with a stop and a foreground run."""
+    try:
+        resolve_task()
+    except TaskUnreadable as exc:
+        raise SystemExit(f"✗ {exc} Nothing was stopped; check Task Scheduler and retry.") from None
+
+
 def launch_gateway(home: Path | None = None, task=_UNRESOLVED) -> str:
     """Start ``home``'s gateway (default: the active profile's) and return how: ``VIA_TASK`` or ``VIA_SPAWN``.
     A request Windows accepted or timed out on is never followed by a direct spawn that could double it."""
     from hermes_cli import gateway_windows as w
 
+    clear_stopped(home or w._hermes_home())
     scope = {} if home is None else {"home": home}  # the active profile's call shape stays as it was
     if task is _UNRESOLVED:
         try:

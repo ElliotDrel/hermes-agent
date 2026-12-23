@@ -2,8 +2,7 @@
 
 Mirrors the ``launchd_*`` / ``systemd_*`` contract. ``schtasks /Create /XML`` (an InteractiveToken +
 LeastPrivilege principal) runs at the CURRENT USER's next logon without elevation. Manual starts and
-``install --start-now`` run this home's verified, enabled task (``gateway_windows_launch``) so the
-gateway outlives the shell that started it; otherwise they use the direct hidden-console launcher.
+``install --start-now`` run this home's verified, enabled task, else spawn it (``gateway_windows_launch``).
 """
 
 from __future__ import annotations
@@ -34,8 +33,8 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
-from hermes_cli.gateway_windows_crash_relaunch import run_lines
-from hermes_cli.gateway_windows_launch import TaskUnreadable, launch_gateway, resolve_task
+from hermes_cli.gateway_windows_keepalive import install_keepalive, mark_stopped, print_stopped, remove_keepalive
+from hermes_cli.gateway_windows_launch import launch_gateway, require_readable_task
 
 logger = logging.getLogger(__name__)
 
@@ -461,7 +460,10 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
         f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
         "End If",
         f"sh.CurrentDirectory = {q(working_dir)}",
-        *run_lines(q(command_line), hermes_home),  # waits; relaunches after a recorded watchdog crash
+        # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
+        # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
+        # that returned at once ended the task "successfully" before the gateway could ever fail.
+        f"code = sh.Run({q(command_line)}, 0, True)",
         _LAUNCHER_FATAL_CONFIG_EXIT,
         _launcher_owned_exit_line(hermes_home),
         "WScript.Quit code",
@@ -671,7 +673,6 @@ def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, st
     launcher_path = script_path.with_suffix(".vbs")   # the task launches the console-less .vbs
     xml_path = launcher_path.with_suffix(".task.xml")
     xml_path.write_text(_build_scheduled_task_xml(task_name, launcher_path, user), encoding="utf-16", newline="")
-    # Immediate manual starts run this task when it is verified and enabled (gateway_windows_launch).
     # The XML alone carries the principal: adding /RU /NP on top of /XML makes schtasks register an
     # S4U logon that an elevated install runs at High integrity in session 0 (#152218).
     try:
@@ -1065,6 +1066,7 @@ def install(
         print(f"✓ {detail}")
         print(f"  Task script: {script_path}")
         print("ℹ Gateway auto-start installed for Windows login.")
+        install_keepalive()
         # A Startup-folder entry from an earlier fallback install would fire alongside the task (#80569).
         done, warnings = _remove_startup_entries()
         for message in done:
@@ -1418,6 +1420,7 @@ def uninstall() -> None:
     _assert_windows()
     task_name = get_task_name()
     script_path = get_task_script_path()
+    remove_keepalive()
 
     scheduled_task_removed = False
     if is_task_registered():
@@ -1767,6 +1770,7 @@ def status(deep: bool = False) -> None:
         print("✗ Gateway service not installed")
     from hermes_cli.gateway_windows_legacy import warn_legacy_launchers
     warn_legacy_launchers()
+    print_stopped(_hermes_home())
 
     print(f"✓ Gateway process running (PID: {', '.join(map(str, pids))})" if pids else "✗ No gateway process detected")
 
@@ -1899,11 +1903,13 @@ def _collect_gateway_stop_pids(primary_pid: int | None = None) -> list[int]:
     return pids
 
 
-def stop() -> None:
+def stop(*, stay_off: bool = True) -> None:
     """Stop the gateway: planned-stop marker first so it can drain in-flight agents and persist
     ``resume_pending`` (Windows asyncio can't receive SIGTERM — the marker is our only IPC), then
-    ``schtasks /End``, then a bounded hard-kill of known PIDs."""
+    ``schtasks /End``, then a bounded hard-kill of known PIDs. ``stay_off``: no keep-alive until a start."""
     _assert_windows()
+    if stay_off:
+        mark_stopped(_hermes_home())
     from gateway.status import get_running_pid
 
     # A user-initiated stop is a planned death: don't later report it as a silent crash.
@@ -1969,11 +1975,8 @@ def restart() -> None:
     replaces it when it exits (a silent outage). Fails loudly on either side."""
     _assert_windows()
 
-    try:
-        resolve_task()
-    except TaskUnreadable as exc:  # not a RuntimeError: ``gateway restart`` answers those with a stop and a foreground run
-        raise SystemExit(f"✗ {exc} Nothing was stopped; check Task Scheduler and retry.") from None
-    stop()
+    require_readable_task()
+    stop(stay_off=False)  # a restart that fails half way is repaired by the keep-alive task
 
     if not _wait_for_gateway_absent(timeout_s=30.0):
         print("⚠ Gateway still present after stop; forcing termination before restart...")

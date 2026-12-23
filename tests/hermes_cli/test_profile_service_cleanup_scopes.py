@@ -51,7 +51,7 @@ def test_cleanup_handles_the_system_scope_unit(victim, tmp_path, monkeypatch, ca
 
 
 def test_cleanup_deletes_the_windows_scheduled_task(victim, tmp_path, monkeypatch):
-    registered = {"HermesGateway_victim"}
+    registered, keepalive = {"HermesGateway_victim"}, ["task"]
     startup = tmp_path / "Startup" / "HermesGateway_victim.vbs"
     startup.parent.mkdir()
     startup.write_text("")
@@ -61,6 +61,7 @@ def test_cleanup_deletes_the_windows_scheduled_task(victim, tmp_path, monkeypatc
         _exec_schtasks=lambda args: (registered.discard(args[-1]), (0, "", ""))[1],
         get_startup_entry_path=lambda: startup,
         _legacy_startup_entry_path=lambda: tmp_path / "Startup" / "legacy.vbs",
+        remove_keepalive=lambda: keepalive.clear(),
     )
     monkeypatch.setitem(sys.modules, "hermes_cli.gateway_windows", fake)
     # `from hermes_cli import gateway_windows` reads the package attribute first when an earlier
@@ -71,5 +72,5 @@ def test_cleanup_deletes_the_windows_scheduled_task(victim, tmp_path, monkeypatc
     monkeypatch.setattr(platform, "system", lambda: "Windows")
 
     assert profiles._cleanup_gateway_service("victim", victim) is True
-    assert registered == set()
+    assert registered == set() and not keepalive
     assert not startup.exists()

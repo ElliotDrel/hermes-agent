@@ -62,6 +62,7 @@ def remove_windows_task() -> bool:
     from hermes_cli import gateway_windows as gw
     task_name = gw.get_task_name()
     removed = False
+    gw.remove_keepalive()
     if gw.is_task_registered():
         code, _out, err = gw._exec_schtasks(["/Delete", "/F", "/TN", task_name])
         if code == 0:

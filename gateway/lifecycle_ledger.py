@@ -328,6 +328,8 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
     immediately with ``state_db_integrity: "deferred"`` and the scan runs post-connect via
     :func:`run_deferred_integrity_check`.  Pass False for the historic INLINE scan.
     """
+    from hermes_cli.gateway_windows_keepalive import clear_stopped
+    clear_stopped(_home_path(home))  # a sign-in or a hand-run task ends an earlier `gateway stop` too
     evidence: Optional[dict[str, Any]] = None
     try:
         evidence = detect_unclean_exit(home)

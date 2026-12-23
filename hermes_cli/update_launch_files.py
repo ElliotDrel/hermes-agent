@@ -119,3 +119,4 @@ def _refresh_windows_launcher_scripts() -> None:
     if gateway_windows.is_installed() and gateway_windows.launcher_script_drift():
         script = gateway_windows._write_task_script()
         print(f"  ↻ Updated the {script.stem} gateway launcher scripts")
+    gateway_windows.install_keepalive()  # an install from before it gets it here

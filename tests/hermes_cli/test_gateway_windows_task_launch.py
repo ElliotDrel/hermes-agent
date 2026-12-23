@@ -131,7 +131,7 @@ def test_restart_with_an_unreadable_task_stops_nothing(monkeypatch, capsys):
 
     World(monkeypatch, discover=TimeoutError())
     stopped = []
-    monkeypatch.setattr(gw, "stop", lambda: stopped.append("service"))
+    monkeypatch.setattr(gw, "stop", lambda **_: stopped.append("service"))
     monkeypatch.setattr(gw, "is_installed", lambda: False)
     monkeypatch.setattr(gateway, "_refuse_from_inside_gateway", lambda *_: None)
     monkeypatch.setattr(gateway, "_reap_unsupervised_gateway_orphans", lambda: None)

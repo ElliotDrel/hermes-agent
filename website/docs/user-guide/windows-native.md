@@ -233,9 +233,9 @@ Flags used for a detached spawn: `CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | 
 ```powershell
 hermes gateway status      # Merged view: schtasks + Startup folder + running PID
 hermes gateway start       # Starts the gateway in the background: through this home's own enabled Scheduled Task when there is one, so it outlives the shell that ran the command; otherwise a detached process (asks about login auto-start only on a TTY when nothing is installed)
-hermes gateway stop        # Writes the planned-stop marker, waits for the gateway to drain (≤ agent.restart_drain_timeout, capped at 30 s), then force-kills only if it is still alive
+hermes gateway stop        # Writes the planned-stop marker, waits for the gateway to drain (≤ agent.restart_drain_timeout, capped at 30 s), then force-kills only if it is still alive. It stays off until the next start or sign-in
 hermes gateway restart     # Same drain-first stop, then a fresh start
-hermes gateway uninstall   # Removes schtasks entry, Startup shortcut, pid file
+hermes gateway uninstall   # Removes both schtasks entries, Startup shortcut, pid file
 ```
 
 `hermes gateway status` is idempotent — call it a thousand times in a row and it will never accidentally kill the gateway. (Pre-PR #21561 it silently did, via `os.kill(pid, 0)` colliding with `CTRL_C_EVENT` at the C level — see "process management internals" below if you care about the story.)

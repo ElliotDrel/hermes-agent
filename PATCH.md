@@ -3,42 +3,31 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
-## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
+## HERMES-FORK-038: A second Windows task keeps the gateway running unless it was stopped
 
-Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the
-Startup entry) starts the gateway again only when the gateway exited 75 and its lifecycle ledger
-(`state\gateway.lifecycle.json`), written during that run, names a liveness watchdog
-(`loop_liveness_watchdog`, `startup_liveness_watchdog`). It waits 5 seconds, then makes the
-checks below, so a stop or an update that begins during the wait counts. After 3 relaunches
-in a row it gives up and stays off; a run of an hour or more starts the count again. Each relaunch
-and the give-up is a line in `logs\gateway-exit-diag.log` (`launcher.crash_relaunch`,
-`launcher.crash_relaunch_gave_up`). It stays off when a stop request (`.gateway-planned-stop.json`) or
-the install's update marker exists, when the launcher file is gone (uninstall), and when the ledger
-cannot be read. Exit 75 alone never relaunches: an update's pause, a refused second gateway and a
-downgrade stop exit 75 too and their owner starts the replacement.
+Rule: `Hermes_KeepAlive*` runs every 5 minutes and asks Task Scheduler to `/Run` the home's own gateway
+task (035). `IgnoreNew` drops the request while the gateway runs, so every kind of death is repaired.
+The request is skipped while `gateway-service\stopped` exists (`hermes gateway stop` writes it first;
+every gateway start removes it, so a sign-in after a stop starts the gateway as before) and while the
+install's update marker is younger than an hour, and once this module is gone (an upgrade or rollback without it). A `restart` writes no stop, so one that fails half
+way is repaired too. The task needs no administrator approval; disabling it by hand is respected.
 
-Limits: every other death stays down as before (a kill from outside, out of memory, an uncaught
-error, the shutdown watchdog's exit 1, a startup watchdog that fires before the gateway claimed the
-ledger). The task's `RestartOnFailure` did not fire on a non-zero exit code (observed twice) and is not
-relied on. A gateway started directly, without the launcher (no verified task), is not restarted.
-With the Startup entry and no task, a `hermes gateway stop` in the 5 seconds between a crash and
-its relaunch does not cancel it (with a task, stop ends the task and the launcher with it). A stale
-update marker keeps the launcher off until an update clears it. An install gets the new launcher
-when `hermes update` re-renders it, and it takes effect at the next start through the task; the
-`hermes update` that brings this change may start the gateway directly once, because the updater
-still running the old code does not recognise the new launcher.
+Why: Windows restarts nothing. `RestartOnFailure` does not fire on a non-zero exit code (checked with a
+disposable task). This replaces a loop in the launcher that covered one cause of death only, the
+liveness watchdogs. The launcher and its ownership check are upstream's again.
 
-Approval: Elliot, 2026-12-23. Touchpoints: hermes_cli/gateway_windows_crash_relaunch.py (`run_lines`,
-`plain_run_tail`), gateway_windows.py (`_build_gateway_vbs_script`, one line),
-gateway_runtime_service_identity.py (`_vbs_identity`: the loop is checked whole, then read as the
-waiting launcher). Docs: website/docs/user-guide/messaging/index.md.
-Tests: tests/hermes_cli/test_gateway_windows_crash_relaunch.py (real wscript, real watchdog and
-ledger, temporary home); the crash and cap cases fail on the base.
-Upstream status: #156780 added a relauncher for the Startup entry only (hermes_cli/gateway_windows_startup.py:
-any exit 75, a stop generation, an hourly ledger, a decision process per launch). Not ported: the
-task launcher is the one in use here and that design is far larger. Retire 038 when upstream's
-task launcher restarts a crashed gateway.
-Rollback: revert the 038 commit, then `hermes update` or `hermes gateway install` to re-render the launcher.
+Limits: repair takes up to 5 minutes; a gateway that always crashes is retried every 5 minutes without
+end; a Startup-entry install has no task to run. A gateway started directly beside an idle task costs
+one refused `gateway run` per tick.
+
+Approval: 038 as a loop, the owner, 2026-12-23; this form is open for approval in its PR. Touchpoints:
+hermes_cli/gateway_windows_keepalive.py, one call each in gateway_windows.py (`install`, `uninstall`,
+`stop`, `status`), gateway_windows_launch.py (`launch_gateway`), gateway/lifecycle_ledger.py (`record_startup`),
+update_launch_files.py and profiles_service_cleanup.py. Docs: website/docs/user-guide/messaging/index.md.
+Tests: tests/hermes_cli/test_gateway_windows_keepalive.py (real wscript and a disposable real task).
+Upstream status: #156780 added a relauncher for the Startup entry only, for exit 75 only. Retire 038 when
+upstream restarts a gateway of its Scheduled Task after any death.
+Rollback: revert the 038 commit and delete the `Hermes_KeepAlive*` task (`schtasks /Delete /F /TN <name>`).
 
 ## HERMES-FORK-037: `updates.branch` decides which branch a plain `hermes update` follows
 
