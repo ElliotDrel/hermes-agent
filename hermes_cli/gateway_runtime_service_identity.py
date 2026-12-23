@@ -13,6 +13,8 @@ import shlex
 import stat
 from typing import NoReturn
 
+from hermes_cli.gateway_windows_crash_relaunch import plain_run_tail
+
 
 SYSTEMD_IDENTITY_PROPERTIES = (
     "User", "DynamicUser", "ExecStart", "Environment", "EnvironmentFiles",
@@ -401,6 +403,9 @@ def _vbs_identity(script: str) -> tuple[str, list[str]]:
         env[match[1]] = match[2][1:-1].replace('""', '"')
         index += 1
     tail = lines[index:]
+    # A crash-relaunch launcher (HERMES-FORK-038) runs the gateway in a loop: that block is checked
+    # whole and read as the waiting ``Run`` line it wraps.
+    tail[7:] = plain_run_tail(tail[7:], env.get("HERMES_HOME", ""))
     mismatch = _tail_mismatch(tail, waits)
     if mismatch is not None:
         index += mismatch

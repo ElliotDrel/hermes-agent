@@ -34,6 +34,7 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.gateway_windows_crash_relaunch import run_lines
 from hermes_cli.gateway_windows_launch import TaskUnreadable, launch_gateway, resolve_task
 
 logger = logging.getLogger(__name__)
@@ -460,10 +461,7 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
         f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
         "End If",
         f"sh.CurrentDirectory = {q(working_dir)}",
-        # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
-        # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
-        # that returned at once ended the task "successfully" before the gateway could ever fail.
-        f"code = sh.Run({q(command_line)}, 0, True)",
+        *run_lines(q(command_line), hermes_home),  # waits; relaunches after a recorded watchdog crash
         _LAUNCHER_FATAL_CONFIG_EXIT,
         _launcher_owned_exit_line(hermes_home),
         "WScript.Quit code",

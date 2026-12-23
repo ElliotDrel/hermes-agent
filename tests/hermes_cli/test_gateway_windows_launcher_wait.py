@@ -20,9 +20,17 @@ def _launcher(tmp_path, monkeypatch, python):
     return home, gateway_windows._build_gateway_vbs_script(str(python), str(tmp_path), str(home), "")
 
 
+def _pre_fork_038(script: str) -> str:
+    """The waiting launcher (#146976) installs still run until an update re-renders it: no relaunch loop."""
+    lines = script.split("\r\n")
+    first, last = lines.index(next(line for line in lines if line.startswith("Dim fso"))), lines.index("Loop")
+    lines[first:last + 1] = [next(line for line in lines if line.startswith("  code = sh.Run(")).strip()]
+    return "\r\n".join(lines)
+
+
 def _pre_146976(script: str) -> str:
     """The launcher installs made before #146976 still run: the same template, returning at once."""
-    lines = script.split("\r\n")
+    lines = _pre_fork_038(script).split("\r\n")
     run = next(i for i, line in enumerate(lines) if line.startswith("code = sh.Run("))
     lines[2] = "Dim sh, env, existing_pp"
     lines[run] = "sh.Run " + lines[run][len("code = sh.Run("):-len(", 0, True)")] + ", 0, False"
@@ -31,10 +39,10 @@ def _pre_146976(script: str) -> str:
 
 
 @pytest.mark.platforms("any")
-def test_both_installer_generations_verify(tmp_path, monkeypatch):
-    """The ownership check accepts the waiting launcher AND the one existing installs still run."""
+def test_every_installer_generation_verifies(tmp_path, monkeypatch):
+    """The ownership check accepts the current launcher AND the ones existing installs still run."""
     home, script = _launcher(tmp_path, monkeypatch, tmp_path / "python.exe")
-    for text in (script, _pre_146976(script)):
+    for text in (script, _pre_fork_038(script), _pre_146976(script)):
         configured, argv = _vbs_identity(text)
         assert configured == str(home)
         assert argv[0] == str(tmp_path / "python.exe") and argv[-2:] == ["gateway", "run"]
