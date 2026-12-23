@@ -605,10 +605,12 @@ async def test_scan_reads_only_threads_with_a_message_inside_the_window(adapter)
             requested.append(self.id)
             return super().history(**kwargs)
 
-    async def archived_threads(**_kwargs):
-        for index in range(50):
-            yield Thread(1000 + index, window_floor - dt.timedelta(days=index + 1))
-        yield Thread(2001, window_floor + dt.timedelta(minutes=5))
+    async def archived_threads(*, limit):
+        # Discord lists newest-archived first: a thread idle for days can be archived after a recent one.
+        threads = [Thread(1000 + index, window_floor - dt.timedelta(days=index + 1)) for index in range(50)]
+        threads.insert(5, Thread(2001, window_floor + dt.timedelta(minutes=5)))
+        for thread in threads[:limit]:
+            yield thread
 
     channel = FakeChannel(channel_id=123)
     channel.threads = [Thread(3001, None)]  # newest message unknown: still read
