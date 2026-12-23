@@ -630,6 +630,23 @@ environmental): 1270 passed, 28 failed. All 28 fail identically on ae2a81ccc0
 times out at the runner's 300s here; its 16 triggering-note/history tests pass (24 base-failing
 tests there are pre-existing). No live Discord, push, staging or restart.
 
+## HERMES-FORK-040: A Discord reconnect runs what the drop interrupted
+
+Rule: when the primary Discord connection comes back, the gateway retries the saved queue
+(`recover_after_late_connection`), as it already did for Relay. Before, a message that was saved
+but not started when Discord dropped waited until the next gateway restart. Text still in its 0.6s batch at
+the drop is kept and given to the new adapter (`adopt_held_inbound`, the hook Telegram uses).
+Before, its timer fired while Discord was offline, the gateway refused it, and its id in the
+duplicate filter kept the missed-message scan from fetching it again.
+
+Limits: secondary profiles' own Discord connections do not retry their saved queue here. A
+message whose attachment is still downloading at the drop is not covered.
+Approval: owner, 2026-12-23. Touchpoints: gateway/run_adapters.py,
+gateway/session_native_recovery_routes.py (wording), plugins/platforms/discord/adapter.py
+(`disconnect`, `adopt_held_inbound`).
+Tests: tests/gateway/test_discord_reconnect_recovery.py; both cases fail on the base.
+Rollback: revert the 040 commit.
+
 ## HERMES-FORK-021: Scoped Discord session messages
 
 An owned Discord turn can send_session_message to an existing conversation of
