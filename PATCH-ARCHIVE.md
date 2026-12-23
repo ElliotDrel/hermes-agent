@@ -29,6 +29,18 @@ handling. Reimporting the full older mechanism would duplicate it.
 **Replacement:** Diagnose the remaining timeout on stable and retain only a demonstrated
 correction under active 003. This archives the former implementation, not its intent.
 
+## 004: Discord auto-thread rate limits
+
+**Intent:** Stop extra Discord requests and repeated error notices while thread creation is rate limited.
+**Previous design:** A `429` on thread creation started a cooldown for the parent channel. The seed
+fallback and retry were skipped, a false seed message was deleted, and only the first message
+per cooldown got an error notice; later ones were dropped without a word.
+**Retired because:** discord.py already waits the time Discord asks for and retries, up to five
+tries, before a `429` reaches this code. The cooldown mostly added a way to lose messages silently.
+**Replacement:** Native behavior: seed fallback, one retry, then a visible notice for every message
+that got no thread. Retired by the owner on 2026-12-23. Reconsider only if repeated notices or
+leftover seed messages are seen in practice.
+
 ## 006: Windows venv path overlay
 
 **Intent:** Make gateway dependencies importable on Windows.
