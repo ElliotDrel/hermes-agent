@@ -150,3 +150,12 @@ and runtime-only handoffs that never borrowed human authority.
 completions as durable FIFO `internal_notification` turns after the current turn; the
 accepted tradeoff is that a completion no longer steers a parent mid-turn. Reconsider
 only if that delay is observed to hurt real work.
+
+## 029: Preserve root-union tool fields
+
+Hermes used to project fields from root `anyOf` and `oneOf` branches and reverse
+renamed keys during dispatch. [WHOOP #28](https://github.com/ElliotDrel/whoop-mcp/pull/28)
+publishes all five `whoop_feedback` fields on one object and validates the two
+forms on the server. No other audited MCP schema needed that projection.
+Deploy the flat WHOOP schema before switching Hermes to stock handling.
+Older root unions can lose branch-only fields. General MCP compatibility stays upstream.
