@@ -228,13 +228,17 @@ async def test_every_message_refused_a_thread_gets_a_notice(adapter, monkeypatch
     limited = RateLimitError("Too many requests")
     notice = discord_platform.t("platform.discord.thread.auto_create_failed")
     channel = FakeTextChannel(channel_id=800)
-    channel.send = AsyncMock(return_value=SimpleNamespace(create_thread=AsyncMock(side_effect=limited)))
+    seed = SimpleNamespace(create_thread=AsyncMock(side_effect=limited))
+    channel.send = AsyncMock(return_value=seed)
     for _ in range(2):
         message = make_message(channel=channel, content="hello")
         message.create_thread = AsyncMock(side_effect=limited)
         await adapter._handle_message(message)
     adapter.handle_message.assert_not_awaited()
-    assert [call.args[0] for call in channel.send.await_args_list].count(notice) == 2
+    sent = [call.args[0] for call in channel.send.await_args_list]
+    # Per message: a seed, a retried seed, then the notice.
+    assert [text == notice for text in sent] == [False, False, True] * 2
+    assert seed.create_thread.await_count == 4
 
 
 # ── config.py bridging ───────────────────────────────────────────────
