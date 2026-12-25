@@ -104,7 +104,7 @@ class _WindowsJob:
             if self._handle is None:
                 return
             try:
-                self._set_flags(0)
+                self._set_flags(0x0800)  # BREAKAWAY_OK: surviving children may now launch detached processes.
             except OSError:
                 logger.warning("could not release a command's job object; keeping it open", exc_info=True)
                 return
