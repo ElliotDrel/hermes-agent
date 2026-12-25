@@ -143,7 +143,7 @@ per variant and a name → variant table (`tools/environments/`, its table still
   use only the published plugin API (`hermes_cli/data/plugin_api.json`, `ctx`). Existing crossings
   are baselined; `scripts/boundary_lint.py` fails the test suite (not `scripts/check`) on new ones.
 - **A new config key or slash command ships with its docs** (`tests/ci/test_docs_drift.py`).
-- **Fork PRs:** Check the latest `live` before merging to avoid reverting newer fixes.
+- **Fork PRs:** Before merging, update the PR branch if it is behind `live`.
 - **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
   change-detectors or source-reading tests; host-specific behaviour is tested on that host with
   `@pytest.mark.platforms(...)`, never by faking `sys.platform`; tests never write to `~/.hermes/`.
