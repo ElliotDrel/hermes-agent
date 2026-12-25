@@ -1,7 +1,7 @@
-"""A Discord reconnect runs what the drop interrupted: input already saved and text still batching.
+"""A primary Discord reconnect runs a saved message that had not started.
 
-Real GatewayRunner, reconnect path, DiscordAdapter, SessionAuthority and SQLite; the agent turn and
-the Discord connection are stand-ins. The missed-message scan is off, so nothing else can help.
+The real gateway and Discord adapters use SQLite with a simulated connection and agent turn.
+The missed-message scan is disabled so only the durable queue can supply the input.
 """
 import asyncio
 import time
@@ -10,24 +10,24 @@ from unittest.mock import AsyncMock
 import pytest
 
 from gateway.config import Platform
-from tests.gateway.test_discord_missed_message_backfill import make_message
+from hermes_state_runtime import get_session_admission
 from tests.gateway.test_discord_receipt_reactions import Board, _adapter, _event, _owner
 from tests.waiting import async_wait_until
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('state', ['saved', 'batching'])
-async def test_reconnect_runs_interrupted_input_once(monkeypatch, tmp_path, state):
+async def test_discord_reconnect_runs_saved_input_once(monkeypatch, tmp_path):
     from gateway.session_ingress_context import native_callback
     from gateway.session_results import execution_result
 
-    settings = {'auto_thread': False, 'free_response_channels': ['123'], 'history_backfill': False}
+    settings = {'missed_message_backfill': {'enabled': False}}
     runner, old, authority = await _owner(monkeypatch, tmp_path, Board(), **settings)
     new, ran = _adapter(Board(), **settings), []
     new.gateway_runner = runner
     runner.config.platforms = {Platform.DISCORD: old.config}
     for adapter in (old, new):
         adapter._client.close = AsyncMock()
+        adapter._client.guilds = []
         adapter._ready_event.set()
         adapter._derive_connect_gates()
         adapter.connect, adapter.send = AsyncMock(return_value=True), old.send
@@ -40,27 +40,22 @@ async def test_reconnect_runs_interrupted_input_once(monkeypatch, tmp_path, stat
     monkeypatch.setattr(runner, '_create_adapter_off_loop_deps', AsyncMock(return_value=new))
     monkeypatch.setattr(runner, '_schedule_restart_notice_replay', lambda: None)
 
-    if state == 'saved':
+    try:
         event = _event(old, Board(), tmp_path, 1, 'hello')
+        # Disconnect after the SQLite commit but before the queue starts draining.
         with monkeypatch.context() as held, native_callback(runner, event, runner._native_transport_homes[None]):
             held.setattr(authority, '_schedule', lambda ref: None)
-            await authority.admit_native(event)
-    else:
-        message = make_message(message_id=1, content='hello')
-        message.role_mentions = message.author.roles = []
-        assert await old._dispatch_discord_message(message)
-    flushes = list(old._pending_text_batch_tasks.values())
-    old._set_fatal_error('discord_connection_lost', 'offline', retryable=True)
-    await runner._handle_adapter_fatal_error_impl(old)
-    await asyncio.gather(*flushes)
-    await async_wait_until(lambda: not old._background_tasks, timeout=10, what='the old adapter went quiet')
-    assert ran == [], 'offline: nothing may run yet'
+            receipt = await authority.admit_native(event)
+        assert receipt.status == 'queued'
+        old._set_fatal_error('discord_connection_lost', 'offline', retryable=True)
+        await runner._handle_adapter_fatal_error_impl(old)
+        assert ran == []
 
-    await runner._reconnect_failed_platform(Platform.DISCORD, time.monotonic() + 3600)
-    assert runner.adapters[Platform.DISCORD] is new
-    try:
-        await async_wait_until(lambda: ran, timeout=10, what='the interrupted input ran')
-        await async_wait_until(lambda: not new._background_tasks, timeout=10, what='turn closed')
-        assert ran == ['hello'] and new._dedup.contains('1') is (state == 'batching')
+        await runner._reconnect_failed_platform(Platform.DISCORD, time.monotonic() + 3600)
+        assert runner.adapters[Platform.DISCORD] is new
+        await async_wait_until(lambda: ran, timeout=10, what='the saved message to run')
+        await asyncio.wait_for(authority.sessions[receipt.ref.session_id].task, timeout=10)
+        assert ran == ['hello']
+        assert get_session_admission(authority.db, admission_id=receipt.admission_id)['status'] == 'terminal'
     finally:
         await asyncio.to_thread(authority.db.close)

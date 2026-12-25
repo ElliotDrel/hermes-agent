@@ -26,7 +26,6 @@ import tempfile
 import threading
 import time
 import traceback
-import weakref
 from collections import defaultdict
 from contextlib import nullcontext, suppress
 from utils import is_truthy_value
@@ -2122,8 +2121,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
     async def disconnect(self) -> None:
         """Disconnect from Discord."""
         self._disconnecting = True
-        for flush in self._pending_text_batch_tasks.values():
-            flush.cancel()  # offline, the gateway would refuse the text; the next adapter runs it
         # Cancel the liveness probe first so it can't fire a spurious fatal/reconnect mid-teardown.
         await self._cancel_liveness_task()
         # Leave voice *before* cancelling the bot task: VoiceClient.disconnect() needs the main
@@ -2156,13 +2153,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         self._missed_message_backfill_task = None
         self._release_platform_lock()
         logger.info("[%s] Disconnected", self.name)
-
-    def adopt_held_inbound(self, predecessor: Any) -> None:
-        """Run the text the replaced adapter was still batching when Discord dropped."""
-        for event in predecessor._pending_text_batches.values():
-            event.source._transport_adapter_ref = weakref.ref(self)
-            self._enqueue_text_event(event)
-        predecessor._pending_text_batches.clear()
 
     def _command_sync_state_path(self) -> _Path:
         from hermes_constants import get_hermes_home

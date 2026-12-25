@@ -630,22 +630,21 @@ environmental): 1270 passed, 28 failed. All 28 fail identically on ae2a81ccc0
 times out at the runner's 300s here; its 16 triggering-note/history tests pass (24 base-failing
 tests there are pre-existing). No live Discord, push, staging or restart.
 
-## HERMES-FORK-040: A Discord reconnect runs what the drop interrupted
+## HERMES-FORK-040: Retry the saved queue when primary Discord reconnects
 
-Rule: when the primary Discord connection comes back, the gateway retries the saved queue
-(`recover_after_late_connection`), as it already did for Relay. Before, a message that was saved
-but not started when Discord dropped waited until the next gateway restart. Text still in its 0.6s batch at
-the drop is kept and given to the new adapter (`adopt_held_inbound`, the hook Telegram uses).
-Before, its timer fired while Discord was offline, the gateway refused it, and its id in the
-duplicate filter kept the missed-message scan from fetching it again.
+When the primary Discord adapter reconnects, the gateway calls `recover_after_late_connection`
+just as it does for Relay. A message saved before the disconnect can now start without
+waiting for a gateway restart.
 
-Limits: secondary profiles' own Discord connections do not retry their saved queue here. A
-message whose attachment is still downloading at the drop is not covered.
-Approval: owner, 2026-12-23. Touchpoints: gateway/run_adapters.py,
-gateway/session_native_recovery_routes.py (wording), plugins/platforms/discord/adapter.py
-(`disconnect`, `adopt_held_inbound`).
-Tests: tests/gateway/test_discord_reconnect_recovery.py; both cases fail on the base.
-Rollback: revert the 040 commit.
+This only recovers messages already in the durable queue. Text still in memory and messages
+with unfinished attachment downloads can still be lost. Reconnecting a secondary profile's
+own Discord adapter does not trigger this retry.
+
+The owner approved this narrower scope on 2026-12-25. The reconnect condition lives in
+`gateway/run_adapters.py`. The recovery description and log message in
+`gateway/session_native_recovery_routes.py` apply to both platforms.
+`tests/gateway/test_discord_reconnect_recovery.py` checks that one saved message runs once
+after reconnect with the missed-message scan disabled. To roll back, revert the full change from PR #46.
 
 ## HERMES-FORK-021: Scoped Discord session messages
 
