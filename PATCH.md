@@ -575,22 +575,29 @@ This remains fork-specific progress behavior, not a stock-upstream defect.
 
 ## HERMES-FORK-042: Idle Discord messages start in send order
 
-Rule: in one Discord conversation, a message waits for the one received before it before it
-starts its turn. Attachments still download in parallel; only the hand-over to the gateway is
-ordered. A dropped or failed message releases the next one. Text still in its 0.6s batch starts
-before a photo sent after it. Commands (`/stop`) never wait, and neither do messages the
-missed-message scan recovers.
+Live non-command messages in the same Discord conversation hand over in receipt order.
+Downloads in separate messages run in parallel. An idle photo reserves the existing burst
+before download and claims any text still batching. Compatible same-sender inputs arriving
+during preparation join it. The idle batch closes as soon as all members are ready, with
+the existing hard cap on membership. Commands such as `/stop` and the missed-message scan
+bypass the live predecessor wait.
+
+If a Discord image is missing, the batch is refused and the sender is asked to resend the
+photos and caption together. A successful notice covers the batch's IDs for recovery.
+The download budget is 120 seconds per message containing images, including retries and
+other attachments. An uncached CDN URL is insufficient for native admission. A missing
+local file or a batch above the native media size cap also warrants a resend notice.
+
 The first message of an idle chat starts in the background, so a burst sent after it also waits
 until that first message is queued. Without this, `display.busy_text_debounce_seconds: 0`
 lets the second message be queued first. Adapters with a serial receive loop are unchanged.
 
-Limit: a message waits as long as the download before it takes.
-Approval: owner, 2026-12-23. Touchpoints: plugins/platforms/discord/adapter.py (`_last_preparing`,
-`_handle_message`, `_start_after_text`), gateway/session_ingress_burst.py (`start_first_input`,
-`_commit`), gateway/platforms/base.py (`handle_message`, one call).
-Tests: tests/gateway/test_discord_intake_order.py; the send-order cases fail on the base with
-a window of 15 and of 0 seconds (photo then caption at 0 is a race there, so it sometimes passes).
-Rollback: revert the 042 commit.
+Limits include images identified by Discord MIME type, messages already received before
+handover, and a working connection for the notice. Preparation remains in memory.
+Approval for ordering, 2026-12-23. Touchpoints include plugins/platforms/discord/{adapter,
+adapter_reactions}.py and gateway/{session_ingress,session_ingress_burst,platforms/base}.py.
+Tests in tests/gateway/test_discord_intake_order.py cover ordered bytes, waiting text,
+partial downloads, refusal and retry. Roll back by reverting the 042 changes together.
 
 ## HERMES-FORK-018: Discord receipt acknowledgement and merged-message identity
 

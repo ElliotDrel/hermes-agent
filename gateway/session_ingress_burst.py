@@ -44,6 +44,28 @@ class _Burst:
     stubs: dict = field(default_factory=dict)
     prepared: asyncio.Event | None = None
     number: int | None = None
+    idle: bool = False
+
+    def fill(self, adapter, event):
+        """Complete a reservation with downloaded media or already-batched text."""
+        for mid in event.message_ids():
+            adapter._shared_burst_receipts.pop(mid, None)
+        if str(event.message_id) not in self.receipts:
+            return False
+        self.receipts[str(event.message_id)] = event
+        if all(item is not None for item in self.receipts.values()):
+            self.prepared.set()
+        return True
+
+    def reject_incomplete(self, adapter, session_key):
+        """Refuse the whole reserved input, including members already handed to this batch."""
+        ids = _burst_message_ids(self)
+        self.receipts.clear()
+        self.head._gateway_accepted = False
+        self.prepared.set()
+        _flush(adapter, session_key, self)
+        notify_dropped(adapter, self.head.source, ids)
+        return ids
 
 
 def _kind(adapter, event):
@@ -136,7 +158,10 @@ def drop_busy_receipts(adapter, message_ids):
 
 
 def _burst_message_ids(burst):
-    return list(burst.receipts) if burst.prepared is not None else burst.head.message_ids()
+    if burst.prepared is None:
+        return burst.head.message_ids()
+    return list(dict.fromkeys(mid for key, item in burst.receipts.items()
+                              for mid in (item.message_ids() if item else [key])))
 
 
 async def burst_gate(adapter, event, session_key):
@@ -165,8 +190,10 @@ def start_first_input(adapter, event, session_key):
         return adapter._start_session_processing(event, session_key)
     committed = asyncio.get_running_loop().create_future()
     token = busy_commit.set(committed)
-    started = adapter._start_session_processing(event, session_key)
-    busy_commit.reset(token)
+    try:
+        started = adapter._start_session_processing(event, session_key)
+    finally:
+        busy_commit.reset(token)
     if (turn := adapter._session_tasks.get(session_key)) is not None:
         _first_commits[turn] = committed
     return started
@@ -180,14 +207,9 @@ async def dispatch_busy_burst(adapter, event, session_key):
     reservations = adapter.__dict__.get('_shared_burst_receipts', {})
     reserved = reservations.get(str(event.message_id))
     if reserved is not None:
-        for mid in event.message_ids():
-            reservations.pop(mid, None)
-        if str(event.message_id) not in reserved.receipts:
+        if not reserved.fill(adapter, event):
             event._gateway_accepted = False
             return
-        reserved.receipts[str(event.message_id)] = event
-        if all(item is not None for item in reserved.receipts.values()):
-            reserved.prepared.set()
         return await _accepted(adapter, reserved, event)
     kind, bursts = _kind(adapter, event), _state(adapter, '_shared_bursts')
     while (burst := bursts.get(session_key)) is not None:
@@ -241,7 +263,15 @@ def _arm(adapter, session_key, burst):
                          burst.first_ts + adapter._busy_text_hard_cap_seconds) - time.monotonic())
 
     async def fire():
-        await asyncio.sleep(delay)
+        if burst.idle:
+            # No debounce for idle input. Only collect messages that overlap preparation.
+            try:
+                async with asyncio.timeout(burst.first_ts + adapter._busy_text_hard_cap_seconds - time.monotonic()):
+                    await burst.prepared.wait()
+            except TimeoutError:
+                pass  # close membership; the commit still waits for the reserved downloads
+        else:
+            await asyncio.sleep(delay)
         await asyncio.shield(_flush(adapter, session_key, burst))
     burst.timer = _track(adapter, asyncio.create_task(fire()))
 

@@ -480,14 +480,19 @@ How long an auto-created or handoff thread stays idle before Discord archives it
 
 **Type:** boolean — **Default:** `true`
 
-Controls whether the bot marks queued messages (this fork, HERMES-FORK-018). A message sent while
+When the bot is idle, non-command messages in the same conversation start in receipt order.
+Commands such as `/stop` bypass this wait. If a photo arrives while your text is still batching,
+or you send more photos and a caption while a photo downloads, Hermes waits for the photos
+before answering the batch. If a photo download fails, Hermes asks you to resend the photos
+and caption together. It cannot include a photo that arrives after processing starts.
+
+This setting controls whether the bot marks queued messages (this fork, HERMES-FORK-018). A message sent while
 the bot is busy joins a batch: it shows ⏳ plus the batch's number (1️⃣ to 🔟). Each new busy
 message restarts the batch window (`display.busy_text_debounce_seconds`); when the window closes
 the ⏳ is removed and the number stays until the batch starts running, when all its reactions are
 removed. The window also closes as soon as the running turn ends and nothing else is queued ahead
 (HERMES-FORK-036), so the batch starts at once; an attachment still downloading delays it only until
-that download finishes. A message sent while the bot is idle gets no reaction. Messages sent while
-it is idle start in the order you sent them, even if an earlier photo is still downloading.
+that download finishes. A message sent while the bot is idle gets no reaction.
 
 A plain message followed by a reply keeps the quote. Replies to different messages start
 separate batches when both have quoted text. With `discord.reactions` enabled, each busy
