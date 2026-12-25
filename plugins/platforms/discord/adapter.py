@@ -6196,15 +6196,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
         """``_handle_message_dispatch``; a receipt mark it leaves on a message it never dispatched is cleared."""
-        handed_over = asyncio.Event()
+        handed_over = asyncio.get_running_loop().create_future()
         try:
             return await self._guard_receipt(message, lambda: self._handle_message_dispatch(
                 message, role_authorized, handed_over, recovered=recovered))
         finally:
-            handed_over.set()  # dropped or failed: the next message must not wait for it
+            if not handed_over.done():
+                handed_over.set_result(frozenset())
 
     async def _handle_message_dispatch(
-        self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Event, *, recovered: bool = False,
+        self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Future, *, recovered: bool = False,
     ) -> bool:
         """Handle one Discord message and report whether it reached dispatch."""
         if is_discord_draft_message(getattr(message, "content", "")):
@@ -6372,14 +6373,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._semantic_thread_initial_name(effective_channel) if is_thread else None
             ),
         )
-        earlier = asyncio.Event()
-        earlier.set()  # nothing to wait for
-        if msg_type != MessageType.COMMAND and not recovered:
-            self._acknowledge_receipt(message, source)  # before the attachment downloads: ack on receipt
-            key = self._source_session_key(source)
-            earlier, self._last_preparing[key] = self._last_preparing.get(key, earlier), handed_over
-        media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments)
+        media, failed = await self._prepare_in_order(
+            message, source, all_attachments, handed_over, live=msg_type != MessageType.COMMAND and not recovered)
+        if media is None:
+            return await self._reject_missing_photo(message, source)
+        media_urls, media_types, media_text_inlined, pending_text_injection = media
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -6442,26 +6440,77 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         # Track participation so follow-ups in this thread don't need @mention.
         if thread_id:
             await self._threads.mark_async(thread_id)
-        await earlier.wait()  # downloads run in parallel, turns start in send order
         self._receipt_dispatched(message)  # from here the event's own drop paths clear its mark
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0
                 and self._source_session_key(source) not in self._active_sessions
                 and str(message.id) not in self.__dict__.get('_shared_burst_receipts', {})):
             self._enqueue_text_event(event)
+            handed_over.set_result(failed)
             return True
-        await self._start_after_text(event, handed_over)
+        await self._start_after_text(event, handed_over, failed)
         # The base records the gateway's admission verdict; recovery counts only accepted messages.
         return event._gateway_accepted is True
 
-    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Event) -> None:
+    async def _prepare_in_order(self, message, source, attachments, handed_over, *, live):
+        """Overlap downloads. Only a sender already waiting on a failed photo inherits its refusal."""
+        photos = sum((att.content_type or "").startswith("image/") for att in attachments)
+        earlier = None
+        if live:
+            key = self._source_session_key(source)
+            earlier, self._last_preparing[key] = self._last_preparing.get(key), handed_over
+            if earlier is not None and earlier.done():
+                earlier = None
+            self._acknowledge_receipt(message, source, photo=bool(photos))
+        media = await self._prepare_attachments(attachments, photos)
+        failed = await asyncio.shield(earlier) if earlier is not None else frozenset()
+        if media is None or source.user_id in failed:
+            handed_over.set_result(failed | {source.user_id})
+            return None, failed
+        return media, failed
+
+    async def _prepare_attachments(self, attachments, photos):
+        if not photos:
+            return await self._collect_attachment_media(attachments)
+        try:
+            # Bound the complete read, including the authenticated request and CDN retries.
+            async with asyncio.timeout(120):
+                media = await self._collect_attachment_media(attachments)
+        except Exception:
+            logger.warning("[Discord] Photo preparation failed", exc_info=True)
+            return None
+        # Native admission strips remote fallback URLs. Never submit a partial photo set.
+        urls, types, _, _ = media
+        if sum(kind.startswith("image/") and os.path.isabs(path) for path, kind in zip(urls, types)) != photos:
+            return None
+        return media
+
+    async def _reject_missing_photo(self, message, source):
+        mid = str(message.id)
+        burst = self.__dict__.get("_shared_burst_receipts", {}).get(mid)
+        if burst is not None and mid not in burst.receipts:
+            return False  # already refused with its batch, or explicitly stopped
+        ids = burst.reject_incomplete(self, self._source_session_key(source)) if burst else [mid]
+        result = await self._send_with_retry(
+            source.chat_id, "I couldn't download all the photos. I didn't process this batch. "
+            "Please resend the photos and caption together.", reply_to=mid, metadata={"notify": True})
+        if result.success:
+            # A recovered caption must not run by itself after its photo was refused.
+            refused = MessageEvent(text="", source=source, raw_message=message, message_id=mid,
+                                   absorbed_message_ids=ids)
+            await asyncio.to_thread(self._write_event_claims, refused, "responded")
+        else:
+            logger.warning("[Discord] Could not deliver photo resend request for message %s", mid)
+        return False
+
+    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Future, failed: frozenset) -> None:
         """Hand *event* over behind text sent before it that still waits in its batch."""
-        if event.message_type != MessageType.COMMAND:
-            flush = asyncio.create_task(self._flush_text_batch_now(self._text_batch_key(event)))
+        if event.message_type != MessageType.COMMAND and (key := self._text_batch_key(event)) in self._pending_text_batches:
+            flush = asyncio.create_task(self._flush_text_batch_now(key))
             self._background_tasks.add(flush)
             flush.add_done_callback(self._background_tasks.discard)
             await asyncio.sleep(0)  # it takes its place now; in a busy chat it ends only with this event's batch
-        handed_over.set()  # its waiter resumes after the synchronous claim in handle_message
+        handed_over.set_result(failed)  # its waiter resumes after the synchronous claim in handle_message
         await self.handle_message(event)
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:

@@ -177,30 +177,43 @@ class DiscordReactionsMixin:
             ops.append(("remove", emoji))
         self._schedule_reaction(mid, message, channel_id, *ops)
 
-    def _acknowledge_receipt(self, message: Any, source: Any) -> None:
+    def _reserve_receipt(self, stub, key, photo, idle):
+        from gateway.session_ingress_burst import reserve_busy_receipt
+        if not self._shared_runtime_owns_input(stub):
+            return None
+        # Claim the caption before its timer can dispatch it without the photo.
+        if photo and (pending := self._pop_text_batch(self._text_batch_key(stub))) is not None:
+            reserve_busy_receipt(self, pending, key).fill(self, pending)
+        burst = reserve_busy_receipt(self, stub, key)
+        if idle:
+            burst.idle = True
+        return burst
+
+    def _acknowledge_receipt(self, message: Any, source: Any, *, photo: bool = False) -> None:
         """Schedule receipt display: idle Working or the open busy batch's marks. Never raises."""
         try:
             key = self._source_session_key(source)
             if key in self._active_sessions:
                 self._heal_stale_session_lock(key)
             startup = getattr(self.gateway_runner, "_startup_restore_in_progress", False) is True
-            if not startup and not self._receipt_session_busy(key):
+            idle = not startup and not self._receipt_session_busy(key)
+            if idle and not photo:
                 self._post_receipt_progress(message, source)
                 return
-            from gateway.session_ingress_burst import reserve_busy_receipt
             mid = str(message.id)
-            self.__dict__.setdefault("_progress_waiting", {}).setdefault(key, set()).add(mid)
             self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
-            if startup and not self._reactions_enabled():
-                return
             if staged := self.__dict__.get("_receipt_progress", {}).get(key):
                 staged[1].add(mid)  # a later waiting input co-owns the kept Working message
             stub = MessageEvent(text="", source=source, raw_message=message, message_id=mid)
             # A live burst would intercept the parked head on replay. Until then only
             # number the receipt; the startup queue already orders these inputs.
-            burst = None
-            if not startup and self._shared_runtime_owns_input(stub):
-                burst = reserve_busy_receipt(self, stub, key)
+            burst = None if startup else self._reserve_receipt(stub, key, photo, idle)
+            if idle or (burst is not None and burst.idle):
+                self._post_receipt_progress(message, source)
+                return
+            self.__dict__.setdefault("_progress_waiting", {}).setdefault(key, set()).add(mid)
+            if startup and not self._reactions_enabled():
+                return
             queue = self._queues().setdefault(key, [0, set(), None])
             sender = source.user_id_alt or source.user_id
             if startup:
