@@ -6,6 +6,36 @@ Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 **Fork maintenance.** Keep the fork policy in the root [AGENTS.md](AGENTS.md#fork-maintenance).
 Drop this patch when the fork no longer needs separate maintenance rules.
 
+## Verified backups for source updates and staged activation
+
+A quick snapshot could omit a large transcript store. An incomplete backup could
+also leave an update running without a usable recovery point. Require one full
+ZIP of the root, profiles and declared local memory data after the gateway pause
+or activation drain. Keep every archive in a new private directory under the OS
+account's `.hermes-update-backups`, outside Git. Legacy backup settings and flags
+cannot bypass the gate. Preparation alone leaves the active home untouched.
+
+`hermes_cli/backup.py` supplies the full writer and SQLite copies.
+`hermes_cli/update_protection/` checks the archive inventory, file contents,
+uncapped SQLite integrity and prior rows, including IDs. `update_cmd.py` and
+`update_cmd_commit.py` recheck the recovery point before Git or ZIP changes.
+`update_pin_stage.py` checks before rename and verifies from the promoted
+interpreter. `update_completion.py` and `update_cmd_fleet_verify.py` wait for
+verification before reporting success. The maintenance and configuration paths
+leave recovery to the operator. Review discrepancies privately beside the ZIP.
+
+The full writer's exclusions still apply. Linked data, missing active `state.db`,
+unverified gateway identity or unexplained changes stop rollout. New rows,
+tables, columns and files can coexist with the saved data. Edits to earlier
+values, including migrations, require review. Runtime logs and gateway status
+files can change. Holder and metadata checks cannot lock out an independent
+writer after the final check. Windows requires Python 3.13+ for private directories.
+
+Focused check: `scripts/run_tests.sh -j 1 tests/hermes_cli/test_update_protection.py`
+uses synthetic profiles and databases. Real upgrades, restart, service ownership,
+multi-gigabyte stores and full recovery remain unverified. Remove this patch when
+upstream covers both cutovers with equivalent verified retention and comparison.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the

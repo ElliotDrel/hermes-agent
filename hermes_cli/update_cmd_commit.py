@@ -51,6 +51,23 @@ _obligation_root: Optional[Path] = None
 _owner: str = ""
 
 
+_pending_backup: dict[str, str] | None = None
+
+
+def protect_cutover(saved: dict[str, str]) -> None:
+    global _pending_backup
+    _pending_backup = saved
+
+
+def verify_cutover_once() -> None:
+    """Check the same recovery point before the first Git/ZIP move or no-op repair."""
+    global _pending_backup
+    if _pending_backup is not None:
+        from hermes_cli.update_protection.archive import verify_cutover
+        verify_cutover(_pending_backup)
+        _pending_backup = None
+
+
 def _owns_live_checkout(root: Path) -> bool:
     from hermes_cli.update_cmd import _m
 
@@ -137,6 +154,7 @@ def arm_commit_obligations(root: Path, expected_sha: str) -> None:
 
     if _armed_snapshot is None:  # a re-arm runs after a move: too late to load anything
         load_post_move_modules()
+    verify_cutover_once()
     root = Path(root)
     if _owns_live_checkout(root):
         return
@@ -658,7 +676,8 @@ def begin_update_attempt() -> None:
     long-lived caller) that inherited the first one's snapshot and owner would hand back the
     first update's committed debt as its own undo when its move is refused (review O5).
     """
-    global _armed_snapshot, _run_start, _obligation_root, _owner
+    global _armed_snapshot, _run_start, _obligation_root, _owner, _pending_backup
+    _pending_backup = None
     _owner = ""
     _armed_snapshot = None
     _armed_bytes.clear()

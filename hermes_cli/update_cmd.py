@@ -741,6 +741,7 @@ def _resume_paused_gateways_at_exit(token: dict | None, request: dict | None) ->
 
 
 def _complete_source_update(request: dict | None) -> None:
+    _commit.verify_cutover_once()
     # Never "Update complete!" while this run's local patches sit unrestored in the stash (#122557).
     unrestored = _unrestored_autostash_notice()
     if request is None:
@@ -802,6 +803,11 @@ def _complete_source_update(request: dict | None) -> None:
 
             owe_followup(request["receipt"]["update_id"], "windows_resume", f"Windows gateway recovery failed: {exc}")
         _settle_windows_resume(request)
+    if request.get("backup") and result.get("verified_backup") != request["backup"]["id"]:
+        message = "Data verification incomplete. Pause rollout and review the private backup directory."
+        _completion_receipt.owe_followup(request["receipt"]["update_id"], "post_update_integrity", message)
+        print(message)
+        raise SystemExit(result["exit_code"] or 1)
     if result["exit_code"]:
         raise SystemExit(result["exit_code"])
     if lost:
@@ -1812,19 +1818,24 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
     _pre_update_plan = _begin_update_receipt_and_plan(args)
 
-    # Backup before any git/file mutation; the snapshot id (None if disabled/failed) feeds
-    # the post-update cron-jobs safety net. A deliberate opt-out is recorded as a skip with its
-    # reason, not as a failed step (see _record_pre_update_backup_outcome).
-    pre_update_snapshot_id = _m()._run_pre_update_backup(args)
-    _record_pre_update_backup_outcome(args, pre_update_snapshot_id)
-    _record_snapshot_stage(args, pre_update_snapshot_id)
     from hermes_cli.update_stage import publish_stage
-    publish_stage("Downloading updates")  # a failed backup never stops the update
+    publish_stage("Downloading updates")
+    if _pre_update_plan is None:
+        raise OSError("Cannot establish the gateway inventory for this update.")
 
     _windows_gateway_resume = _pause_gateways_for_update(opts)
     if _windows_gateway_resume:
         import atexit as _atexit
         _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)
+    try:
+        if refused := _posix_pause.pause_at_commit_point():
+            raise OSError(refused)
+        from hermes_cli.update_protection.archive import capture
+        protection = capture()
+        _commit.protect_cutover(protection)
+    except BaseException:
+        _resume_paused_gateways_at_exit(_windows_gateway_resume, None)
+        raise
     desktop_dir = _m().PROJECT_ROOT / "apps" / "desktop"
     # An installed Hermes.app only this update refreshes counts even with no release/ build
     # beside it: without one it was never rebuilt, so it never got newer (#52339).
@@ -1836,8 +1847,9 @@ def _cmd_update_impl(args, gateway_mode: bool):
     use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
 
     completion_request = _source_completion_request(
-        opts, _pre_update_plan, pre_update_snapshot_id, _windows_gateway_resume,
+        opts, _pre_update_plan, None, _windows_gateway_resume,
         had_desktop_app_before_update, gateway_mode)
+    completion_request["backup"] = protection
     branch = _m()._resolve_update_branch(args)
     completion_request["branch"] = branch
     target_ref, release_sha, target_is_head, target_repository = _check.select_apply_target(

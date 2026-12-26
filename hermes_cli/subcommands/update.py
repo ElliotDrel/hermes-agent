@@ -33,11 +33,11 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "scheduled update can stop exactly those PIDs instead of looping. Always [] off Windows.")
     update_parser.add_argument(
         "--no-backup", action="store_true", default=False,
-        help="Skip ALL pre-update backups for this run (both the quick state snapshot and the full zip; overrides updates.pre_update_backup)",
+        help="Compatibility flag. This fork always makes a verified full backup.",
     )
     update_parser.add_argument(
         "--backup", action="store_true", default=False,
-        help="Force a FULL pre-update backup (quick state snapshot + HERMES_HOME zip) for this run, regardless of updates.pre_update_backup",
+        help="Make the mandatory verified full backup.",
     )
     update_parser.add_argument(
         "--yes", "-y", action="store_true", default=False,

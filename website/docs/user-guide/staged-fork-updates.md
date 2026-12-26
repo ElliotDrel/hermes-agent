@@ -18,7 +18,10 @@ Once this implementation is **installed and loaded**, an authorized, explicit
 user `/restart` validates and captures the candidate, enters the existing native
 restart drain, and uses the existing Windows watcher to run activation from the
 candidate interpreter after the old gateway exits. Activation refuses live venv
-holders and changed/dirty revisions. It renames whole source+environment trees,
+holders and changed/dirty revisions. It takes a [verified full backup](../getting-started/updating.md#full-pre-update-backup---backup)
+after the drain and checks ownership again. The promoted interpreter compares saved data
+after gateway readiness and revision checks. A discrepancy stops rollout and preserves both generations.
+Activation renames whole source+environment trees,
 retains the previous install and probes the promoted candidate. Because PM keys
 dependency state by checkout path, the candidate's PM generation and launchers
 cannot be built at its staging path and moved: activation commits them at the final
