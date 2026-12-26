@@ -6,13 +6,14 @@ Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 **Fork maintenance.** Keep the fork policy in the root [AGENTS.md](AGENTS.md#fork-maintenance).
 Drop this patch when the fork no longer needs separate maintenance rules.
 
-## Windows gateway recovery evidence
+## HERMES-FORK-058: Windows gateway recovery evidence
 
 Read `logs/gateway-exit-diag.log` in order within one home. On Windows,
 `gateway.previous_unclean_exit` or `gateway.previous_watchdog_exit` links the prior PID and
 recorded reason to the new gateway startup. Compare `windows_boot_at` with the
 prior exit or matching last heartbeat. `reboot_since_last_alive` reports timing
-only. A later boot does not establish why Hermes stopped.
+only. A later boot does not establish why Hermes stopped. A negative result
+cannot rule out a shutdown that preserved the boot timestamp.
 
 `gateway.start` records a new process. The existing launcher events below
 identify a watchdog retry or give-up. Without them the initiator is unknown.
@@ -21,7 +22,8 @@ runtime recovery. Check `serving_state` separately for degraded service.
 Missing evidence stays `unknown`. No launcher, task or restart policy changes.
 
 Remove when upstream preserves exit reasons, Windows boot correlation and
-runtime readiness together. Upstream `64e8f5bdde0` covers watchdog reasons.
+runtime readiness together. Upstream `64e8f5bdde0` covers loop and shutdown
+watchdogs. Check `startup_liveness_watchdog` separately before removal.
 
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
