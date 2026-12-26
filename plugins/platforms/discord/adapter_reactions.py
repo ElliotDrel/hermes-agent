@@ -153,7 +153,7 @@ class DiscordReactionsMixin:
         return event.message_ids() or [f"event-{id(event)}"]
 
     def _queues(self) -> dict:
-        """session key -> [last number, numbered ids, open [sender, number, ids] or None]."""
+        """session key -> [last number, numbered ids]."""
         return self.__dict__.setdefault("_queue_positions", {})
 
     def _clear_mark(self, mid: str) -> None:
@@ -165,14 +165,8 @@ class DiscordReactionsMixin:
         queue = self._queues().get(key)
         if queue is not None:
             queue[1].discard(mid)
-            if queue[2]:
-                queue[2][2].discard(mid)
-                if not queue[2][2]:
-                    queue[2] = None
             if not queue[1]:
-                queue[0] = 0
-                if queue[2] is None:
-                    self._queues().pop(key, None)
+                self._queues().pop(key)
         ops = [("remove", _BEYOND)] if waiting else []
         if emoji != _BEYOND:
             ops.append(("remove", emoji))
@@ -202,7 +196,7 @@ class DiscordReactionsMixin:
                 self._post_receipt_progress(message, source)
                 return
             mid = str(message.id)
-            self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
+            self.__dict__.setdefault("_receipt_undispatched", set()).add(mid)
             if staged := self.__dict__.get("_receipt_progress", {}).get(key):
                 staged[1].add(mid)  # a later waiting input co-owns the kept Working message
             stub = MessageEvent(text="", source=source, raw_message=message, message_id=mid,
@@ -216,22 +210,13 @@ class DiscordReactionsMixin:
             self.__dict__.setdefault("_progress_waiting", {}).setdefault(key, set()).add(mid)
             if startup and not self._reactions_enabled():
                 return
-            queue = self._queues().setdefault(key, [0, set(), None])
-            sender = source.user_id_alt or source.user_id
-            if startup:
+            queue = self._queues().setdefault(key, [0, set()])
+            number = burst.number if burst is not None else None
+            if number is None:
                 queue[0] += 1
                 number = queue[0]
-            elif burst is not None:
-                if burst.number is None:
-                    queue[0] += 1
-                    burst.number = queue[0]
-                number = burst.number
-            else:
-                if queue[2] is None or queue[2][0] != sender:
-                    queue[0] += 1
-                    queue[2] = [sender, queue[0], set()]
-                queue[2][2].add(mid)
-                number = queue[2][1]
+                if burst is not None:
+                    burst.number = number
             self._progress_header(key).remember(message, source, number)
             if not self._reactions_enabled():
                 return
@@ -250,21 +235,12 @@ class DiscordReactionsMixin:
             logger.debug("[%s] queue position skipped", self.name, exc_info=True)
 
     def on_busy_burst_closed(self, source: Any, message_ids: list[str]) -> None:
-        key = self._source_session_key(source)
-        queue = self._queues().get(key)
-        if queue and queue[2] and queue[2][2].intersection(message_ids):
-            queue[2] = None
+        """The open batch closed: its messages keep their number and lose the hourglass."""
         for mid in message_ids:
             held = self._receipt_marks().get(mid)
-            if held is None:
-                continue
-            _, message, channel_id, key, waiting = held
-            if waiting:
+            if held is not None and held[4]:
                 held[4] = False
-                self._schedule_reaction(mid, message, channel_id, ("remove", _BEYOND))
-            queue = self._queues().get(key)
-            if queue and queue[2] and mid in queue[2][2]:
-                queue[2] = None
+                self._schedule_reaction(mid, held[1], held[2], ("remove", _BEYOND))
 
     def _receipt_session_busy(self, key: str) -> bool:
         """Queued-turn observers can be running after the original adapter guard is released."""
@@ -294,7 +270,7 @@ class DiscordReactionsMixin:
         header.remember(message, source)
         header.attach(pending[key][0], list(header.active) + ([mid] if mid not in header.active else []))
         pending[key][0].start_nowait()
-        self.__dict__.setdefault("_receipt_undispatched", {})[mid] = source
+        self.__dict__.setdefault("_receipt_undispatched", set()).add(mid)
 
     def keep_receipt_progress(self, compositor: Any) -> Any:
         """Lend a delivered turn's message only to inputs already waiting on this route."""
@@ -335,7 +311,6 @@ class DiscordReactionsMixin:
         return held[0]
 
     def _drop_receipt_progress(self, message_ids: list[str]) -> None:
-        from types import SimpleNamespace
         from gateway.run_turn_bubble_cleanup import detach_turn_bubble_delete
         pending = self.__dict__.get("_receipt_progress", {})
         for key, (compositor, ids) in list(pending.items()):
@@ -364,7 +339,7 @@ class DiscordReactionsMixin:
 
     def _receipt_dispatched(self, message: Any) -> None:
         """*message* became an event handed to ``handle_message``: its own drop paths own the mark now."""
-        self.__dict__.get("_receipt_undispatched", {}).pop(str(message.id), None)
+        self.__dict__.get("_receipt_undispatched", set()).discard(str(message.id))
 
     async def _guard_receipt(self, message: Any, call: Any) -> Any:
         """Run ``call()``; a message numbered on receipt but never dispatched (a failed attachment
@@ -373,11 +348,12 @@ class DiscordReactionsMixin:
             return await call()
         finally:
             mid = str(message.id)
-            undispatched = self.__dict__.get("_receipt_undispatched", {}).pop(mid, None)
+            undispatched = mid in self.__dict__.get("_receipt_undispatched", ())
+            self._receipt_dispatched(message)
             reservations = self.__dict__.get('_shared_burst_receipts', {})
             burst = reservations.get(mid)
             # Plaintext-to-command conversion and other bypasses can dispatch without filling input.
-            if undispatched is not None or (burst is not None and burst.receipts.get(mid) is None):
+            if undispatched or (burst is not None and burst.receipts.get(mid) is None):
                 self.on_messages_dropped(None, [mid])
             reservations.pop(mid, None)
 

@@ -545,9 +545,6 @@ def _busy_ack(adapter, board, tmp_path, mid, text='x'):
     """A message received while its conversation is busy: numbered on receipt, bound to its adapter."""
     event = _event(adapter, board, tmp_path, mid, text)
     adapter._active_sessions[adapter._event_session_key(event)] = asyncio.Event()
-    queue = adapter._queues().get(adapter._event_session_key(event))
-    if queue and queue[2]:
-        adapter.on_busy_burst_closed(event.source, list(queue[2][2]))
     adapter._acknowledge_receipt(event.raw_message, event.source)
     adapter.on_busy_burst_closed(event.source, event.message_ids())
     adapter._bind_receipt(event.raw_message, event)
@@ -626,6 +623,7 @@ async def test_shutdown_lets_a_pending_removal_finish(tmp_path):
 
 @pytest.mark.asyncio
 async def test_numbers_stay_put_and_restart_at_one_once_the_queue_empties(tmp_path):
+    from gateway.session_ingress_burst import discard_busy_burst
     board = Board()
     adapter = _adapter(board)
     first, second, third = (_busy_ack(adapter, board, tmp_path, mid) for mid in (8301, 8302, 8303))
@@ -644,6 +642,7 @@ async def test_numbers_stay_put_and_restart_at_one_once_the_queue_empties(tmp_pa
     assert board.shown[8305] == set()
     adapter.config.extra['reactions'] = True
     numbered = [_busy_ack(adapter, board, tmp_path, 8500 + i) for i in range(10)]
+    adapter._shared_runtime_owns_input = lambda event: True  # the busy-burst holder groups messages
     overflow = _event(adapter, board, tmp_path, 8601, 'overflow')
     adapter._acknowledge_receipt(overflow.raw_message, overflow.source)
     adapter.on_messages_dropped(first.source, [e.message_id for e in numbered])
@@ -651,10 +650,11 @@ async def test_numbers_stay_put_and_restart_at_one_once_the_queue_empties(tmp_pa
     adapter._acknowledge_receipt(same_batch.raw_message, same_batch.source)
     await adapter.flush_reactions()
     assert board.marks([8601, 8602]) == {8601: {'\u23f3'}, 8602: {'\u23f3'}}
-    adapter.on_busy_burst_closed(overflow.source, ['8601', '8602'])
+    discard_busy_burst(adapter, adapter._event_session_key(overflow))
     fresh = _busy_ack(adapter, board, tmp_path, 8603)
     await adapter.flush_reactions()
     assert board.shown[8603] == {N[0]}, 'a new batch resets after numbered messages are gone'
+    await adapter.cancel_background_tasks()
 
 
 
