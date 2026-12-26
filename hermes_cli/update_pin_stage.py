@@ -167,7 +167,34 @@ def load_pending(root: Path, token: str | None = None) -> dict | None:
     return data
 
 
+def _held_activation(root: Path) -> dict | None:
+    from hermes_cli.update_pause_record import pending_verification
+    from hermes_cli.update_protection.archive import RECOVERY_HELP
+
+    if pending_verification():
+        raise ValueError(f"{RECOVERY_HELP} Retry hermes update first.")
+    data = load_pending(root)
+    return data if data and "unverified_backup" in data else None
+
+
+def _retry_activation(root: Path, data: dict, token: str) -> dict:
+    from hermes_cli.update_protection.archive import load_recovery, RECOVERY_HELP
+
+    _require_owner(root)
+    _clean(root)
+    if token != data["token"] or not data.get("installed") or _git(root, "rev-parse", "HEAD") != data["sha"]:
+        raise ValueError(RECOVERY_HELP)
+    saved = load_recovery(data, root, data["sha"])
+    return {**data, "backup": saved["backup"], "previous": str(root.parent / f".{root.name}.previous-{token}")}
+
+
 def restart_candidate(root: Path) -> dict | None:
+    if held := _held_activation(root):
+        from hermes_cli.update_protection.archive import load_recovery, RECOVERY_HELP
+        if held.get("installed") or not Path(held["candidate"]).is_dir():
+            cmd = subprocess.list2cmdline(activation_command(root, held))
+            raise ValueError(f"{RECOVERY_HELP} Run from outside the install: {cmd}")
+        load_recovery(held, root, held["sha"], idle=False)
     data = load_pending(root)
     if data:
         _refuse_elevated()
@@ -184,7 +211,7 @@ def restart_candidate(root: Path) -> dict | None:
 
 def activation_command(root: Path, data: dict) -> list[str]:
     """The explicit activation command, run from the candidate's own interpreter."""
-    return [str(candidate_python(Path(data["candidate"]))), "-I", "-m", MODULE,
+    return [str(candidate_python(root if data.get("installed") else Path(data["candidate"]))), "-I", "-m", MODULE,
             "--root", str(root), "--activate-stage", data["token"]]
 
 
@@ -225,14 +252,20 @@ def activate(root: Path, token: str) -> dict:
     previous = root.parent / f".{root.name}.previous-{token}"
     if previous.exists():
         raise ValueError(f"Retained previous installation already exists: {previous}")
-    from hermes_cli.update_protection.archive import capture
-    data["backup"] = capture()
+    from hermes_cli.update_protection.archive import capture, load_recovery, save_recovery
+    if "unverified_backup" in data:
+        saved = load_recovery(data, root, data["sha"], untouched=True)["backup"]
+    else:
+        saved = capture()
     # A full archive can take minutes. Recheck both generations and ownership before renaming.
     _require_owner(root)
     _validate(root, data)
     if get_running_pid() or _detect_venv_python_processes(project_root=root):
         raise GatewayStillRunning("A gateway or environment holder appeared during the backup.")
     # Leave the current directory outside BOTH rename targets on Windows.
+    if "unverified_backup" not in data:
+        data.update(unverified_backup=saved["id"], recovery_digest=save_recovery(saved, root, data["sha"]))
+        atomic_json_write(_marker(root), data, fsync_dir=True)
     os.chdir(root.parent)
     rename_with_retry(root, previous)
     try:
@@ -253,7 +286,9 @@ def activate(root: Path, token: str) -> dict:
         if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == SYNC_COMMITTED_EXIT:
             _restore_pm_state(root, candidate, exc)
         raise
-    return data
+    data["installed"] = True
+    atomic_json_write(_marker(root), data, fsync_dir=True)
+    return {**data, "backup": saved}
 
 
 def _restore_pm_state(root: Path, candidate: Path, cause: BaseException) -> None:
@@ -283,7 +318,7 @@ def run_stage_command(args, root: Path) -> None:
     promoted = False
     lock = UpdateLock()
     if not lock.acquire():
-        if not args.stage:
+        if not args.stage and not _held_activation(root):
             # /restart already drained the gateway; the old install is untouched, so bring it back.
             recover_gateway(root, wait_s=GATEWAY_EXIT_WAIT_S)
         raise ValueError("Another native update is running.")
@@ -296,17 +331,17 @@ def run_stage_command(args, root: Path) -> None:
             print("First deployment: explicitly stop the native gateway, then run from outside both trees:")
             print(subprocess.list2cmdline(activation_command(root, data)))
         else:
-            data = activate(root, args.activate_stage)
+            promoted = True  # A bad recovery record must never trigger an automatic launch.
+            held = _held_activation(root)
+            if held and (held.get("installed") or not Path(held["candidate"]).is_dir()):
+                data = _retry_activation(root, held, args.activate_stage)
+            else:
+                promoted = held is not None
+                data = activate(root, args.activate_stage)
+                promoted = True
             record_step("activate", True, f"previous_sha={data['previous_sha']}; target_sha={data['sha']}; previous={data['previous']}")
             # Fresh code/environment owns native launch, never the pre-swap interpreter.
             env = clean_env()
-            # From here the install is the promoted tree: never recover the old one.
-            promoted = True
-            # Consume the marker once promotion/import checks succeed. A failed
-            # launch retains BOTH generations; a marker that cannot be removed
-            # (locked on Windows) is cleared later by restart_candidate.
-            if not consume_marker(_marker(root)):
-                record_step("consume_marker", False, "marker still present; cleared on the next /restart")
             # Never rename after a spawn attempt: even a nonzero CLI result or a
             # missing pid file cannot exclude a child still booting from root.
             python = str(candidate_python(root))
@@ -316,6 +351,8 @@ def run_stage_command(args, root: Path) -> None:
                             "verify_data(json.load(sys.stdin))"],
                            input=json.dumps(data["backup"]), text=True, cwd=root.parent, env=env, check=True)
             record_step("post_update_integrity", True, data["backup"]["id"])
+            if not consume_marker(_marker(root)):
+                raise ValueError("Unable to retire the staged verification record. Keep gateways stopped and retry activation.")
             subprocess.run([python, "-I", "-m", "hermes_cli.update_pin_stage_recovery"],
                            cwd=root.parent, env=env, check=True)
             subprocess.run([python, "-I", "-c",
@@ -329,7 +366,8 @@ def run_stage_command(args, root: Path) -> None:
         # if cutover refused/rolled back, recover the untouched old install using
         # its native start rather than strand the gateway after the manual drain.
         # An elevated refusal must not start the old gateway from the elevated token it refused.
-        if not args.stage and not promoted and not isinstance(exc, ElevatedSession):
+        if (not args.stage and not promoted and not isinstance(exc, ElevatedSession)
+                and not ((pending := _held_activation(root)) and not Path(pending["candidate"]).is_dir())):
             # The watcher fires at its drain deadline even if the gateway is still exiting.
             recover_gateway(root, wait_s=GATEWAY_EXIT_WAIT_S if isinstance(exc, GatewayStillRunning) else 0.0)
         finalize_update_receipt("failed")

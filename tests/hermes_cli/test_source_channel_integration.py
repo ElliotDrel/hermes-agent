@@ -51,7 +51,8 @@ def source(tmp_path, monkeypatch):
     monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
     from hermes_cli.update_inventory import UpdatePlan
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
-    monkeypatch.setattr("hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"})
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     return SimpleNamespace(home=home, origin=origin, root=checkout, commits=commits, parser=parser)

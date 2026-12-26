@@ -52,9 +52,15 @@ def _check_table(db: sqlite3.Connection, table: str, *, exact: bool, state: bool
                     and db.execute(f"SELECT 1 FROM saved.{name} WHERE " + " OR ".join(
                         f"{_quote(row[1])} IS NULL" for row in keys) + " LIMIT 1").fetchone()):
         columns.insert(0, next(c for c in ('rowid', '_rowid_', 'oid') if _quote(c) not in columns))
-    predicate = " AND ".join(
-        f"n.{col} IS o.{col} COLLATE BINARY AND typeof(n.{col}) = typeof(o.{col})"
-        for col in columns)
+    conditions = {col: f"n.{col} IS o.{col} COLLATE BINARY AND typeof(n.{col}) = typeof(o.{col})"
+                  for col in columns}
+    if state and not exact and table == "messages" and '"message_uid"' in columns:
+        # SessionDB fills only NULL UIDs, in bounded chunks. Existing IDs are immutable.
+        uid = conditions['"message_uid"']
+        conditions['"message_uid"'] = (
+            f"({uid} OR (o.message_uid IS NULL AND typeof(n.message_uid)='text' "
+            "AND length(CAST(n.message_uid AS BLOB))=32 AND n.message_uid NOT GLOB '*[^0-9a-f]*'))")
+    predicate = " AND ".join(conditions.values())
     where = ""
     if state and not exact:
         if table == "sessions" and '"model_config"' in columns and "schema_version" in _tables(db, "saved"):
@@ -74,9 +80,10 @@ def _check_table(db: sqlite3.Connection, table: str, *, exact: bool, state: bool
             from hermes_state_common import SCHEMA_VERSION
             predicate = f"n.rowid=o.rowid AND (n.version=o.version OR (n.version={SCHEMA_VERSION} AND n.version>o.version))"
         elif table == "state_meta":
-            # Only the generated index markers can disappear or be rewritten on rebuild.
+            # FTS and message UID cursors can advance or disappear on completion.
             where = ("(o.key IS NULL OR o.key NOT IN ('fts_storage_version','fts_rebuild_high_water',"
-                     "'fts_rebuild_progress','fts_tool_full_content_high_water','fts_stale','fts_rebuild_deferral')) AND ")
+                     "'fts_rebuild_progress','fts_tool_full_content_high_water','fts_stale','fts_rebuild_deferral',"
+                     "'message_uid_backfill_id')) AND ")
     missing = db.execute(
         f"SELECT 1 FROM saved.{name} o WHERE {where}NOT EXISTS "
         f"(SELECT 1 FROM main.{name} n WHERE {predicate}) LIMIT 1").fetchone()

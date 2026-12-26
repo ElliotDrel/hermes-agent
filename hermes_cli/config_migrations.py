@@ -59,11 +59,36 @@ def _cfg():
     return config
 
 
+_PREVIEW: contextvars.ContextVar[dict | None] = contextvars.ContextVar("migration_preview", default=None)
+
+
+def preview_migration(config: dict) -> dict:
+    """Replay config-only steps on a private document for the update integrity check."""
+    doc = copy.deepcopy(config)
+    version = doc.get("_config_version")
+    if version is not None and version < SUPPORT_FLOOR_VERSION:
+        return doc
+    token = _PREVIEW.set(doc)
+    try:
+        results = {"env_added": [], "config_added": [], "warnings": []}
+        if run_migrations(version or 0, results, True, unversioned=version is None, config_only=True):
+            raise ValueError("Could not verify config migration")
+        return doc
+    finally:
+        _PREVIEW.reset(token)
+
+
 def read_raw_config():
+    if (doc := _PREVIEW.get()) is not None:
+        return copy.deepcopy(doc)
     return _cfg().read_raw_config()
 
 
 def _persist_migration(config):
+    if (doc := _PREVIEW.get()) is not None:
+        doc.clear()
+        doc.update(config)
+        return
     _cfg()._persist_migration(config)
 
 

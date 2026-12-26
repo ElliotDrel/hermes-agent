@@ -547,7 +547,9 @@ def sync(token: dict) -> None:
     if not token.get("pause_id") or token.get("recovery"):
         return  # a recovering launch keeps what it owes in its own claim (_resume_claimed)
     try:
-        if token.get("resume_needed") or token.get("resume_deferred"):
+        if token.get("unverified_backup"):
+            write(token)
+        elif token.get("resume_needed") or token.get("resume_deferred"):
             owed = {**token, "resume_needed": True}
             owed.pop("resume_deferred", None)
             write(owed)
@@ -683,6 +685,21 @@ def orphans(path: Path | None = None) -> list[tuple[Path, dict]]:
     if not found or _live_update_elsewhere():
         return []
     return found
+
+
+def pending_verification() -> tuple[Path, dict] | None:
+    path = record_path()
+    if not path.exists() and not _claims(path):
+        return None
+    with _mutex():
+        found, active, redundant = _survey(path)
+    held = [(src, body["token"]) for src, body in found
+            if src not in redundant and "unverified_backup" in body["token"]]
+    if any(src in active for src, _ in held):
+        raise RecordBusy("An update still owns the pending data verification.")
+    if len(held) > 1:
+        raise OSError("Multiple unverified backups. Keep gateways stopped and review the private backup records.")
+    return held[0] if held else None
 
 
 def retire_redundant(path: Path | None = None) -> None:
@@ -897,7 +914,9 @@ def merge_into(token: dict | None, adopted: dict) -> dict:
     token = token if token is not None else {"resume_needed": True, "profiles": {}, "unmapped_pids": [], "unmapped": []}
     token["resume_needed"] = True
     if adopted.get("unverified_backup"):
-        token["unverified_backup"] = adopted["unverified_backup"]
+        for key in ("unverified_backup", "recovery_digest", "backup_target"):
+            if key in adopted:
+                token[key] = adopted[key]
     # Every pause keeps its own tree evidence: the adopted baseline stops this run's stamp from
     # certifying what a killed update left half-written as "dirty before the pause", and this
     # run's own baseline still guards the HEAD a killed update moved to.
@@ -1058,6 +1077,10 @@ def recover(argv: list[str] | None = None) -> None:
     try:
         retire_redundant()
         for src, _body in orphans():
+            if "unverified_backup" in _body["token"]:
+                from hermes_cli.update_protection.archive import RECOVERY_HELP
+                print(RECOVERY_HELP, file=sys.stderr)
+                continue
             won = claim(src)
             if won is not None:
                 _resume_claimed(*won)

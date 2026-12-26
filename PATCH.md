@@ -32,14 +32,22 @@ unverified gateway identity or unexplained changes stop rollout. New rows,
 tables, columns and files can coexist with the saved data. Compare messages
 by ID and skip derived search tables. Run session migrations with the promoted
 interpreter before restarting any gateway. Check the specific v33 delegate
-tag, generated FTS markers, retired config keys and pristine bundled updates.
-Treat updater output, receipts and pause records as transient. Shutdown markers,
+tag, generated FTS markers and NULL message UID backfill. Replay the existing
+config-only migration registry on a private copy. Accept moved bundled packages
+only when the original and replacement both match their recorded origins.
+Treat updater output, receipts, pause records, the plugin check timestamp and
+numbered Hermes log rotations as transient. Shutdown markers,
 ticker files, user skills and job data remain protected during comparison.
 
-A failed comparison leaves the fleet paused. The existing pause record names
-the unverified backup so orphan recovery cannot bypass review. This can require
-manual intervention after an interrupted update. Gateway restart waits through
-builds and verification. The live PID and exact revision are checked separately
+A failed comparison leaves the fleet paused. The pause or staged marker binds
+a private recovery record to the original archive, profile, checkout and target.
+Review `verification.txt` privately and reconcile any discrepancy. Retry the same
+command to complete verification without fetching a new revision or replacing
+the ZIP. A source retry on the unchanged original baseline settles only that
+checkout. A staged retry after promotion requires proof of completed publication.
+Unrelated commands leave the verification hold alone. Refresh the generated
+launch files and bootstrap cache only after the data check.
+The live PID and exact revision are checked separately
 after launch. ZIP installs obtain their commit from the downloaded archive.
 Holder and metadata checks cannot lock out an independent writer after the final check. Windows requires Python 3.13+ for private directories.
 

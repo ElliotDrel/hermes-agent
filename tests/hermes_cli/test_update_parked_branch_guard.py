@@ -361,7 +361,8 @@ def _patch_update_flow(monkeypatch, repo, run_real_git=True):
     monkeypatch.setattr(hermes_main, "_clear_bytecode_cache", lambda *a, **k: 0)
     monkeypatch.setattr(hermes_main, "_record_bytecode_fingerprint", lambda *a, **k: None)
     monkeypatch.setattr(main_web_build, "_record_bytecode_fingerprint", lambda *a, **k: None)
-    monkeypatch.setattr("hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"})
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     monkeypatch.setattr(hermes_main, "_pause_windows_gateways_for_update", lambda: None)
     monkeypatch.setattr(
         hermes_main, "_resume_windows_gateways_after_update", lambda *a, **k: None

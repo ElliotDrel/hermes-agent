@@ -768,7 +768,8 @@ def _complete_source_update(request: dict | None) -> None:
         token.clear()
         token.update(resumed)
     if request.get("backup") and result.get("verified_backup") != request["backup"]["id"]:
-        message = "Data verification incomplete. Pause rollout and review the private backup directory."
+        from hermes_cli.update_protection.archive import RECOVERY_HELP
+        message = f"{RECOVERY_HELP} Backup ID: {request['backup']['id']}"
         _completion_receipt.owe_followup(request["receipt"]["update_id"], "post_update_integrity", message)
         print(message)
         raise SystemExit(result["exit_code"] or 1)
@@ -1709,7 +1710,7 @@ def _finish_already_up_to_date(
             if completion_request.get("gateway_mode"):
                 _write_gateway_update_exit_code(True)
             return
-        _commit.ensure_backup()
+        _commit.ensure_backup(_m().PROJECT_ROOT, completion_request["expected_sha"])
     _complete_source_update(completion_request)
 
 
@@ -1798,7 +1799,19 @@ def _cmd_update_impl(args, gateway_mode: bool):
     if _pre_update_plan is None:
         raise OSError("Cannot establish the gateway inventory for this update.")
 
+    if recovery := _commit.resume_interrupted(_m().PROJECT_ROOT):
+        token, saved = recovery
+        request = _source_completion_request(opts, _pre_update_plan, None, token, False, gateway_mode)
+        request["expected_sha"] = saved["target"]
+        request["apply_mode"] = saved["mode"]
+        request["branch"] = _m()._resolve_update_branch(args)
+        request["plan"]["runtimes"] = saved["runtimes"]
+        print(f"Resuming verification of private backup {saved['backup']['id']} on {saved['target']}.")
+        return _complete_source_update(request)
+
     _windows_gateway_resume = _pause_gateways_for_update(opts)
+    if _windows_gateway_resume is None:
+        _windows_gateway_resume = {}  # Carry verification debt even when no gateways were running.
     _commit.bind_pause(_windows_gateway_resume)
     if _windows_gateway_resume:
         import atexit as _atexit

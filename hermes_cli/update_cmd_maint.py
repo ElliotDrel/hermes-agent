@@ -610,7 +610,7 @@ def _ensure_acp_launcher() -> None:
 
 def _sweep_bytecode_after_update(branch: str) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
-    bytecode), re-stamp the fingerprint, refresh the bootstrap cache scripts.
+    bytecode) and re-stamp the fingerprint.
 
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
@@ -630,6 +630,11 @@ def _sweep_bytecode_after_update(branch: str) -> None:
         _m()._record_bytecode_fingerprint()
     except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
         record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
+
+
+def _refresh_bootstrap_after_verification(branch: str) -> None:
+    from hermes_cli.update_cmd import _m
+    from hermes_cli.update_receipt import record_followup
     try:
         _m()._refresh_bootstrap_cache_scripts(branch)
     except Exception as exc:  # health: allow BLE001 -- refreshed again by the next update

@@ -153,7 +153,7 @@ def test_regular_backup_follows_pause_and_blocks_checkout(home, monkeypatch):
     monkeypatch.setattr(commit, "disarm_commit_obligations", lambda: None)
     monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: events.append("pause"))
     monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", lambda *a, **kw: events.append("backup"))
-    refused = commit.arm_commit_point([], home.parent, "abc")
+    refused = commit.arm_commit_point([], home.parent, "abc", pre="old", target="abc", stash=None)
     assert "pre_update_backup" in refused
     assert events == ["pause", "backup"]
 
@@ -190,8 +190,8 @@ def test_orphan_recovery_cannot_resume_unverified_backup(home, monkeypatch):
     monkeypatch.setattr(update_pause_record, "write", lambda token: writes.append(dict(token)))
     monkeypatch.setattr(update_cmd_windows, "_resume_unless_torn", lambda token: pytest.fail("unverified restart"))
     commit.bind_pause({"resume_needed": True, "pause_id": "test"})
-    commit.ensure_backup()
-    commit.ensure_backup()
+    commit.ensure_backup(home.parent, "a" * 40)
+    commit.ensure_backup(home.parent, "a" * 40)
     held, = writes
     assert held["unverified_backup"] == commit.source_backup()["id"]
     adopted = update_pause_record.merge_into(None, held)
@@ -199,6 +199,98 @@ def test_orphan_recovery_cannot_resume_unverified_backup(home, monkeypatch):
         update_cmd_windows._resume_windows_gateways_after_update(adopted)
     with pytest.raises(OSError, match="verification incomplete"):
         commit.bind_pause(adopted)
+
+
+@pytest.mark.parametrize("case", [
+    "target", "original", "changed", "wrong", "tampered", "unsafe", "linked", "profile", "loss", "zip", "zip_old"])
+def test_interrupted_update_reuses_only_the_held_archive(home, monkeypatch, case):
+    from hermes_cli import gitlock, update_cmd as cmd, update_pause_record as pause, update_proxy_env, update_stage
+
+    checkout = home.parent / "source"
+    (checkout / ".git").mkdir(parents=True)
+    original, target = "b" * 40, "a" * 40
+    monkeypatch.setattr(pause, "install_root", lambda: checkout)
+    monkeypatch.setattr(pause, "_live_update_elsewhere", lambda: False)
+    monkeypatch.setattr(pause, "identity_is_live", lambda ident: False)
+    monkeypatch.setattr(pause, "head_sha", lambda root: original)
+    monkeypatch.setattr(pause, "tracked_changes", lambda root: [])
+    monkeypatch.setattr(cmd._commit, "_source_backup", None)
+    monkeypatch.setattr(cmd._commit, "_pause_token", None)
+    monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: None)
+    monkeypatch.setattr(archive.update_receipt, "_current", ContextVar("test", default=None))
+    # Even an update with zero gateways must leave the original evidence recoverable.
+    cmd._commit.bind_pause({})
+    mode = "zip" if case.startswith("zip") else "git"
+    if mode == "zip":
+        from hermes_cli import source_stamp, version_info
+        monkeypatch.setattr(version_info, "_resolve_stamp_file", lambda: checkout / "install-stamp.json")
+        source_stamp.write_source_stamp(checkout, archive_commit=target if case == "zip" else original)
+    cmd._commit.ensure_backup(checkout, target, mode=mode)
+    saved = cmd._commit.source_backup()
+    path = _zip(home, saved)
+    monkeypatch.setattr(pause, "_resume_claimed", lambda *a: pytest.fail("unverified orphan restart"))
+    pause.sync(pause.read()["token"])
+    pause.recover(["status"])
+    assert pause.read()["token"]["unverified_backup"] == saved["id"]
+    head = {"original": original, "changed": original, "wrong": "c" * 40}.get(case, target)
+    monkeypatch.setattr(pause, "head_sha", lambda root: head)
+    if case == "changed":
+        monkeypatch.setattr(pause, "tracked_changes", lambda root: ["different.py"])
+    elif case == "tampered":
+        path.write_bytes(b"bad")
+    elif case == "unsafe":
+        path.with_name(f"recovery-{target}.json").write_text("{}")
+    elif case == "linked":
+        (home.parent / "duplicate.zip").hardlink_to(path)
+    elif case == "profile":
+        monkeypatch.setenv("HERMES_HOME", str(home))
+    elif case == "loss":
+        (home / "auth.json").unlink()
+
+    monkeypatch.setattr(cmd, "_m", lambda: Namespace(PROJECT_ROOT=checkout, _resolve_update_branch=lambda args: "live"))
+    monkeypatch.setattr(update_proxy_env, "prefer_dotenv_proxy_env", lambda: None)
+    monkeypatch.setattr(cmd, "git_operation_in_progress", lambda root: None)
+    monkeypatch.setattr(gitlock, "release_dead_fetch_locks", lambda root: [])
+    monkeypatch.setattr(gitlock, "release_dead_index_lock", lambda root: False)
+    monkeypatch.setattr(cmd._check, "clear_git_debris", lambda root: None)
+    monkeypatch.setattr(cmd, "_resolve_update_options", lambda *a: Namespace(gw_input_fn=None, assume_yes=True))
+    monkeypatch.setattr(cmd, "_begin_update_receipt_and_plan", lambda args: object())
+    monkeypatch.setattr(update_stage, "publish_stage", lambda *a: None)
+    monkeypatch.setattr(cmd, "_pause_gateways_for_update", lambda *a: pytest.fail("second fleet stop"))
+    monkeypatch.setattr(cmd, "_prepare_git_command", lambda **kw: pytest.fail("new checkout"))
+    monkeypatch.setattr(archive, "capture", lambda: pytest.fail("re-baselined"))
+    monkeypatch.setattr(cmd, "_source_completion_request", lambda *a: {"plan": {}})
+    completed = []
+
+    def complete(request):
+        assert request["apply_mode"] == mode
+        assert request["expected_sha"] == head
+        assert cmd._commit.source_backup() == saved
+        archive.verify_data(saved)
+        completed.append(head)
+
+    monkeypatch.setattr(cmd, "_complete_source_update", complete)
+    if case in {"original", "target", "zip"}:
+        cmd._cmd_update_impl(Namespace(), False)
+        assert completed == [head]
+    else:
+        with pytest.raises(OSError, match="post_update_integrity" if case == "loss" else "verification incomplete"):
+            cmd._cmd_update_impl(Namespace(), False)
+        assert not completed
+        assert pause.read()["token"]["unverified_backup"] == saved["id"]
+    assert path.exists()
+
+
+def test_ordinary_orphan_still_recovered(home, monkeypatch):
+    from hermes_cli import update_pause_record as pause
+
+    monkeypatch.setattr(pause, "_live_update_elsewhere", lambda: False)
+    monkeypatch.setattr(pause, "identity_is_live", lambda ident: False)
+    resumed = []
+    monkeypatch.setattr(pause, "_resume_claimed", lambda path, body: resumed.append(body["token"]))
+    pause.write({"pause_id": "normal", "resume_needed": True})
+    pause.recover(["status"])
+    assert resumed == [{"pause_id": "normal", "resume_needed": True}]
 
 
 def test_noop_without_handoff_stops_before_repair(home, monkeypatch):
@@ -282,17 +374,19 @@ def test_config_version_migration_preserves_user_settings(home):
     from hermes_cli.config_defaults import DEFAULT_CONFIG
 
     path = home / "profiles" / "other" / "config.yaml"
+    path.write_text("model: {options: {limit: 7}}")
     saved = archive.capture()
     version = DEFAULT_CONFIG["_config_version"]
-    path.write_text(f"_config_version: {version}\nmodel: {{}}\nadded: 1")
+    path.write_text(f"_config_version: {version}\nmodel: {{options: {{limit: 7, added: 1}}}}\nadded: 1")
     archive.verify_data(saved)
-    path.write_text(f"_config_version: {version}\nmodel: changed")
+    path.write_text(f"_config_version: {version}\nmodel: {{options: {{limit: 8}}}}")
     with pytest.raises(OSError, match="post_update_integrity"):
         archive.verify_data(saved)
 
 
 @pytest.mark.parametrize("custom", [False, True])
-def test_bundled_replacement_must_preserve_local_edits(home, monkeypatch, custom):
+@pytest.mark.parametrize("moved", [True, False])
+def test_bundled_replacement_must_preserve_local_edits(home, monkeypatch, custom, moved):
     from tools import skills_sync as sync
 
     bundled = home.parent / "source"
@@ -307,6 +401,12 @@ def test_bundled_replacement_must_preserve_local_edits(home, monkeypatch, custom
     if custom:
         (dest / "SKILL.md").write_text("user edits")
     saved = archive.capture()
+    if moved:
+        for path in (src, dest):
+            (path.parent / "category").mkdir()
+            path.rename(path.parent / "category" / "demo")
+        src = src.parent / "category" / "demo"
+        dest = dest.parent / "category" / "demo"
     for path in (src, dest):
         (path / "SKILL.md").write_text("v2")
     manifest.write_text("demo:" + sync.dir_hash(src))
@@ -346,13 +446,28 @@ def test_completion_checks_idle_home_before_any_resume(home, monkeypatch, platfo
     receipt_file.write_text("{}")
     user_file = profile / "memories" / ".update_output.txt"
     user_file.write_text("user content")
+    plugin = profile / "plugin-update-checks" / "last-run"
+    plugin.parent.mkdir()
+    plugin.write_text("old")
+    rotated = profile / "logs" / "gateway.log.1"
+    rotated.write_text("old")
+    launcher = profile / "gateway.cmd"
+    launcher.write_text("old")
+    cache = profile / "bootstrap-cache" / "install-live.sh"
+    cache.parent.mkdir()
+    cache.write_text("previous")
+    script = home.parent / "scripts" / "install.sh"
+    script.parent.mkdir()
+    script.write_text("updated")
     saved = archive.capture()
     events = []
     token = {"platform": platform, "resume_needed": True, "unverified_backup": saved["id"]}
     monkeypatch.setattr("hermes_cli.update_pause_record.write", lambda token: None)
 
     def maintenance(root, *, after_dependencies, **kwargs):
-        after_dependencies()
+        assert after_dependencies is None
+        plugin.write_text("new")
+        rotated.unlink()
         assert marker.exists() and ticker.read_text() == "old"
         output.write_text("post-migration output")
         receipt_file.write_text('{"outcome": "running"}')
@@ -365,7 +480,7 @@ def test_completion_checks_idle_home_before_any_resume(home, monkeypatch, platfo
 
     def resume(paused):
         if paused["resume_needed"]:
-            assert events == ["maintenance"]
+            assert events == ["maintenance", "bootstrap", "launch-files"]
             assert "unverified_backup" not in paused
             marker.unlink()
             ticker.write_text("new")
@@ -378,7 +493,20 @@ def test_completion_checks_idle_home_before_any_resume(home, monkeypatch, platfo
     monkeypatch.setattr(update_cmd, "_sweep_bytecode_after_update", lambda branch: None)
     monkeypatch.setattr(update_cmd, "_fleet_restart_skip_reason", lambda plan: "fixture")
     monkeypatch.setattr(update_cmd, "_pending_fleet_restart_needed", lambda: False)
-    monkeypatch.setattr(update_launch_files, "refresh_launch_files", lambda: None)
+    def refresh_launchers():
+        launcher.write_text("new")
+        events.append("launch-files")
+
+    refresh = main._refresh_bootstrap_cache_scripts
+
+    def refresh_bootstrap(branch):
+        refresh(branch)
+        assert cache.read_text() == "updated"
+        events.append("bootstrap")
+
+    monkeypatch.setattr(main, "get_hermes_home", lambda: profile)
+    monkeypatch.setattr(main, "_refresh_bootstrap_cache_scripts", refresh_bootstrap)
+    monkeypatch.setattr(update_launch_files, "refresh_launch_files", refresh_launchers)
     monkeypatch.setattr(venv_sync, "clear_completion", lambda root: None)
     monkeypatch.setattr(source_completion, "complete_source_checkout", maintenance)
     monkeypatch.setattr(receipt, "persist_running_receipt", lambda: None)
@@ -395,7 +523,8 @@ def test_completion_checks_idle_home_before_any_resume(home, monkeypatch, platfo
         "sibling_snapshots": {},
     }, result)
     assert code == int(bool(loss))
-    assert events == (["maintenance"] if loss else ["maintenance", "restart"])
+    assert cache.read_text() == ("previous" if loss else "updated")
+    assert events == (["maintenance"] if loss else ["maintenance", "bootstrap", "launch-files", "restart"])
     assert json.loads(result.read_text())["verified_backup"] == (None if loss else saved["id"])
 
 
@@ -439,6 +568,101 @@ def test_staged_verification_precedes_launch(home, monkeypatch, loss):
         assert events == ["verify", "launch", "identity", "success"]
 
 
+@pytest.mark.parametrize("case", ["before", "after", "wrong", "loss", "before_loss", "incomplete"])
+def test_staged_retry_uses_original_evidence(home, monkeypatch, case):
+    from gateway import status
+    from hermes_cli import update_cmd_windows, update_lock, update_receipt
+
+    root = home.parent / "active"
+    root.mkdir()
+    token = "1" * 32
+    candidate = root.parent / f".active.candidate-{token}"
+    if case.startswith("before"):
+        candidate.mkdir()
+    saved = archive.capture()
+    data = {"schema": 1, "token": token, "root": str(root), "home": saved["home"],
+            "sha": "a" * 40, "previous_sha": "b" * 40, "candidate": str(candidate),
+            "unverified_backup": saved["id"], "recovery_digest": archive.save_recovery(saved, root, "a" * 40),
+            "installed": not candidate.exists() and case != "incomplete"}
+    marker = staged.pending_path(root)
+    marker.write_text(json.dumps(data))
+    events = []
+    monkeypatch.setattr(staged, "_refuse_elevated", lambda: None)
+    monkeypatch.setattr(staged, "_require_owner", lambda root: None)
+    monkeypatch.setattr(staged, "_clean", lambda root: None)
+    monkeypatch.setattr(staged, "_validate", lambda *a: None)
+    monkeypatch.setattr(staged, "_git", lambda *a: "c" * 40 if case == "wrong" else data["sha"])
+    monkeypatch.setattr(staged, "candidate_python", lambda root: "synthetic")
+    monkeypatch.setattr(staged, "clean_env", lambda: {})
+    monkeypatch.setattr(staged, "recover_gateway", lambda *a, **kw: pytest.fail("unverified recovery"))
+    monkeypatch.setattr(staged, "os", Namespace(chdir=lambda directory: None))
+    monkeypatch.setattr(staged, "rename_with_retry", lambda *a: events.append("rename"))
+    monkeypatch.setattr(staged, "probe", lambda *a: None)
+    monkeypatch.setattr(staged, "run_complete_install", lambda *a: events.append("publish"))
+    monkeypatch.setattr(status, "get_running_pid", lambda: None)
+    monkeypatch.setattr(update_cmd_windows, "_detect_venv_python_processes", lambda **kw: [])
+    monkeypatch.setattr(update_lock, "UpdateLock", lambda: Namespace(acquire=lambda: True, release=lambda: None))
+    monkeypatch.setattr(update_receipt, "begin_update_receipt", lambda: None)
+    monkeypatch.setattr(update_receipt, "finalize_update_receipt", events.append)
+    monkeypatch.setattr(archive, "capture", lambda: pytest.fail("re-baselined"))
+    if case.endswith("loss"):
+        (home / "auth.json").unlink()
+
+    def run(command, **kwargs):
+        if "input" in kwargs:
+            assert marker.exists() and json.loads(kwargs["input"]) == saved
+            events.append("verify")
+            archive.verify_data(saved)
+        else:
+            assert not marker.exists()
+            events.append("launch" if "-m" in command else "identity")
+
+    monkeypatch.setattr(staged, "subprocess", Namespace(run=run))
+    args = Namespace(stage=None, activate_stage=token)
+    if case in {"before", "after"}:
+        staged.run_stage_command(args, root)
+        expected = ["rename", "rename", "publish"] if case == "before" else []
+        assert events == [*expected, "verify", "launch", "identity", "success"]
+    else:
+        with pytest.raises((OSError, ValueError), match="verification incomplete|post_update_integrity"):
+            staged.run_stage_command(args, root)
+        assert events == (["verify", "failed"] if case == "loss" else ["failed"])
+        assert marker.exists()
+    assert _zip(home, saved).exists()
+
+
+def test_session_uid_backfill_preserves_ids_and_content(home):
+    from hermes_state import SessionDB
+
+    db = home / "profiles" / "other" / "state.db"
+    db.unlink()
+    SessionDB(db_path=db).close()
+    _execute(db, """
+        INSERT INTO sessions(id,source,started_at) VALUES('s','cli',1);
+        INSERT INTO messages(id,session_id,role,content,timestamp) VALUES
+            (1,'s','user','original',1),(2,'s','assistant','response',2);
+        UPDATE messages SET message_uid=NULL WHERE id=1;
+        DELETE FROM state_meta WHERE key='message_uid_backfill';
+        INSERT INTO state_meta(key,value) VALUES ('message_uid_backfill_id','0');
+    """)
+    saved = archive.capture()
+    archive.verify_data(saved)
+    with closing(connect_tracked(db)) as conn:
+        uid, = conn.execute("SELECT message_uid FROM messages WHERE id=1").fetchone()
+        assert len(uid) == 32 and uid == bytes.fromhex(uid).hex()
+        assert conn.execute("SELECT key FROM state_meta WHERE key LIKE 'message_uid_backfill%'").fetchall() == [
+            ("message_uid_backfill",)]
+    _execute(db, "UPDATE messages SET message_uid='Z' WHERE id=1;")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_data(saved)
+    _execute(db, f"UPDATE messages SET message_uid='{uid}',content='changed' WHERE id=1;")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_data(saved)
+    _execute(db, "UPDATE messages SET content='original' WHERE id=1; UPDATE messages SET message_uid=lower(hex(randomblob(16))) WHERE id=2;")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_data(saved)
+
+
 def test_version_33_preserves_session_content(home):
     from hermes_state import SessionDB
 
@@ -472,6 +696,21 @@ def test_zip_identity_comes_from_the_installed_archive(home, monkeypatch):
         source_stamp.write_source_stamp(root, archive_commit="")
     source_stamp.write_source_stamp(root, archive_commit="a" * 40)
     assert version_info._stamp_version_info().commit == "a" * 40
+
+
+def test_nested_migration_recognizes_only_the_old_default(home):
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    path = home / "profiles" / "other" / "config.yaml"
+    path.write_text("_config_version: 52\nagent: {clarify_timeout: 3600, custom: 7}")
+    saved = archive.capture()
+    header = f"_config_version: {DEFAULT_CONFIG['_config_version']}\n"
+    path.write_text(header + "agent: {clarify_timeout: 90, custom: 7}")
+    archive.verify_data(saved)
+    path.write_text(header + "agent: {clarify_timeout: 90, custom: 8}")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_data(saved)
+    assert path.read_text() == header + "agent: {clarify_timeout: 90, custom: 8}"
 
 
 def test_retired_scanner_keys_only(home):

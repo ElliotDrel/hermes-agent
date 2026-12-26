@@ -359,9 +359,11 @@ class TestCmdUpdateGatewayMode:
         monkeypatch.setattr(main, "_update_preflight_handled", lambda args: False)
         monkeypatch.setattr(main, "_install_hangup_protection", lambda **kw: None)
         monkeypatch.setattr(main, "_finalize_update_output", lambda state: None)
-        monkeypatch.setattr("hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"})
+        monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+        monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
         monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
-        monkeypatch.setattr("hermes_cli.update_inventory.collect_runtime_inventory", lambda: None)
+        from hermes_cli.update_inventory import UpdatePlan
+        monkeypatch.setattr("hermes_cli.update_inventory.collect_runtime_inventory", UpdatePlan)
         monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
         monkeypatch.setattr(update_cmd, "run_completion", lambda request: {"exit_code": 0, "receipt": None, "verified_backup": "fixture"})
         gateway_prompt = MagicMock(return_value="n")

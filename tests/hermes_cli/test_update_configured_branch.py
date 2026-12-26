@@ -61,7 +61,8 @@ def install(tmp_path, monkeypatch):
     monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: None)
-    monkeypatch.setattr("hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"})
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     touched = []
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: touched.append("pause"))
     monkeypatch.setattr(main, "_resume_windows_gateways_after_update", lambda *a, **k: touched.append("resume"))

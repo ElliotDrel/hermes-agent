@@ -33,7 +33,12 @@ native recovery start. Plugin dependencies are resolved by
 PM from the profile's discovered plugins; a conflict fails the sync, never
 disables a plugin.
 
-After a successful sync the marker is consumed. Native `gateway start` waits for data verification. A
+The marker stays in place through sync and data verification. If verification is interrupted,
+keep both trees, the marker and the private archive intact. Review `verification.txt`
+and reconcile any discrepancies privately. Retry the same activation token from outside
+both trees using the candidate interpreter before promotion or the installed interpreter
+after promotion. A missing publication receipt or changed revision blocks the retry.
+Only successful verification releases the marker and permits native launch. A
 fresh promoted interpreter polls stable process-table readiness plus matching live
 PID/exact `code_sha`, including delayed status writes. Native Windows start/stop can
 return zero after printed failure: exit status alone is not readiness or proof of

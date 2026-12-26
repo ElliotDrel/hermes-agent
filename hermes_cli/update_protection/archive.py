@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import shutil
 import sys
@@ -25,7 +26,7 @@ _DATABASES = (".db", ".sqlite", ".sqlite3")
 _SIDECARS = tuple(ext + tail for ext in _DATABASES for tail in ("-wal", "-shm", "-journal"))
 
 
-def _destination(root: Path) -> Path:
+def _base(root: Path, *, create: bool) -> Path:
     # A fresh directory protects the ZIP, its unpacked databases and the local diagnostic.
     # Windows mkdir(0700) creates a protected DACL starting with Python 3.13.
     if os.name == "nt" and sys.version_info < (3, 13):
@@ -33,10 +34,16 @@ def _destination(root: Path) -> Path:
     base = Path.home().resolve(strict=True) / ".hermes-update-backups"
     if base.is_relative_to(root) or any(os.path.lexists(p / ".git") for p in (base, *base.parents)):
         raise OSError("Backup storage must be outside the home and source control")
-    base.mkdir(mode=0o700, exist_ok=True)
+    if create:
+        base.mkdir(mode=0o700, exist_ok=True)
     if is_reparse_point(base) or (os.name != "nt" and (base.stat().st_uid != os.getuid()
                                                        or base.stat().st_mode & 0o077)):
         raise OSError("Unsafe backup directory")
+    return base
+
+
+def _destination(root: Path) -> Path:
+    base = _base(root, create=True)
     directory = base / uuid4().hex
     directory.mkdir(mode=0o700)
     return directory / "home.zip"
@@ -86,11 +93,14 @@ def _volatile(name: str) -> bool:
     # The updater writes its own progress during capture. Gateway state, cron and
     # shutdown markers remain covered until writers have been explicitly released.
     from hermes_cli.update_pause_record import record_path
+    if len(parts) == 2 and parts[0] == "logs" and re.fullmatch(
+            r"(agent|errors|gateway|gui|hermes|update)\.log(?:\.[1-9][0-9]*)?", parts[1]):
+        return True
     return parts[:2] == ("logs", "update_receipts") or parts in {
+        ("plugin-update-checks", "last-run"),
         (".update_output.txt",), (".update_exit_code",), (".update_prompt.json",), (".update_response",),
         (".update_pending.json",), (".update_pending.claimed.json",), (".hermes-update-in-progress",),
-        ("fleet_restart_pending",), ("logs", "agent.log"), ("logs", "errors.log"),
-        ("logs", "hermes.log"), ("logs", "update.log"),
+        ("fleet_restart_pending",),
     } or (len(parts) == 1 and name == record_path().name)
 
 
@@ -122,24 +132,31 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _bundled(root: Path, *, promoted: bool) -> dict[str, str]:
+def _bundled(root: Path, *, promoted: bool) -> dict[str, tuple[str, str]]:
     """Only pristine packages owned by the manifest, and after sync also by the new source."""
     from tools import skills_sync as sync
 
     bundled = sync._get_bundled_dir()
     result = {}
-    for _, home in update_receipt._profile_homes():
+    for profile, home in update_receipt._profile_homes():
         if not (home / "skills" / ".bundled_manifest").is_file():
             continue
         token = set_hermes_home_override(home)
         try:
             manifest = sync._read_manifest()
+            if not promoted:
+                for md in sync._iter_active_skill_mds():
+                    name = sync.read_skill_name(md, md.parent.name)
+                    origin = manifest.get(name)
+                    if origin and sync._matches_origin_hash(md.parent, origin):
+                        result[f"{profile}/{name}"] = (md.parent.relative_to(root).as_posix() + "/", origin)
+                continue
             for name, src in sync._discover_bundled_skills(bundled):
                 dest = sync._compute_relative_dest(src, bundled)
                 origin = manifest.get(name)
                 if origin and dest.is_dir() and sync._matches_origin_hash(dest, origin):
-                    if not promoted or origin == sync.dir_hash(src):
-                        result[dest.relative_to(root).as_posix() + "/"] = origin
+                    if origin == sync.dir_hash(src):
+                        result[f"{profile}/{name}"] = (dest.relative_to(root).as_posix() + "/", origin)
         finally:
             reset_hermes_home_override(token)
     return result
@@ -155,20 +172,26 @@ def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
     before = yaml.safe_load(zf.read(name).decode("utf-8-sig"))
     after = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     version = after.pop("_config_version", None)
-    prior = before.pop("_config_version", 0)
+    prior = before.get("_config_version", 0)
     if version != DEFAULT_CONFIG["_config_version"] or prior > version:
         return False
-    # Migration 50 is stamp-independent. Only the four retired scanner keys may disappear.
-    from hermes_cli.config_migrations import _RETIRED_TIRITH_KEYS
-    security = before.get("security")
-    if isinstance(security, dict) and isinstance(after.get("security"), dict):
-        for key in _RETIRED_TIRITH_KEYS:
-            if key not in after["security"]:
-                security.pop(key, None)
-    if prior == version and before.keys() != after.keys():
+    from hermes_cli.config_migrations import preview_migration
+
+    token = set_hermes_home_override(path.parent)
+    try:
+        expected = preview_migration(before)
+    finally:
+        reset_hermes_home_override(token)
+    expected.pop("_config_version", None)
+    if prior == version and expected.keys() != after.keys():
         return False
-    return all(key in after and yaml.safe_dump(value) == yaml.safe_dump(after[key])
-               for key, value in before.items())
+
+    def preserved(old, new):
+        if isinstance(old, dict) and isinstance(new, dict):
+            return all(key in new and preserved(value, new[key]) for key, value in old.items())
+        return yaml.safe_dump(old) == yaml.safe_dump(new)
+
+    return preserved(expected, after)
 
 
 def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tuple[str, ...] = ()) -> None:
@@ -203,6 +226,8 @@ def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tup
 
 def _failure(directory: Path | None, phase: str, error: BaseException) -> OSError:
     message = f"{phase} failed. Pause rollout and review the private backup directory."
+    if phase == "post_update_integrity":
+        message = f"{phase} failed. {RECOVERY_HELP}"
     if directory:
         try:
             with (directory / "verification.txt").open("a", encoding="utf-8") as report:
@@ -257,6 +282,80 @@ def capture() -> dict[str, str]:
             "bundled": json.dumps(bundled)}
 
 
+def _private_directory(backup_id: str) -> Path:
+    if not re.fullmatch("[0-9a-f]{32}", backup_id):
+        raise ValueError("Invalid backup ID")
+    directory = _base(get_default_hermes_root().resolve(strict=True), create=False) / backup_id
+    if is_reparse_point(directory) or not directory.is_dir() or (
+            os.name != "nt" and (directory.stat().st_uid != os.getuid() or directory.stat().st_mode & 0o077)):
+        raise ValueError("Unsafe backup directory")
+    for name in ("home.zip", "verification.txt"):
+        path = directory / name
+        if is_reparse_point(path) or not path.is_file() or path.stat().st_nlink != 1:
+            raise ValueError("Unsafe backup file")
+    return directory
+
+
+def _checked_archive(saved: dict) -> Path:
+    if (str(get_default_hermes_root().resolve(strict=True)) != saved["root"]
+            or str(get_hermes_home().resolve(strict=True)) != saved["home"]):
+        raise ValueError("Update home changed")
+    archive = _private_directory(saved["id"]) / "home.zip"
+    if _digest(archive) != saved["sha256"]:
+        raise ValueError("Archive changed")
+    return archive
+
+
+def _recovery_path(backup_id: str, target: str | None) -> Path:
+    # A second checkout move must not overwrite evidence still named by the first pause.
+    if not target or not re.fullmatch("[0-9a-f]{40}", target):
+        raise OSError("Missing update target identity")
+    path = _private_directory(backup_id) / f"recovery-{target}.json"
+    if os.path.lexists(path) and (is_reparse_point(path) or not path.is_file() or path.stat().st_nlink != 1):
+        raise OSError("Unsafe recovery record")
+    return path
+
+
+def save_recovery(saved: dict, checkout: Path, target: str, *, mode: str = "stage") -> str:
+    """Bind the private comparison inputs to the existing pause or activation record."""
+    from utils import atomic_json_write
+
+    path = _recovery_path(saved["id"], target)
+    current = update_receipt._current.get()
+    plan = (current.data.get("plan") or {}) if current else {}
+    atomic_json_write(path, {"backup": saved, "checkout": str(checkout.resolve()), "target": target,
+                             "mode": mode, "runtimes": plan.get("runtimes", [])}, mode=0o600, fsync_dir=True)
+    return _digest(path)
+
+
+RECOVERY_HELP = (
+    "Data verification incomplete. Keep gateways stopped. Privately compare verification.txt and home.zip "
+    "in the account's .hermes-update-backups/<backup ID> with the affected home. Preserve all evidence, "
+    "resolve discrepancies and retry the same command from the original checkout and profile at the saved revision."
+)
+
+
+def load_recovery(record: dict, checkout: Path, head: str | None, *, idle: bool = True, untouched: bool = False) -> dict:
+    try:
+        path = _recovery_path(record["unverified_backup"], head)
+        content = path.read_bytes()
+        if hashlib.sha256(content).hexdigest() != record["recovery_digest"]:
+            raise ValueError("Recovery record changed")
+        data = json.loads(content)
+        if (head != data["target"]
+                or data["checkout"] != str(checkout.resolve()) or data["backup"]["id"] != record["unverified_backup"]):
+            raise ValueError("Different checkout or revision")
+        archive = _checked_archive(data["backup"])
+        if idle:
+            files = _inventory(Path(data["backup"]["root"]), archive)
+            _require_idle(files)
+            if untouched:
+                _compare(archive, files, exact=False)
+        return data
+    except (Exception, SystemExit):
+        raise OSError(RECOVERY_HELP) from None
+
+
 def _wait_gateway(home: Path, sha: str, timeout: float = 15) -> None:
     deadline = time.monotonic() + timeout
     while True:
@@ -281,16 +380,8 @@ def verify_data(saved: dict[str, str]) -> None:
     directory = None
     try:
         root = get_default_hermes_root().resolve(strict=True)
-        if str(root) != saved["root"] or str(get_hermes_home().resolve(strict=True)) != saved["home"]:
-            raise ValueError("Update home changed")
-        base = Path.home().resolve(strict=True) / ".hermes-update-backups"
-        candidate = base / saved["id"]
-        if candidate.parent != base or is_reparse_point(base) or is_reparse_point(candidate):
-            raise ValueError("Backup destination changed")
-        directory = candidate
-        archive = directory / "home.zip"
-        if is_reparse_point(archive) or _digest(archive) != saved["sha256"]:
-            raise ValueError("Archive changed")
+        archive = _checked_archive(saved)
+        directory = archive.parent
         files = _inventory(root, archive)
         _require_idle(files)
         for _, home in update_receipt._profile_homes():
@@ -305,7 +396,10 @@ def verify_data(saved: dict[str, str]) -> None:
         files = _inventory(root, archive)
         before = json.loads(saved["bundled"])
         current = _bundled(root, promoted=True)
-        updated = tuple(key for key in before.keys() & current.keys() if before[key] != current[key])
+        # Recategorization keeps the frontmatter name, even when both path and content change.
+        updated = tuple(before[key][0] for key in before.keys() & current.keys()
+                        if tuple(before[key]) != current[key]
+                        and (before[key][0] == current[key][0] or not (root / before[key][0]).exists()))
         _compare(archive, files, exact=False, updated=updated)
         _require_idle(files)
     except (Exception, SystemExit) as exc:

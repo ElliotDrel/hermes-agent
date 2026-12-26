@@ -59,11 +59,52 @@ def bind_pause(token: dict | None) -> None:
     """Use the existing pause record so a later command cannot restart an unverified home."""
     global _pause_token
     if token and token.get("unverified_backup"):
-        raise OSError(f"Previous data verification incomplete. Review private backup {token['unverified_backup']}.")
+        from hermes_cli.update_protection.archive import RECOVERY_HELP
+        raise OSError(RECOVERY_HELP)
     _pause_token = token
 
 
-def ensure_backup() -> None:
+def resume_interrupted(root: Path) -> tuple[dict, dict] | None:
+    """Recover an already paused update before discovery can stop another gateway."""
+    global _source_backup
+    from hermes_cli import update_pause_record as pause, update_pin_stage, version_info
+    from hermes_cli.update_protection.archive import load_recovery, RECOVERY_HELP
+
+    staged = update_pin_stage.load_pending(root)
+    if staged and "unverified_backup" in staged:
+        raise OSError(f"{RECOVERY_HELP} Retry staged activation.")
+    held = pause.pending_verification()
+    if held is None:
+        return None
+    src, token = held
+    data = load_recovery(token, root, token.get("backup_target"))
+    head = pause.head_sha(root) if (root / ".git").exists() else None
+    if data["mode"] == "zip":
+        # ZIP swaps can retain an old .git. Only the archive stamp attests the promoted code.
+        stamp = version_info._stamp_version_info()
+        if not stamp or stamp.source != "commit-build" or stamp.commit != data["target"]:
+            raise OSError(RECOVERY_HELP)
+    elif head != data["target"]:
+        # A kill before git moved (or an interrupted pull restored by upstream).
+        # Settle the paused checkout only, never fetch or capture over the original evidence.
+        baseline = next((b for b in token.get("baselines", []) if b["pause_id"] == token["pause_id"]), {})
+        state = pause.tree_state(root)
+        if (not head or not state or state["dirty_at_pause"] is None or head != baseline.get("pre_sha")
+                or any(baseline.get(k) != v for k, v in state.items())):
+            raise OSError(RECOVERY_HELP)
+        data["target"] = head
+    if not pause.tree_is_whole(token, root)[0]:
+        raise OSError(RECOVERY_HELP)
+    won = pause.claim(src)
+    if not won or won[1]["token"] != token:
+        raise OSError(RECOVERY_HELP)
+    pause.write(token, owner=pause.identity())
+    pause.release_claims([won[0]])
+    _source_backup = data["backup"]
+    return token, data
+
+
+def ensure_backup(root: Path, target: str, *, mode: str = "git") -> None:
     """The first checkout move (or pending repair) owns this run's only recovery point."""
     global _source_backup
     if _source_backup is None:
@@ -72,9 +113,13 @@ def ensure_backup() -> None:
         if refused := pause_at_commit_point():
             raise OSError(refused)
         _source_backup = capture()
-    if _pause_token and _pause_token.get("pause_id") and not _pause_token.get("unverified_backup"):
-        from hermes_cli.update_pause_record import write
-        _pause_token["unverified_backup"] = _source_backup["id"]
+    if _pause_token is not None and _pause_token.get("backup_target") != target:
+        from hermes_cli.update_pause_record import stamp_tree, write
+        from hermes_cli.update_protection.archive import save_recovery
+
+        digest = save_recovery(_source_backup, root, target, mode=mode)
+        stamp_tree(_pause_token, root)
+        _pause_token.update(unverified_backup=_source_backup["id"], recovery_digest=digest, backup_target=target)
         write(_pause_token)
 
 
@@ -154,7 +199,7 @@ def past_commit_point() -> bool:
     return _armed_snapshot is not None
 
 
-def arm_commit_obligations(root: Path, expected_sha: str) -> None:
+def arm_commit_obligations(root: Path, expected_sha: str, *, target: str | None = None, mode: str = "git") -> None:
     """Owe the completion tail and the fleet restart for ``expected_sha`` BEFORE the tree moves.
 
     Idempotent within a run (the first call snapshots what to restore on a no-op failure). An
@@ -170,8 +215,8 @@ def arm_commit_obligations(root: Path, expected_sha: str) -> None:
 
     if _armed_snapshot is None:  # a re-arm runs after a move: too late to load anything
         load_post_move_modules()
-    ensure_backup()
     root = Path(root)
+    ensure_backup(root, target or expected_sha, mode=mode)
     if _owns_live_checkout(root):
         return
     if _armed_snapshot is None:
@@ -208,6 +253,8 @@ def disarm_commit_obligations() -> None:
     if _pause_token and _pause_token.pop("unverified_backup", None):
         # The original checkout is intact. Its original gateways are safe to resume.
         from hermes_cli.update_pause_record import sync
+        _pause_token.pop("backup_target", None)
+        _pause_token.pop("recovery_digest", None)
         sync(_pause_token)
     snapshot, _armed_snapshot = _armed_snapshot, None
     armed = dict(_armed_bytes)
@@ -272,7 +319,7 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     Linux/macOS gateways are paused first: this is every route's first checkout move.
     """
     try:
-        arm_commit_obligations(root, expected_sha)
+        arm_commit_obligations(root, expected_sha, target=move["target"])
         arm_tree_move(git_cmd, root, **move)
     except OSError as exc:
         disarm_commit_obligations()

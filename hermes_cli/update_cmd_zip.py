@@ -525,7 +525,7 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
         # The commit point: tail + fleet restart owed before the first live rename.
-        _commit.arm_commit_obligations(root, target_sha or "")
+        _commit.arm_commit_obligations(root, target_sha or "", mode="zip")
         for entry in journal_entries:
             entry[3] = zip_entry_identity(root / entry[0])
         write_zip_swap_journal(root, "swapping", journal_entries, gen)

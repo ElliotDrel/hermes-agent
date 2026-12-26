@@ -417,13 +417,13 @@ def _complete_selected(request: dict) -> bool:
     # verification still needs the real verdict so it never auto-migrates the gateway topology
     # on a runtime that can corrupt sessions. Unknown (the tail raised) is not proven safe.
     runtime_safe = False
-    prepared: list[bool] = []
+    prepared = False
 
     def prepare_gateways() -> None:
-        prepared.append(True)
+        nonlocal prepared
+        prepared = True
         refresh_launch_files()
-        if not request.get("backup"):  # historical parent
-            _resume_paused_before_build(request)
+        _resume_paused_before_build(request)
 
     try:
         runtime_safe = complete_source_checkout(
@@ -432,15 +432,13 @@ def _complete_selected(request: dict) -> bool:
             pre_update_version=request["pre_update_version"],
             completion_message=request.get("completion_message"),
             announce=None if request.get("completion_message") else "\n✓ Code updated!",
-            followups=followups, after_dependencies=prepare_gateways)
+            followups=followups, after_dependencies=None if request.get("backup") else prepare_gateways)
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- e.g. the shared update lock refused the tail
         reason = str(exc) or type(exc).__name__
         # The tail's steps catch their own failures, so a raise here means the build never ran.
         _report_desktop_build_owed(request, None, "the source-update tail did not run")
         record_followup("completion", reason)
         followups.append(("completion", reason))
-    if not prepared:  # the tail ended before its dependency step
-        prepare_gateways()
     if saved := request.get("backup"):
         from hermes_cli.update_protection.archive import verify_data
         if any(step in {"maintenance", "completion", "config_migration", "profile_sync"} for step, _ in followups):
@@ -453,13 +451,21 @@ def _complete_selected(request: dict) -> bool:
         verify_data(saved)
         token = request.get("windows_resume")
         if token and token.get("unverified_backup"):
-            from hermes_cli.update_pause_record import write
+            from hermes_cli.update_pause_record import discharge, write
             if token["unverified_backup"] != saved["id"]:
                 raise ValueError("Pause record names a different backup")
             del token["unverified_backup"]
-            write(token)
+            token.pop("recovery_digest", None)
+            token.pop("backup_target", None)
+            if token.get("resume_needed") or token.get("resume_deferred"):
+                write(token)
+            else:
+                discharge(token)
         request["data_verified"] = True
-        _resume_paused_before_build(request)
+        from hermes_cli.update_cmd_maint import _refresh_bootstrap_after_verification
+        _refresh_bootstrap_after_verification(request["branch"])
+    if not prepared:
+        prepare_gateways()
     tail_owed = any(step in TAIL_FOLLOWUPS for step, _ in followups)
     record_build_stage(followups)
     if not tail_owed:
