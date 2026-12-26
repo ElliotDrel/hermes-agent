@@ -122,7 +122,6 @@ def install(short_tmp, staged_home, monkeypatch):
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(staging, "_require_owner", lambda root: None)
     monkeypatch.setattr("pm.build_environment", fake_pm_build)
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
     monkeypatch.setattr("hermes_cli.update_cmd_windows._detect_venv_python_processes", lambda **kw: [])
     published = []
     monkeypatch.setattr(staging, "_is_elevated", lambda: False)  # the host running the suite may be elevated
@@ -277,7 +276,8 @@ print(json.dumps({{'executing_python': sys.executable, 'promoted_sha': staging._
     assert git(previous, "rev-parse", "HEAD") == old_sha
     receipt = json.loads((staging.get_hermes_home() / "logs/update_receipts/latest.json").read_text())
     assert receipt["outcome"] == "success"
-    assert f"previous_sha={old_sha}; target_sha={sha}" in receipt["steps"][0]["detail"]
+    activation, = (step for step in receipt["steps"] if step["name"] == "activate")
+    assert f"previous_sha={old_sha}; target_sha={sha}" in activation["detail"]
 
 
 def test_readiness_polls_sha_and_requires_matching_live_pid(monkeypatch):
@@ -335,10 +335,10 @@ def test_failures_never_change_active_and_swap_or_publication_failure_restores_i
     monkeypatch.setattr(staging, "build_candidate_environment", real_build)
     data = staging.stage(active, sha)
     from argparse import Namespace
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: 123)
-    with pytest.raises(ValueError, match="still running"):
-        staging.activate(active, data["token"])
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    with monkeypatch.context() as running:
+        running.setattr("gateway.status.get_running_pid", lambda: 123)
+        with pytest.raises(ValueError, match="still running"):
+            staging.activate(active, data["token"])
     with pytest.raises(ValueError, match="token"):
         staging.activate(active, "0" * 32)
     rename = stage_env.rename_with_retry
