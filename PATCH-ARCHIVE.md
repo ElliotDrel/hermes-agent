@@ -203,7 +203,7 @@ replaced during upgrades and may be absent from a new clone.
 | --- | --- | --- | ---: |
 | Former main | `v2026.9.24` | `852cef97aac18bfb7a4839c2f46f903313dadad6` | 63 |
 | Former live | `v2026.9.24` | `24f509d048840b3ecbb99c401765ed0869932216` | 74 |
-| Current live | `v0.23.2` | [`1971c16adde`](https://github.com/ElliotDrel/hermes-agent/commit/1971c16addef37b766c8c4e3150702183a8714c0) | 120 |
+| Current live | `v0.23.2` | [`700b8b7c0a2`](https://github.com/ElliotDrel/hermes-agent/commit/700b8b7c0a2c2aae3b669eb89fb725c42cb156f6) | 121 |
 
 The former main ledger identifies `c1f2886c1a4` as installed. The remaining ten
 commits are candidate history. Its earlier `v2026.9.14` backup (`1b39b230abc`)
@@ -213,8 +213,9 @@ The [November transfer](https://github.com/ElliotDrel/hermes-agent/commit/7b1b30
 work used a temporary number before settling on `029`. Staging owns `028`.
 
 The first 116 commits ended at [`6c503ee189`](https://github.com/ElliotDrel/hermes-agent/commit/6c503ee1892bc61ad7ca808e9d05ad067e606e87).
-The four later commits cover fork policy (#50), update branch selection (#37),
-thread retries (#48) and queue numbering (#41). The [policy squash](PATCH.md#maintained-hermes-changes)
+The five later commits cover fork policy (#50), update branch selection (#37),
+thread retries (#48), queue numbering (#41) and Windows pipeline containment
+([#9](https://github.com/ElliotDrel/hermes-agent/commit/700b8b7c0a2c2aae3b669eb89fb725c42cb156f6)). The [policy squash](PATCH.md#maintained-hermes-changes)
 matches its two-commit review branch and counts once in the range.
 Unmerged proposals, upstream submissions and review checkouts
 do not establish a change to the runtime fork. For example, an isolated

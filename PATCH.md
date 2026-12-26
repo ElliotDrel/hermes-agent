@@ -1,7 +1,7 @@
 # Maintained Hermes changes
 
 The runtime snapshot covers changes from `v0.23.2` (`ae2a81ccc00`) through
-[`live` at `1971c16adde`](https://github.com/ElliotDrel/hermes-agent/commit/1971c16addef37b766c8c4e3150702183a8714c0). The fork tracks official stable on `main`.
+[`live` at `700b8b7c0a2`](https://github.com/ElliotDrel/hermes-agent/commit/700b8b7c0a2c2aae3b669eb89fb725c42cb156f6). The fork tracks official stable on `main`.
 Review the actual diff at each sync, including unnumbered changes. Keep both ledgers
 across rebases and move retired behavior to the [archive](PATCH-ARCHIVE.md) once.
 The checks below describe what to reproduce. Past results apply to their tested
@@ -278,17 +278,23 @@ the PR #18 merge with `git revert -m 1 <merge-sha>` to undo both the fix
 
 [`54be72d9e7`](https://github.com/ElliotDrel/hermes-agent/commit/54be72d9e7a284fa077b172a9298a527182f6ac7) · [`8176ea9d36`](https://github.com/ElliotDrel/hermes-agent/commit/8176ea9d36e5ca0571a11390fcbcbef40aabc5c0) · [Regression check](tests/tools/test_local_env_windows_msys.py)
 
-Time out a foreground process while it forks. Retire when native containment kills descendants
-on interruption and releases them on normal exit.
+Approved 2026-12-06 after a recursive shell command outran `taskkill /T` and
+exhausted memory. On Windows, `local_runtime.processes.spawn_server` starts
+each foreground command suspended and assigns it to a Job Object before it runs.
+[#9](https://github.com/ElliotDrel/hermes-agent/commit/700b8b7c0a2c2aae3b669eb89fb725c42cb156f6)
+disables breakaway while the job is owned. Otherwise Git Bash pipeline children
+can escape and survive a timeout or interrupt. Both paths close the job and
+terminate its tree. Only unreleased trees die with the gateway.
 
-Intent: a timed-out or interrupted Windows foreground terminal command never leaves
-descendants running. Approved 2026-12-06 after a recursive shell command outran
-`taskkill /T` and exhausted memory. Each command spawns suspended into its own job object
-(`local_runtime.processes.spawn_server`, explicit breakaway allowed, never silent);
-kill closes the job, a normal exit releases it so `server &` keeps running, and the
-tree also dies with the gateway. Background (process registry) kills still use
-`taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
-bug. Rollback: revert 8176ea9d36, then 54be72d9e7.
+Normal exit or handoff to the background registry releases the job with
+`BREAKAWAY_OK`. Verify that a [released child can launch a detached process](tests/hermes_cli/test_local_runtime_processes.py).
+An unmanaged [`gateway ensure` launch](tests/hermes_cli/test_gateway_runtime_ensure.py)
+stays in the terminal job until release and survives normal exit. Registry
+kills still use `taskkill /T`.
+
+Retire when upstream contains both sides of a Git Bash pipeline through timeout
+and interrupt and preserves detached launches after release. To roll back,
+revert `700b8b7c0a2` first, then `8176ea9d36` and `54be72d9e7`.
 
 ## HERMES-FORK-031: Downscale native images and budget user images
 
