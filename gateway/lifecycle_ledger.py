@@ -116,9 +116,11 @@ def _matching_heartbeat(sentinel: dict[str, Any], hb: dict[str, Any]) -> bool:
 
     written = _parse_iso(hb.get("updated_at"))
     claimed = sentinel.get("start_time")
+    # The runner starts before the ledger claim. Older heartbeats may omit its start time.
+    started = hb.get("start_time", claimed)
     return (type(hb.get("pid")) is int and hb["pid"] == sentinel.get("pid")
-            and type(claimed) in (int, float) and written is not None
-            and 0 < claimed <= written.timestamp() <= time.time())
+            and type(started) in (int, float) and type(claimed) in (int, float)
+            and written is not None and 0 < started <= claimed <= written.timestamp() <= time.time())
 
 
 def _windows_boot_evidence(last_alive: Any) -> dict[str, Any]:

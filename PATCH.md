@@ -9,8 +9,9 @@ Drop this patch when the fork no longer needs separate maintenance rules.
 ## HERMES-FORK-058: Windows gateway recovery evidence
 
 Read `logs/gateway-exit-diag.log` in order within one home. On Windows,
-`gateway.previous_unclean_exit` or `gateway.previous_watchdog_exit` links the prior PID and
-recorded reason to the new gateway startup. Compare `windows_boot_at` with the
+`gateway.previous_unclean_exit` links the prior PID to the new startup with
+`prior_exit_reason=unknown`. `gateway.previous_watchdog_exit` links the prior PID
+and names the watchdog that ended the run. Compare `windows_boot_at` with the
 prior exit or matching last heartbeat. `reboot_since_last_alive` reports timing
 only. A later boot does not establish why Hermes stopped. A negative result
 cannot rule out a shutdown that preserved the boot timestamp.

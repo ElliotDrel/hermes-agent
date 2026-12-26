@@ -37,6 +37,7 @@ def os_family() -> str:
     return sys.platform
 
 
+@functools.cache
 def boot_time() -> float | None:
     """Estimated OS boot time in epoch seconds, when available."""
     try:
@@ -473,6 +474,6 @@ def is_elevated() -> bool:
 
 def clear_caches() -> None:
     """Clear every cached host fact."""
-    for fact in (os_family, is_elevated, process_arch, native_arch, cpu_model, cpu_vendor, ram_total_bytes, gpu_class,
-                 nvidia_gpus, _windows_display_adapters):
+    for fact in (os_family, boot_time, is_elevated, process_arch, native_arch, cpu_model, cpu_vendor,
+                 ram_total_bytes, gpu_class, nvidia_gpus, _windows_display_adapters):
         fact.cache_clear()

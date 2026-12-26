@@ -81,15 +81,33 @@ def test_windows_reboot_evidence(tmp_path, monkeypatch, boot, pid, claim, expect
 
 
 @pytest.mark.platforms("windows")
-def test_windows_heartbeat_matches_real_ledger_claim(tmp_path, monkeypatch):
+@pytest.mark.parametrize("offset,expected", [(-1, "no"), (1, "unknown")])
+def test_windows_heartbeat_matches_real_ledger_claim(tmp_path, monkeypatch, offset, expected):
     from gateway.shutdown_watchdog import write_loop_heartbeat
 
     record_startup(home=tmp_path)
-    write_loop_heartbeat(home=tmp_path)
+    claim = _read_sentinel(tmp_path)
+    claim["start_time"] -= 5
+    _write_sentinel(tmp_path, claim)
+    write_loop_heartbeat(home=tmp_path, start_time=claim["start_time"] + offset)
     monkeypatch.setattr("gateway.lifecycle_ledger._pid_is_sentinel_owner", lambda *args: False)
     record_startup(home=tmp_path)
     record, = _exit_diag_records(tmp_path)
-    assert record["reboot_since_last_alive"] == "no"
+    assert record["reboot_since_last_alive"] == expected
+    assert ("last_heartbeat_at" in record) == (offset < 0)
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("tag,result", [
+    ("gateway.start", "PASS"), ("gateway.ready", "PASS"), ("gateway.exit_clean", "FAIL"),
+])
+def test_windows_exit_probe_uses_latest_event(tmp_path, capsys, tag, result):
+    from hermes_cli.gateway_windows import _probe_exit_diag
+
+    path = tmp_path / "gateway-exit-diag.log"
+    path.write_text('{"tag":"gateway.start"}\n' + json.dumps({"tag": tag}), encoding="utf-8")
+    _probe_exit_diag(path)
+    assert f"{result}  Last lifecycle event: tag={tag} " in capsys.readouterr().out
 
 
 @pytest.mark.platforms("windows")
