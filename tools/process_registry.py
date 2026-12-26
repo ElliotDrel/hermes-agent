@@ -804,10 +804,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         promote the session to notify_on_complete."""
         if not session.watch_patterns or session._watch_disabled:
             return
-        # Late chunks after the reader declared exit are post-exit noise; dropping them
-        # avoids stale notifications minutes after the process ended.
-        if session.exited:
-            return
         hits = [  # (first matching pattern, line) — one match per line
             (next(p for p in session.watch_patterns if p in line), line.rstrip())
             for line in new_text.splitlines() if any(p in line for p in session.watch_patterns)]
@@ -816,7 +812,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         matched_pattern = hits[0][0]
         matched_lines = [line for _, line in hits]
         now = time.time()
-        with session._lock:
+        # Serialize either promotion with the exit snapshot, in registry -> session lock order.
+        with self._lock, session._lock:
+            if session.exited or session._watch_disabled:
+                return
             if session._watch_cooldown_until and now < session._watch_cooldown_until:
                 # Inside the cooldown: drop, count one strike per window, disable +
                 # promote once the strike limit is hit.
@@ -2098,9 +2097,6 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             f"Wait window of {effective_timeout}s elapsed — the process is still running. This is not an error.")
         if session.started_at:
             base_note += f" Uptime: {int(time.time() - session.started_at)}s."
-        # Only the caller-facing policy knows whether an exit message can reach this turn.
-        if not session.notify_on_complete:
-            base_note += " Poll again later or wait again for the result."
         result["timeout_note"] = f"{timeout_note}. {base_note}" if timeout_note else base_note
         return result
 

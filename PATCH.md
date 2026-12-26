@@ -1117,6 +1117,10 @@ Wait guidance checks caller eligibility and ownership before promising delivery.
 Drop these backports when the fork includes upstream 4c4dd17cf72 and 26792e46ce9
 (launch and retained results) and abb9d7a5449 (wait guidance).
 
+Keep the remaining adaptations until upstream gates launch, yield and repeated
+polls on the same delivery capability, serializes watch promotion with exit,
+and gives one wait instruction even when automatic promotion is disabled.
+
 ## HERMES-FORK-029: Preserve root-union tool fields
 
 Before removing unsupported root `anyOf`/`oneOf`, project inline branch fields

@@ -33,12 +33,15 @@ def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
 
 
 @pytest.mark.parametrize("owner, delivered", [("sa-child", False), ("parent", True)])
-def test_armed_wait_guidance_matches_delivery(monkeypatch, owner, delivered):
+@pytest.mark.parametrize("auto_notify", [False, True])
+def test_armed_wait_guidance_matches_delivery(monkeypatch, owner, delivered, auto_notify):
     from tools.registry import registry
 
-    session = pr.ProcessSession(id=f"proc_wait_{owner}", command="build", task_id=owner, notify_on_complete=True)
+    session = pr.ProcessSession(id=f"proc_wait_{owner}_{auto_notify}", command="build", task_id=owner,
+                                notify_on_complete=True)
     monkeypatch.setitem(pr.process_registry._running, session.id, session)
-    monkeypatch.setenv("TERMINAL_TIMEOUT", "1")
+    monkeypatch.setattr("tools.process_registry_wait_policy._enabled", lambda: auto_notify)
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "2")
     result = json.loads(registry.dispatch("process_manage", {
         "action": "wait", "session_id": session.id, "timeout": 30,
     }, task_id=owner))
@@ -47,6 +50,18 @@ def test_armed_wait_guidance_matches_delivery(monkeypatch, owner, delivered):
     assert ("you will be notified" in note) is delivered
     assert ("wait again" in note) is not delivered
     assert session.notify_on_complete
+
+
+def test_arming_after_wait_timeout_replaces_poll_advice(monkeypatch):
+    from tools.process_registry_wait_policy import apply_wait_poll_policy
+
+    registry = pr.process_registry
+    session = pr.ProcessSession(id="proc_late_arm", command="build", task_id="parent")
+    monkeypatch.setitem(registry._running, session.id, session)
+    result = registry.wait(session.id, timeout=2)
+    registry.arm_completion_notice(session)
+    note = apply_wait_poll_policy("wait", session.id, result)["timeout_note"].lower()
+    assert "you will be notified" in note and "poll again" not in note
 
 
 def test_opt_out_keeps_plain_polling(sleeper, tmp_path, monkeypatch):

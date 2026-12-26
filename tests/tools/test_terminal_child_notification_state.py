@@ -26,7 +26,7 @@ def test_child_receipt_policy_handoff_and_notification_intent(
     monkeypatch.setenv("HERMES_HOME", str(tmp_path))
     processes_registry = ProcessRegistry()
     proc = ProcessSession(id="proc_child", command="build", cwd=str(tmp_path),
-                          task_id="sa-child", owner_task_id="sa-child", notify_on_complete=launch == "yielded")
+                          task_id="sa-child", owner_task_id="sa-child")
     processes_registry._running[proc.id] = proc
     monkeypatch.setattr(processes, "process_registry", processes_registry)
     monkeypatch.setattr(processes_registry, "spawn_local", lambda **kwargs: proc)
@@ -102,3 +102,36 @@ def test_child_receipt_policy_handoff_and_notification_intent(
         assert proc.notify_on_complete is True
     finally:
         clear_session_vars(tokens)
+
+
+@pytest.mark.parametrize("delivery", ["hosted", "stateless", "eligible"])
+def test_yield_exits_before_adoption_returns(monkeypatch, delivery):
+    from contextlib import nullcontext
+    from agent.runtime_scope import bind_state
+    from hermes_scope import Principal, Scope
+    from tools import process_registry as processes
+    from tools.terminal_tool_background import yield_to_background_handler
+
+    registry = processes.ProcessRegistry()
+    monkeypatch.setattr(processes, "process_registry", registry)
+    monkeypatch.setattr("gateway.session_context.async_delivery_supported", lambda: delivery != "stateless")
+
+    def finish_immediately(session, *args):
+        registry._running[session.id] = session
+        registry._finish_exited(session, 7)
+
+    monkeypatch.setattr(registry, "_track_started", finish_immediately)
+    actor = Principal("test")
+    scope = Scope("tenant", "agent", actor, owner=actor, can_administer=True)
+    with bind_state(scope) if delivery == "hosted" else nullcontext():
+        handler = yield_to_background_handler(
+            command="build", env_type="local", cwd=None, effective_task_id="parent", task_id="parent", session_key="route")
+        result = handler(SimpleNamespace(pid=None, stdout=None, stdin=None, stderr=None), "partial")
+        receipt = result["notification_receipt"]
+        assert receipt["notify_on_complete"] is (delivery == "eligible")
+        if delivery == "eligible":
+            notice = registry.completion_queue.get_nowait()
+            assert notice["session_id"] == result["yielded_session_id"] and notice["exit_code"] == 7
+        else:
+            assert "poll" in receipt["notify_unsupported"]
+        assert registry.completion_queue.empty()

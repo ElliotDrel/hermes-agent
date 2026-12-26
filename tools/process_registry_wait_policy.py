@@ -9,14 +9,17 @@ Only where a completion can actually reach this agent: one-shot runners (``herme
 workers, stateless HTTP sessions, delegated subagents, profiles whose effective
 ``display.background_process_notifications`` is ``off``, and callers that do not own the process's
 completion (another session's process, a subagent's un-handed-off process) keep the old result, since
-nothing would start a turn for the notice there. ``terminal.process_wait_auto_notify: false`` restores the old behaviour
-everywhere.
+nothing would start a turn for the notice there. ``terminal.process_wait_auto_notify: false`` disables
+promotion while preserving wait guidance for the current delivery state.
 """
 
 from __future__ import annotations
 
 import logging
 import threading
+
+from gateway import session_context
+from tools.environments.sandbox_scope import hosted_scope
 
 logger = logging.getLogger(__name__)
 
@@ -71,18 +74,22 @@ def _count_unchanged(session) -> int:
     return count
 
 
+def supports_process_notifications() -> bool:
+    """Hosted processes are invisible to the gateway watcher and unscoped queue drains."""
+    return session_context.async_delivery_supported() and hosted_scope() is None
+
+
 def _can_deliver_completion() -> bool:
     """Whether a completion notice for this session can reach the agent that is waiting.
 
     Finite turns (non-interactive ``hermes chat -q`` / ``-z``, as ``delegate_task`` decides inline execution) end
     the run when the turn ends, so a promised notice would never arrive."""
     from agent.delegation_context import is_delegated_child_context
-    from gateway.session_context import async_delivery_supported, get_session_env
     from gateway.session_finite import finite_turn_required
     finite = finite_turn_required()
-    if finite is True or (finite is None and get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1"):
+    if finite is True or (finite is None and session_context.get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1"):
         return False
-    if not async_delivery_supported() or is_delegated_child_context():
+    if not supports_process_notifications() or is_delegated_child_context():
         return False
     # ``off`` drains the completion but never starts the agent turn (CLI, TUI and gateway alike). The
     # gateway also honours the HERMES_BACKGROUND_NOTIFICATIONS override; either one saying off is off.
@@ -103,11 +110,10 @@ def _caller_receives_completion(session) -> bool:
     process stays with its owner) and ``should_surface_notification`` (a subagent-owned process is
     suppressed unless handed off or ``delegation.surface_child_process_notifications`` is on). Fails
     closed: an unbound caller cannot prove ownership of a keyed process."""
-    from gateway.session_context import get_session_env
     from tools.environments.sandbox_scope import producer_fields
     from tools.process_registry import ProcessRegistry
     from tools.process_registry_notifications import should_surface_notification
-    caller_key = get_session_env("HERMES_SESSION_KEY", "")
+    caller_key = session_context.get_session_env("HERMES_SESSION_KEY", "")
     evt = {"type": "completion", "session_id": session.id, "session_key": session.session_key,
            "task_id": session.task_id, "owner_task_id": session.owner_task_id,
            **producer_fields(session.sandbox_key)}
@@ -149,15 +155,18 @@ def _promote(registry, session) -> None:
 
 def _add_wait_guidance(session, result: dict) -> None:
     """A notification flag is not proof that the waiting agent receives the exit."""
-    advice = (" You will be notified on exit — do other work instead of waiting again."
-              if _can_deliver_completion() and _caller_receives_completion(session)
-              else " No automatic update here; wait again if you need the result.")
+    if not session.notify_on_complete:
+        advice = " Poll again later or wait again for the result."
+    elif _can_deliver_completion() and _caller_receives_completion(session):
+        advice = " You will be notified on exit — do other work instead of waiting again."
+    else:
+        advice = " No automatic update here. Wait again if you need the result."
     result["timeout_note"] = result.get("timeout_note", "") + advice
 
 
 def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
     """Post-process one ``process_manage`` session action result (see module docstring)."""
-    if not isinstance(result, dict) or not _enabled():
+    if not isinstance(result, dict):
         return result
     from tools.process_registry import process_registry
     session = process_registry.get(session_id)
@@ -174,9 +183,9 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         if action not in ("wait", "poll") or result.get("status") != "interrupted":
             _forget(session.id)
         return result
-    if action == "wait" and session.notify_on_complete:
+    if action == "wait":
         _add_wait_guidance(session, result)
-    if session.exited or _count_unchanged(session) < _PROMOTE_AFTER or not _can_deliver_completion():
+    if not _enabled() or session.exited or _count_unchanged(session) < _PROMOTE_AFTER or not _can_deliver_completion():
         return result
     if not _caller_receives_completion(session):
         return result  # the completion would reach its owner, not this caller: keep plain polling
