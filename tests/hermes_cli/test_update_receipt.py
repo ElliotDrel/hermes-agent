@@ -528,3 +528,4 @@ def test_failed_backup_records_failure_not_opt_out(receipt_home, monkeypatch):
         archive.capture()
     payload = json.loads(_finalize("failed").read_text(encoding="utf-8"))
     assert [step["ok"] for step in payload["steps"] if step["name"] == "pre_update_backup"] == [False]
+    assert not any(skip["name"] == "pre_update_backup" for skip in payload["skips"])

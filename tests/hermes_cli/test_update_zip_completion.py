@@ -1,6 +1,7 @@
 """ZIP completion uses the Git maintenance/fleet path after a real local swap."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import subprocess
@@ -13,6 +14,7 @@ import pytest
 from hermes_cli import main, update_cmd, update_cmd_fleet as fleet, update_cmd_maint as maint
 from hermes_cli import update_cmd_fleet_verify as fleet_verify, update_cmd_zip, update_receipt
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
 import hermes_yaml
 
@@ -29,10 +31,9 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
     sibling = active / "profiles/other"
     sibling.mkdir(parents=True)
     from hermes_cli.update_protection import archive
-    from hermes_cli.sqlite_safe_read import connect_tracked
-    db = connect_tracked(active / "state.db")
-    db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
-    db.close()
+    with closing(connect_tracked(active / "state.db")) as db, db:
+        db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY, body TEXT)")
+        db.execute("INSERT INTO sample VALUES (42, 'retained message')")
     monkeypatch.setattr(archive, "live_gateway_pid_for_home", lambda home: None)
     monkeypatch.setattr(archive.update_receipt, "_socket_identity", lambda home: None)
     monkeypatch.setattr(archive, "foreign_state_db_holders", lambda path: [])
@@ -90,6 +91,7 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
     monkeypatch.setattr("hermes_cli.source_build.build_update_products", prepare)
     # PM/builds and machine-level repair are independently covered. Keep real
     # config migration, profile env backfill, data verification and receipts.
+    monkeypatch.setattr("hermes_cli.update_launch_files.refresh_launch_files", lambda: None)
     monkeypatch.setattr("hermes_cli.macos_tcc_anchor.ensure_tcc_anchor", lambda: None)
     monkeypatch.setattr(maint, "_print_post_update_notices_and_self_heals", lambda: None)
     monkeypatch.setattr(maint, "_print_bundled_skills_sync_report", lambda: None)
@@ -152,6 +154,8 @@ def test_zip_command_migrates_profiles_preserves_data_and_verifies_fleet(
     # The backfill seeds the placeholder, never a copy of the default's secrets.
     assert b"EXAMPLE_TOKEN" not in (state.sibling / ".env").read_bytes()
     assert json.loads(state.jobs.read_text()) == state.original_jobs
+    with closing(connect_tracked(state.active / "state.db")) as db:
+        assert db.execute("SELECT body FROM sample WHERE id = 42").fetchone() == ("retained message",)
     assert (state.root / "payload.txt").read_text() == "new"
     for name in ("tools/code.py", "apps/desktop/source.js", "new-entry/data"):
         assert (state.root / name).read_text(encoding="utf-8") == "new"
@@ -465,11 +469,12 @@ def test_unpinned_zip_update_owes_the_restart_for_the_archive_commit(tmp_path, m
     monkeypatch.setattr(main, "PROJECT_ROOT", root)
     monkeypatch.setattr(update_cmd_zip, "_abort_zip_update_if_dirty_tree", lambda: None)
     armed, completed = [], []
-    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda _root, expected: armed.append(expected))
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations",
+                        lambda _root, expected, *, mode: armed.append((expected, mode)))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: completed.append(dict(request)))
     update_cmd_zip._update_via_zip(SimpleNamespace(branch="main"), completion_request={})
     assert (root / "payload.txt").read_text(encoding="utf-8-sig") == "new"
-    assert armed == [sha]
+    assert armed == [(sha, "zip")]
     assert [request["expected_sha"] for request in completed] == [sha]
 
 
@@ -491,7 +496,8 @@ def test_a_zip_that_does_not_name_its_commit_is_refused_before_the_swap(tmp_path
     monkeypatch.setattr("urllib.request.urlretrieve", lambda url, dst: urlretrieve(archive.as_uri(), dst))
     monkeypatch.setattr(main, "PROJECT_ROOT", root)
     armed = []
-    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda _root, expected: armed.append(expected))
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations",
+                        lambda _root, expected, *, mode: armed.append((expected, mode)))
     with pytest.raises(SystemExit) as error:
         update_cmd_zip._download_and_swap_zip("main", "local fixture", pinned)
     assert error.value.code == 1

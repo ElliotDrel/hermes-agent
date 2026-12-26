@@ -1978,6 +1978,7 @@ class TestPreUpdateBackup:
 
 @pytest.mark.parametrize("mode", ["off", "quick", "full"])
 def test_update_always_requires_one_full_archive(tmp_path, monkeypatch, mode):
+    from hermes_cli import main, update_cmd as cmd
     from hermes_cli.update_protection import archive
 
     root = tmp_path / "home"
@@ -1987,13 +1988,42 @@ def test_update_always_requires_one_full_archive(tmp_path, monkeypatch, mode):
     monkeypatch.setattr(archive, "live_gateway_pid_for_home", lambda home: None)
     monkeypatch.setattr(archive.update_receipt, "_socket_identity", lambda home: None)
     monkeypatch.setattr(archive, "foreign_state_db_holders", lambda path: [])
-    (root / "config.yaml").write_text(f"updates:\n  pre_update_backup: {mode}")
+    (root / "config.yaml").write_text(f'updates:\n  pre_update_backup: "{mode}"')
+    assert cmd._updates_config()["pre_update_backup"] == mode
     db = sqlite3.connect(root / "state.db")
     db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
     db.close()
-    saved = archive.capture()
+    # Exercise a pending repair without fetching, moving the checkout or running completion.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.setattr(main, "PROJECT_ROOT", checkout)
+    monkeypatch.setattr(cmd, "_capture_head_sha", lambda *args: "a" * 40)
+    monkeypatch.setattr(cmd, "_pending_fleet_restart_needed", lambda: True)
+    monkeypatch.setattr(cmd._commit, "past_commit_point", lambda: False)
+    monkeypatch.setattr(cmd._commit, "_source_backup", None)
+    monkeypatch.setattr(cmd._commit, "_pause_token", None)
+    monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: None)
+    plan = Namespace(auto_stash_ref=None, parked_branch_switched=False, upstream_checked=True)
+
+    def repair():
+        cmd._finish_already_up_to_date([], "main", "main", plan, gw_input_fn=None, completion_request={})
+
+    with patch.object(cmd, "_complete_source_update") as complete:
+        with (
+            patch.object(archive, "_destination", side_effect=OSError("disk full")),
+            pytest.raises(OSError, match="pre_update_backup"),
+        ):
+            repair()
+        complete.assert_not_called()
+        repair()
+        complete.assert_called_once()
+    saved = cmd._commit.source_backup()
+    cmd._commit.ensure_backup(checkout, "a" * 40)
     base = tmp_path / ".hermes-update-backups"
-    assert list(base.glob("*/home.zip")) == [base / saved["id"] / "home.zip"]
+    [backup] = base.glob("*/home.zip")
+    assert backup == base / saved["id"] / "home.zip"
+    with zipfile.ZipFile(backup) as saved_zip:
+        assert {"state.db", "config.yaml"} <= set(saved_zip.namelist())
 
 
 # ---------------------------------------------------------------------------
