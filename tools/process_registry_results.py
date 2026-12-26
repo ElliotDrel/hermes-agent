@@ -54,22 +54,24 @@ def save_completed_result(session) -> None:
     from agent.redact import redact_sensitive_text, redact_terminal_output
     from tools.process_registry import MAX_OUTPUT_CHARS
 
-    with session._lock:
-        record = {key: getattr(session, key) for key in _RESULT_FIELDS}
-        record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
-    # Live-output opt-out must not persist raw credentials in durable receipts.
-    record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
-    record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
-    directory = get_hermes_home() / "logs" / "process-results"
-    try:
-        from hermes_constants import assert_named_profile_home_live
-        assert_named_profile_home_live(directory)
-        make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
-        atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
-        _result_paths()
-    except OSError:
-        # Preserve live delivery on disk failure, but never silently claim durability.
-        logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
+    # A late arm and a concurrent kill correction must persist in snapshot order.
+    with session._receipt_lock:
+        with session._lock:
+            record = {key: getattr(session, key) for key in _RESULT_FIELDS}
+            record["output"] = session.output_buffer[-MAX_OUTPUT_CHARS:]
+        # Live-output opt-out must not persist raw credentials in durable receipts.
+        record["output"] = redact_terminal_output(record["output"], record["command"], force=True)
+        record["command"] = redact_sensitive_text(record["command"], code_file=True, force=True)
+        directory = get_hermes_home() / "logs" / "process-results"
+        try:
+            from hermes_constants import assert_named_profile_home_live
+            assert_named_profile_home_live(directory)
+            make_user_dir(directory, mode=0o700, parents=True, exist_ok=True)
+            atomic_json_write(directory / f"{session.id}.json", record, mode=0o600)
+            _result_paths()
+        except OSError:
+            # Preserve live delivery on disk failure, but never silently claim durability.
+            logger.warning("Could not retain completed process result %s", session.id, exc_info=True)
 
 
 def _owns_result(owner: str, parent: str | None) -> bool:
