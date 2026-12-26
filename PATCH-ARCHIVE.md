@@ -190,6 +190,8 @@ API. It checks the destination and pending input before starting a turn.
 Before installing [#35](https://github.com/ElliotDrel/hermes-agent/pull/35),
 verify a quiet interval and a delivery, then clear every gated schedule.
 An older reader ignores the gate and could fire an unconditional heartbeat.
+Reverting also restores the upstream race where a tick can overwrite a
+simultaneous heartbeat replacement from another surface.
 
 ## Prompt and tool wording
 
