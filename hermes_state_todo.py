@@ -79,13 +79,25 @@ class SessionTodoResultMixin:
                             paired = isinstance(calls, list) and any(is_todo_call(call) for call in calls)
                             if not paired:
                                 continue
-                            data = json.loads(row["content"])
+                            content = row["content"]
+                            if content == "[todo] updated task list" and row["message_uid"]:
+                                # Only the paired, visible placeholder authorizes reading its superseded body.
+                                original = conn.execute(
+                                    "SELECT content FROM messages WHERE session_id = ? AND id < ? AND message_uid = ? "
+                                    "AND role = 'tool' AND tool_name = ? AND tool_call_id = ? "
+                                    "AND substr(content, 1, 1) = '{' AND length(content) <= ? ORDER BY id DESC LIMIT 1",
+                                    (sid, row["id"], row["message_uid"], row["tool_name"], call_id, max_chars),
+                                ).fetchone()
+                                if original is None:
+                                    continue
+                                content = original["content"]
+                            data = json.loads(content)
                             if not isinstance(data, dict) or not isinstance(data.get("todos"), list):
                                 continue
                             int(data.get("revision") or 0)
                         except (ValueError, TypeError):
                             continue
-                        return row["content"]
+                        return content
                     before_id = rows[-1]["id"]
         return None
 

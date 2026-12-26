@@ -854,6 +854,18 @@ application defaults. An API-populated default must not trigger delete/recreate.
 Explicit installation types, contexts and other managed fields remain compared.
 Native fingerprint persistence, pacing, `429` cooldown and timeout policy stay intact.
 
+## HERMES-FORK-057: Recover the task list after compaction and restart
+
+When a fresh agent lacks the latest full Todo result, `run_agent.py` consults
+the existing session resume lookup. A newer live clear wins even if its revision
+restarted at 1. For a paired compaction placeholder, `hermes_state_todo.py`
+reads the bounded original by session, message UID, tool name and call ID.
+No separate snapshot is written. Undo and compression lineage follow resume rules.
+
+Remove when upstream restores both shortened and summarized results after
+agent eviction and passes `tests/agent/test_todo_compaction.py`, including
+revision resets, later completions, undo and rotating sessions.
+
 ## HERMES-FORK-027: Compaction recovery and canonical usage continuity
 
 Usage anchors fingerprint the canonical content selected by the existing

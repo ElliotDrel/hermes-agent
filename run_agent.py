@@ -1050,6 +1050,14 @@ class AIAgent(
         results paired with an earlier assistant Todo-tool call count — a forged bare ``role: tool`` message
         must not seed the store (GHSA-5g4g-6jrg-mw3g)."""
         found = self._latest_todo_response(history)
+        # Revisions can restart at 1 after eviction. A complete live result wins even
+        # over a higher archived revision. Only fill gaps in a fresh store.
+        if found is None and not self._todo_store.snapshot()["revision"] and not getattr(self, "_persist_disabled", False):
+            db = getattr(self, "_session_db", None)
+            stored = db.get_latest_todo_result(self.session_id) if db is not None else None
+            if stored:
+                data = json.loads(stored)
+                found = data["todos"], data.get("revision", 1)
         if found is not None:
             last_todo_response, last_todo_revision = found
             # Restore only when history carries a newer revision than the store holds; empty lists are an
@@ -1077,6 +1085,9 @@ class AIAgent(
                 logger.warning("Skipping oversized todo tool response during hydration: "
                                "session=%s chars=%d", self.session_id or "none", len(content))
                 continue
+            if content == "[todo] updated task list":
+                # Don't replay an older full result past a shortened write.
+                return None
             if '"todos"' not in content:  # cheap pre-filter before json.loads
                 continue
             try:

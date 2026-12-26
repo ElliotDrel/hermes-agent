@@ -1,0 +1,158 @@
+"""Recover paired Todo writes after compaction and agent eviction."""
+import json
+import os
+from unittest.mock import patch
+
+import pytest
+
+from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.turn_context import _hydrate_from_history
+from hermes_state import SessionDB
+from tools.todo_tool import todo_tool
+
+
+def _agent(db, sid):
+    with patch.dict(os.environ, {"OPENROUTER_API_KEY": "k"}), patch(
+            "agent.context_compressor.get_model_context_length", return_value=100_000):
+        from run_agent import AIAgent
+        a = AIAgent(api_key="k", base_url="https://openrouter.ai/api/v1", model="test/model", platform="discord",
+                    quiet_mode=True, session_db=db, session_id=sid, skip_context_files=True, skip_memory=True)
+        a.context_compressor = ContextCompressor(model="test/model", threshold_percent=0.5, quiet_mode=True)
+    a.context_compressor.bind_session_state(db, sid)
+    return a
+
+
+def _call(db, sid, n, name, args, result):
+    db.append_message(sid, "assistant", "", tool_calls=[
+        {"id": f"c{n}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}])
+    db.append_message(sid, "tool", result, tool_name=name, tool_call_id=f"c{n}")
+
+
+def _turns(db, sid, n, size):
+    for i in range(n):
+        db.append_message(sid, "user", f"question {i} " + "x" * size)
+        db.append_message(sid, "assistant", f"answer {i} " + "y" * size)
+
+
+@pytest.mark.parametrize("hygiene", [False, True], ids=["live_agent", "hygiene_agent"])
+@pytest.mark.parametrize("where", ["tail_pruned", "cut_away"])
+def test_list_survives(tmp_path, where, hygiene):
+    db, sid = SessionDB(db_path=tmp_path / "state.db"), "S1"
+    db.create_session(sid, source="discord")
+    a = _agent(db, sid)
+    items = [{"id": f"q{i}", "content": f"open question {i} " + "z" * 60, "status": "pending"} for i in range(5)]
+    _turns(db, sid, 30, 3000)
+    _call(db, sid, 1, "todo_list", {"todos": items}, todo_tool(items, store=a._todo_store))
+    if where == "tail_pruned":
+        for n in range(2, 9):
+            _call(db, sid, n, "terminal", {"command": f"c{n}"}, f"out {n} " + "w" * 9000)
+        db.append_message(sid, "assistant", "done")
+    else:
+        _turns(db, sid, 30, 3000)
+    history = db.get_messages_as_conversation(sid)
+    worker = _agent(db, sid) if hygiene else a
+    with patch.object(ContextCompressor, "_generate_summary", return_value=SUMMARY_PREFIX + " earlier turns"):
+        worker._compress_context(history, "sys", approx_tokens=90_000, force=True)
+    after = db.get_messages_as_conversation(sid)
+    assert len(after) < len(history)
+    visible = [m["content"] for m in after if m.get("tool_name") == "todo_list"]
+    assert visible == (["[todo] updated task list"] if where == "tail_pruned" else [])
+    fresh = _agent(db, sid)
+    _hydrate_from_history(fresh, after)
+    got = json.loads(todo_tool([{"id": "new", "content": "new item", "status": "pending"}], merge=True,
+                               store=fresh._todo_store))
+    assert [t["id"] for t in got["todos"]] == ["q0", "q1", "q2", "q3", "q4", "new"]
+
+
+ITEMS = [{"id": f"q{i}", "content": f"open question {i}", "status": "pending"} for i in range(3)]
+
+
+def _write(db, sid, agent, n, items):
+    _call(db, sid, n, "todo_list", {"todos": items}, todo_tool(items, store=agent._todo_store))
+
+
+def _compact(agent, db, sid):
+    history = db.get_messages_as_conversation(sid)
+    with patch.object(ContextCompressor, "_generate_summary", return_value=SUMMARY_PREFIX + " earlier turns"):
+        agent._compress_context(history, "sys", approx_tokens=90_000, force=True)
+
+
+def _loaded(db, sid):
+    fresh = _agent(db, sid)
+    _hydrate_from_history(fresh, db.get_messages_as_conversation(sid))
+    return [(t["id"], t["status"]) for t in fresh._todo_store.read()]
+
+
+def _new(tmp_path):
+    db, sid = SessionDB(db_path=tmp_path / "state.db"), "S1"
+    db.create_session(sid, source="discord")
+    return db, sid, _agent(db, sid)
+
+
+def test_already_lost_before_fix_is_recovered(tmp_path):
+    db, sid, a = _new(tmp_path)
+    _write(db, sid, a, 1, ITEMS)
+    db.archive_and_compact(sid, [{"role": "user", "content": "summary"}])
+    assert [i for i, _ in _loaded(db, sid)] == ["q0", "q1", "q2"]
+
+
+def test_later_completion_is_not_overwritten_by_older_copy(tmp_path):
+    db, sid, a = _new(tmp_path)
+    _turns(db, sid, 30, 3000)
+    _write(db, sid, a, 1, ITEMS)
+    _turns(db, sid, 30, 3000)
+    _compact(a, db, sid)
+    _write(db, sid, a, 2, [{**t, "status": "completed"} for t in ITEMS])
+    db.archive_and_compact(sid, [{"role": "user", "content": "rewritten without saving, as a prune does"}])
+    assert {s for _, s in _loaded(db, sid)} == {"completed"}
+
+
+def test_undone_write_stays_undone(tmp_path):
+    db, sid, a = _new(tmp_path)
+    _turns(db, sid, 30, 3000)
+    _write(db, sid, a, 1, ITEMS)
+    _turns(db, sid, 30, 3000)
+    db.append_message(sid, "user", "UNDO-ME add another item")
+    _write(db, sid, a, 2, ITEMS + [{"id": "undone", "content": "undone item", "status": "pending"}])
+    db.append_message(sid, "assistant", "added")
+    _compact(a, db, sid)
+    target = [m for m in db.get_messages(sid) if "UNDO-ME" in str(m.get("content"))][-1]
+    db.rewind_to_message(sid, target["id"])
+    assert [i for i, _ in _loaded(db, sid)] == ["q0", "q1", "q2"]
+
+
+def test_rotating_compaction_keeps_list(tmp_path):
+    db, sid, a = _new(tmp_path)
+    a.compression_in_place = False
+    _turns(db, sid, 30, 3000)
+    _write(db, sid, a, 1, ITEMS)
+    _turns(db, sid, 30, 3000)
+    _compact(a, db, sid)
+    assert a.session_id != sid
+    assert [i for i, _ in _loaded(db, a.session_id)] == ["q0", "q1", "q2"]
+
+
+def test_live_clear_beats_archived_high_revision(tmp_path):
+    db, sid, _ = _new(tmp_path)
+    _call(db, sid, 1, "todo_list", {}, json.dumps({"todos": ITEMS, "revision": 119}))
+    db.archive_and_compact(sid, [{"role": "user", "content": "summary"}])
+    history = db.get_messages_as_conversation(sid)
+    history.extend([
+        {"role": "assistant", "tool_calls": [{"id": "clear", "function": {"name": "todo_list"}}]},
+        {"role": "tool", "tool_call_id": "clear", "content": json.dumps({"todos": [], "revision": 1})},
+    ])
+    fresh = _agent(db, sid)
+    _hydrate_from_history(fresh, history)
+    assert fresh._todo_store.snapshot() == {"todos": [], "revision": 1}
+
+
+def test_shortened_reset_beats_older_full_result(tmp_path):
+    db, sid, _ = _new(tmp_path)
+    _call(db, sid, 1, "todo_list", {}, json.dumps({"todos": ITEMS, "revision": 119}))
+    _call(db, sid, 2, "todo_list", {}, json.dumps({"todos": [], "revision": 1}))
+    history = db.get_messages_as_conversation(sid)
+    history[-1]["content"] = "[todo] updated task list"
+    db.archive_and_compact(sid, history)
+    fresh = _agent(db, sid)
+    _hydrate_from_history(fresh, db.get_messages_as_conversation(sid))
+    assert fresh._todo_store.snapshot() == {"todos": [], "revision": 1}
