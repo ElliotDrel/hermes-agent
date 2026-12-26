@@ -24,6 +24,7 @@ RESEND = ("I couldn’t download all the photos. Nothing in this group was proce
     (['photo', 'caption'], [1]),
     (['photo', 'photo', 'photo', 'caption'], [2, 1]),
     (['caption', 'photo'], [2]),
+    (['mixed', 'draft', 'photo', 'caption'], [1]),
 ])
 async def test_turns_start_in_send_order(monkeypatch, tmp_path, sent, slow_downloads, window):
     from gateway.session_results import execution_result
@@ -34,7 +35,7 @@ async def test_turns_start_in_send_order(monkeypatch, tmp_path, sent, slow_downl
     adapter._ready_event.set()
     adapter._derive_connect_gates()
     ran, ready = [], {mid: asyncio.Event() for mid in slow_downloads}
-    photos = [mid for mid, kind in enumerate(sent, 1) if kind == 'photo']
+    photos = [mid for mid, kind in enumerate(sent, 1) if kind in ('photo', 'mixed')]
     reading = set()
 
     async def turn(event, source, quick_key, run_generation):
@@ -51,10 +52,18 @@ async def test_turns_start_in_send_order(monkeypatch, tmp_path, sent, slow_downl
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
 
     channel, handlers = FakeChannel(), []
+    private_read = AsyncMock(return_value=PNG + b'private')
     for mid, kind in enumerate(sent, 1):
         message = make_message(message_id=mid, content=kind if kind == 'caption' else '', channel=channel)
-        if kind == 'photo':
-            message.attachments = [SimpleNamespace(id=mid, content_type='image/png', read=lambda mid=mid: read(mid))]
+        if kind in ('mixed', 'draft'):
+            private = SimpleNamespace(content_type='image/png', read=private_read)
+            message.message_snapshots = [SimpleNamespace(content='/Draft: private', attachments=[private])]
+        if mid in photos:
+            photo = SimpleNamespace(id=mid, content_type='image/png', read=lambda mid=mid: read(mid))
+            if kind == 'mixed':
+                message.message_snapshots.append(SimpleNamespace(content='Drafting a plan', attachments=[photo]))
+            else:
+                message.attachments = [photo]
         message.role_mentions = message.author.roles = []
         handlers.append(asyncio.create_task(adapter._handle_message(message)))
     await async_wait_until(lambda: reading == set(photos), timeout=10, what='parallel reads')
@@ -66,7 +75,11 @@ async def test_turns_start_in_send_order(monkeypatch, tmp_path, sent, slow_downl
     await async_wait_until(lambda: not adapter._background_tasks, timeout=30, what='turn closed')
     await asyncio.to_thread(authority.db.close)
     [(ids, images, text)] = ran
-    assert ids == [str(mid) for mid in range(1, len(sent) + 1)]
+    assert ids == [str(mid) for mid, kind in enumerate(sent, 1) if kind != 'draft']
+    private_read.assert_not_awaited()
+    if 'mixed' in sent:
+        assert 'private' not in text
+        assert text.index('Drafting a plan') < text.index('caption')
     assert images == [PNG + bytes([mid]) for mid in photos]
     assert 'caption' in text
 

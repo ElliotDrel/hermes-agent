@@ -712,8 +712,9 @@ async def test_draft_only_forward_never_reaches_dispatch(adapter, recovered):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
 @pytest.mark.parametrize("caption", ["", "Please review"])
-async def test_mixed_forward_keeps_only_public_text_and_attachments(adapter, caption, tmp_path):
+async def test_mixed_forward_keeps_only_public_text_and_attachments(adapter, caption, recovered, tmp_path):
     message = make_message(channel=FakeDMChannel(), content=caption)
     photo = SimpleNamespace(content_type="image/png")
     cached = str(tmp_path / "public.png")
@@ -723,7 +724,7 @@ async def test_mixed_forward_keeps_only_public_text_and_attachments(adapter, cap
     ]
     adapter._collect_attachment_media = AsyncMock(return_value=([cached], ["image/png"], [False], None))
 
-    await adapter._handle_message(message)
+    await adapter._handle_message(message, recovered=recovered)
 
     adapter._collect_attachment_media.assert_awaited_once_with([photo])
     event = adapter.handle_message.await_args.args[0]
