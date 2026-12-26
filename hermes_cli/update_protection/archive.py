@@ -163,6 +163,41 @@ def _bundled(root: Path, *, promoted: bool) -> dict[str, tuple[str, str]]:
     return result
 
 
+def _preview_plugin_changes(before: dict, after: dict, home: Path) -> None:
+    """Replay only PM-recorded selection edits on the archived document, before migrations."""
+    from pm.plugins_state import RECORD
+
+    old = before.get("plugins") or {}
+    new = after.get("plugins") or {}
+    prior = old.get(RECORD) or {}
+    current = new.get(RECORD) or {}
+    if prior == current:
+        return
+
+    from pm.plugin_eviction import _disable, _rejoin, settle_record
+    from pm.workspace import selected_plugin_dir
+
+    # Use PM's spelling rules and append order. Unrelated selections must survive.
+    for name in new.get("disabled") or ():
+        if name in current and current[name] != prior.get(name):
+            entry = current[name]
+            directory = selected_plugin_dir(home / "plugins", name)
+            if directory is None:
+                raise ValueError("Missing disabled plugin")
+            _disable(old, name, directory, entry["reason"], entry.get("tried"))
+    removed = prior.keys() - current.keys()
+    for name in dict.fromkeys([*(new.get("enabled") or ()), *removed]):
+        if name in removed:
+            directory = selected_plugin_dir(home / "plugins", name)
+            if directory is None:
+                raise ValueError("Missing re-enabled plugin")
+            _rejoin(old, name, directory)
+    settle_record(old)
+    if old.get(RECORD, {}) != current:
+        raise ValueError("Inconsistent plugin update record")
+    before["plugins"] = old
+
+
 def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
     import hermes_yaml as yaml
     from hermes_cli.config_defaults import DEFAULT_CONFIG
@@ -182,6 +217,7 @@ def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
 
     token = set_hermes_home_override(path.parent)
     try:
+        _preview_plugin_changes(before, after, path.parent)
         expected = preview_migration(before)
     finally:
         reset_hermes_home_override(token)

@@ -29,6 +29,32 @@ def test_mcp_safety_change_preserves_other_settings(tmp_path, monkeypatch, versi
         assert not archive._config_migration(saved, path.name, path)
 
 
+@pytest.mark.parametrize("change", ["disable", "rejoin", "unrecorded", "other_loss"])
+def test_plugin_selection_requires_matching_update_record(tmp_path, change):
+    from pm.plugin_eviction import _disable, _rejoin, settle_record
+
+    plugin = tmp_path / "plugins" / "example"
+    plugin.mkdir(parents=True)
+    plugins = {"enabled": ["keep", "example"], "disabled": ["unrelated"]}
+    config = {"_config_version": DEFAULT_CONFIG["_config_version"], "plugins": plugins}
+    path = tmp_path / "config.yaml"
+    if change == "rejoin":
+        _disable(plugins, "example", plugin, "unsupported")
+    with ZipFile(tmp_path / "saved.zip", "w") as saved:
+        saved.writestr(path.name, json.dumps(config))
+        if change == "rejoin":
+            _rejoin(plugins, "example", plugin)
+            settle_record(plugins)
+        else:
+            _disable(plugins, "example", plugin, "unsupported")
+            if change == "unrecorded":
+                del plugins["disabled_by_update"]
+            if change == "other_loss":
+                plugins["enabled"].remove("keep")
+        path.write_text(json.dumps(config), encoding="utf-8")
+        assert archive._config_migration(saved, path.name, path) is (change in {"disable", "rejoin"})
+
+
 def test_keyless_table_cannot_hide_implicit_row_identity():
     with closing(sqlite3.connect(":memory:")) as db:
         db.execute("ATTACH DATABASE ':memory:' AS saved")
