@@ -56,6 +56,8 @@ async def dispatch_active_session_command(adapter, event, session_key: str, cmd:
                 current_guard = _replaced_guard[current_guard]
             await _restore_after_refused_command(adapter, session_key, command_guard, current_guard, held)
     if cancelled:
+        if held is not None:
+            held.drop_receipts()
         await adapter._drain_pending_after_session_command(session_key, command_guard)
 
 
