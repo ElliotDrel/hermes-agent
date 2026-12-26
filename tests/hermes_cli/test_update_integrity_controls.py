@@ -71,6 +71,7 @@ def test_unarchivable_memory_blocks_update(tmp_path, monkeypatch):
     outside = tmp_path / "external"
     outside.touch()
     monkeypatch.setattr(Path, "home", lambda: account)
+    monkeypatch.setenv("HERMES_HOME", str(root))
     monkeypatch.setattr(archive.update_receipt, "_profile_homes", lambda: [("default", root)])
     monkeypatch.setattr(archive.backup, "_collect_memory_provider_external_paths", lambda **kw: [outside])
     with pytest.raises(ValueError, match="outside the OS account home"):
