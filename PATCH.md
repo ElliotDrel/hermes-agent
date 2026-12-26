@@ -1057,6 +1057,21 @@ Explicit installation types, contexts and other managed fields remain compared.
 Native fingerprint persistence, pacing, `429` cooldown and timeout policy stay intact.
 The comparison lives in `plugins/platforms/discord/adapter.py`.
 
+## HERMES-FORK-057: Recover the task list after compaction and restart
+
+Fresh agents use the session resume lookup for saved Todo results when the
+store supports it. Unsaved results win even if their revision restarted at 1.
+Workers without the lookup replay history. For a paired compaction placeholder, `hermes_state_todo.py`
+reads the bounded original by session, message UID, tool name and call ID.
+Rank copies by the first occurrence of their message UID in the resume lineage,
+so a reinserted first turn cannot outrank a later clear or completion.
+An unavailable original blocks older plans. No separate snapshot is written.
+Undo and compression lineage follow resume rules.
+
+Remove when upstream restores both shortened and summarized results after
+agent eviction and passes `tests/agent/test_todo_compaction.py`, including
+revision resets, later completions, undo and rotating sessions.
+
 ## HERMES-FORK-027: Compaction recovery and canonical usage continuity
 
 [`6b16c16488`](https://github.com/ElliotDrel/hermes-agent/commit/6b16c16488d10d927ad367baa14e6c87109a1b3b) · [Regression check](tests/agent/test_compaction_recovery_anchors.py)
