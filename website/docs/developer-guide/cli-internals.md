@@ -20,12 +20,11 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
   profiles, every live gateway with supervisor + running code version. Deployment kinds are
   first-class: `git` updates in place; `docker`/`nix`/`apt` are NOT in-place-updatable and the
   updater reports the correct external command instead of fighting the deployment model.
-- **Snapshot** (`backup.py`): pre-update quick snapshot for EVERY profile (the code swap + fleet
-  restart touch all of them), each into its own `state-snapshots/`, identical file set, 1 GiB
-  per-file cap, keep=1. **Never add a partial/tiered snapshot set** — mixed coverage creates
-  torn-restore states across schema generations. Quick snapshots are FILE-LOSS RECOVERY (the
-  per-profile cron-jobs safety net restores from them), NOT code-rollback insurance; `--backup`
-  full mode owns rollback.
+- **Backup** (`update_protection/`): pause writers and verify a single private
+  [full archive](../getting-started/updating.md#full-pre-update-backup---backup)
+  covering the Hermes root and its profiles. Compare durable files and SQLite rows
+  after migration, before restarting gateways. An unexplained difference holds
+  startup for operator recovery. Retain the archive for retries.
 - **Apply**: git pull, or the Windows ZIP fallback — which fires ONLY when git itself failed
   (`_should_zip_fallback_on_update_error`, argv-classified; a dependency-install failure must never
   trigger a tree-clobbering re-download), REFUSES a dirty working tree (`-uall` + a pre-swap TOCTOU
@@ -73,7 +72,7 @@ it guards. `plan → snapshot → apply → restart-per-kind → verify → repo
   (`hermes logs update`, debug bundle, dashboard status, pm receipts) use the root home too.
   A dependency-sync failure in the completion bootstrap is a `dependencies` follow-up (A6), and
   Ctrl-C after the commit point finalizes `interrupted` (exit 130), never `failed`.
-  Before a source swap, the parent captures plan/snapshots/receipt and its Windows pause token.
+  Before a source swap, the parent records the plan, verified backup, receipt and its Windows pause token.
   `update_completion.py` runs new-code PM preparation with site initialization disabled, then
   selected-Python builds, maintenance, scans/restarts and verification. Git/current/ZIP share
   this owner; never reload or purge modules to continue in the old interpreter. The parent keeps

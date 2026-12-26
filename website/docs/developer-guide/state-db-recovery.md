@@ -71,7 +71,7 @@ HERMES_HOME="$HOME/.hermes" hermes sessions recover --source "$HOME/.hermes/stat
 HERMES_HOME="$HOME/.hermes" hermes sessions recover --source "$HOME/.hermes/state.db" --output "$HOME/recovered-state.db"
 ```
 
-or restore the newest snapshot from `state-snapshots/`.
+or inspect a known-good copy of the database from the [full pre-update archive](../getting-started/updating.md#full-pre-update-backup---backup) before restoring it. Keep every writer stopped during recovery.
 
 ## Explicit repair
 

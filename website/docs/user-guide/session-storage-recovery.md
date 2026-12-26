@@ -95,7 +95,7 @@ no gateway is running and some other process holds the database.
 | `state.db.retired-wal-<timestamp>-<pid>/` | A capture Hermes made of the log copy a process was still holding when it refused to write, plus a `manifest.json` describing it. Forensic evidence, not a backup you restore blindly. | Keep it. If conversations from just before the incident are missing after recovery, attach the directory to a bug report; a maintainer can tell from `manifest.json` whether those frames belong on top of the current file. |
 | `state.db.pre-update-emergency-<timestamp>.bak` | A snapshot the Desktop updater takes before it touches the store. | Keep it until you have used the updated app for a while. Restore only with every Hermes process stopped: `hermes sessions recover --source <file> --inspect-only` first. |
 | `state.db.corrupt.<timestamp>.bak`, `*.malformed-backup` | Copies of a file Hermes found damaged before it repaired or quarantined it. | Do not restore them over `state.db` — they are the same damage. Keep for a report; safe to delete once you are back to normal. |
-| `state-snapshots/` | Quick snapshots `hermes update` and `hermes backup` take. | Restore with every Hermes process stopped; see [`hermes backup`](../reference/cli-commands.md#hermes-backup). |
+| `state-snapshots/` | Quick snapshots from earlier installations. Source updates now use a [verified full archive](../getting-started/updating.md#full-pre-update-backup---backup). | Restore with every Hermes process stopped; see [`hermes backup`](../reference/cli-commands.md#hermes-backup). |
 
 ## When the three steps do not work
 
@@ -108,7 +108,7 @@ hermes sessions recover --source ~/.hermes/state.db --inspect-only
 ```
 
 `--inspect-only` never modifies the file. If it reports the store as recoverable, follow the
-command it prints, or restore the newest snapshot from `state-snapshots/`. The mechanics
+command it prints, or inspect a known-good backup from before the damage. The mechanics
 behind all of this are in the developer guide:
 [State DB recovery](../developer-guide/state-db-recovery.md) and
 [Session storage](../developer-guide/session-storage.md).
