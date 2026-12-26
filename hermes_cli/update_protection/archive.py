@@ -65,7 +65,8 @@ def _inventory(root: Path, archive: Path, skipped: set[str] | None = None) -> di
             resolved = base.resolve(strict=True)
             if resolved != base.absolute() or archive.is_relative_to(resolved):
                 raise ValueError("Unsafe external memory path")
-            resolved.relative_to(user)
+            if not resolved.is_relative_to(user):
+                raise ValueError("Cannot archive memory provider data outside the OS account home")
             omitted = set()
             paths = ([p for p, _ in backup._iter_backup_files(base, archive, omitted, strict=True)]
                      if base.is_dir() else [base])
@@ -173,9 +174,11 @@ def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
     after = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     version = after.pop("_config_version", None)
     prior = before.get("_config_version", 0)
-    if version != DEFAULT_CONFIG["_config_version"] or prior > version:
+    from hermes_cli.config_migrations import SUPPORT_FLOOR_VERSION, preview_migration
+
+    below_floor = "_config_version" in before and prior < SUPPORT_FLOOR_VERSION
+    if version != (prior if below_floor else DEFAULT_CONFIG["_config_version"]) or prior > version:
         return False
-    from hermes_cli.config_migrations import preview_migration
 
     token = set_hermes_home_override(path.parent)
     try:
@@ -183,6 +186,8 @@ def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
     finally:
         reset_hermes_home_override(token)
     expected.pop("_config_version", None)
+    if below_floor:
+        return yaml.safe_dump(expected) == yaml.safe_dump(after)
     if prior == version and expected.keys() != after.keys():
         return False
 

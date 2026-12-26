@@ -51,7 +51,11 @@ def _check_table(db: sqlite3.Connection, table: str, *, exact: bool, state: bool
     if not keys or (any(not row[3] for row in keys)
                     and db.execute(f"SELECT 1 FROM saved.{name} WHERE " + " OR ".join(
                         f"{_quote(row[1])} IS NULL" for row in keys) + " LIMIT 1").fetchone()):
-        columns.insert(0, next(c for c in ('rowid', '_rowid_', 'oid') if _quote(c) not in columns))
+        names = {col.lower() for col in live}
+        alias = next((c for c in ("rowid", "_rowid_", "oid") if _quote(c) not in names), None)
+        if alias is None:
+            raise ValueError(f"Cannot verify {table}: all SQLite rowid aliases are shadowed")
+        columns.insert(0, alias)
     conditions = {col: f"n.{col} IS o.{col} COLLATE BINARY AND typeof(n.{col}) = typeof(o.{col})"
                   for col in columns}
     if state and not exact and table == "messages" and '"message_uid"' in columns:
