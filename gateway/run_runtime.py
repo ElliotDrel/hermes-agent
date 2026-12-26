@@ -711,6 +711,8 @@ def publish_gateway_runtime_ready(runner):
         'session-authority-v1', 'durable-admission-v1', 'event-replay-v1'])
     from gateway.session_hosted_service import start_ready_hosted_services
     start_ready_hosted_services(runner)
+    from gateway.lifecycle_ledger import record_runtime_ready
+    record_runtime_ready(runner)
 
 
 async def wait_gateway_runtime(runner):

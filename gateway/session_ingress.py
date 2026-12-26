@@ -1,6 +1,7 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import sqlite3
 from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
@@ -41,6 +42,21 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
                           'version was not saved. Send it again as a new message to continue.')
 
 
+async def _failed_native_admission(authority, event, failed):
+    """A cancelled waiter can still have a shielded write in flight. Only check finished errors."""
+    from hermes_state_runtime import native_input_absent
+
+    db = authority.db
+    try:
+        absent = await asyncio.to_thread(native_input_absent, db, epoch=authority.epoch,
+                                         message_ids=event.message_ids())
+    except Exception:
+        logger.warning('Could not verify failed admission', exc_info=True)
+        absent = False
+    _clear_waiting(authority, event)
+    return await failed(event, absent=absent and db is authority.db)
+
+
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
     accepted, committed = busy_acceptance.get(), busy_commit.get()
@@ -51,12 +67,22 @@ async def admit_message(authority, event):
         receipt = await authority.admit_native(event)
         if committed is not None and not committed.done():
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
-    except RuntimeStoreError as exc:
+    except (RuntimeStoreError, sqlite3.Error, OSError) as exc:
+        failed = getattr(event, '_on_admission_failure', None)
+        if (failed and event.message_id and not event.edit_revision
+                and (not isinstance(exc, RuntimeStoreError) or exc.reason == 'not_found')):
+            return await _failed_native_admission(authority, event, failed)
+        if not isinstance(exc, RuntimeStoreError):
+            raise
         if exc.reason != 'admission_conflict':  # a re-sent id's earlier admission still owns its marks
             _clear_waiting(authority, event)
         if exc.reason == 'stale_generation' and exc.field == 'route':
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
-        if exc.reason == 'invalid_params' and exc.field:
+        if exc.reason == 'invalid_params' and exc.field == 'media_capture':
+            # Native capture can refuse a missing file or the combined size of an otherwise valid batch.
+            return ("Hermes couldn’t save all the attachments. Nothing in this group was processed. "
+                    "Please resend everything, including any accompanying messages, using smaller files if needed.")
+        if exc.reason == 'invalid_params':
             # Refused before commit (_validate_native): a refusal notice instead of a generic turn error.
             # The reply reaches the whole chat, so only content clauses are named; trust and provenance
             # clauses (and any new one) stay generic, and gateway.log keeps the clause (``_refuse``).
