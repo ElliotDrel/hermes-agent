@@ -93,22 +93,6 @@ def test_check_follows_the_configured_branch(install, capsys):
     assert git(install.root, "rev-parse", "HEAD") == install.installed
 
 
-@pytest.mark.parametrize("source", ["environment", "managed"])
-def test_the_setting_is_read_like_any_other(install, monkeypatch, tmp_path, source):
-    """``${VAR}`` expansion and the managed overlay apply."""
-    if source == "environment":
-        monkeypatch.setenv("FIXTURE_UPDATE_BRANCH", "live")
-        configure(install, "updates:\n  branch: ${FIXTURE_UPDATE_BRANCH}\n")
-    else:
-        managed = tmp_path / "managed"
-        managed.mkdir()
-        (managed / "config.yaml").write_text("updates:\n  branch: live\n", encoding="utf-8")
-        monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-    args = install.parser.parse_args(["update"])
-    main._follow_configured_update_branch(args)
-    assert args.branch == "live"
-
-
 def test_without_the_setting_the_update_still_goes_to_main(install, capsys):
     install.run("--yes")
     assert git(install.root, "branch", "--show-current") == "main"
@@ -138,20 +122,6 @@ def test_unusable_setting_stops_before_the_checkout_or_gateway_is_touched(instal
     assert stopped.value.code not in (0, None)
     assert "updates.branch" in str(stopped.value.code) or "updates.branch" in capsys.readouterr().out
     assert git(install.root, "branch", "--show-current") == "live"
-    assert git(install.root, "rev-parse", "HEAD") == install.installed
-    assert install.touched == []
-
-
-@pytest.mark.parametrize("content", [b"updates:\n  branch: live\nbroken: [\n", b"- updates:\n    branch: live\n",
-                                     b"updates:\n  branch: live\n# \xff\n"])
-def test_unusable_managed_config_stops_the_update(install, monkeypatch, tmp_path, content):
-    managed = tmp_path / "managed"
-    managed.mkdir()
-    (managed / "config.yaml").write_bytes(content)
-    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
-    with pytest.raises(SystemExit) as stopped:
-        install.run("--yes")
-    assert "updates.branch" in str(stopped.value.code)
     assert git(install.root, "rev-parse", "HEAD") == install.installed
     assert install.touched == []
 

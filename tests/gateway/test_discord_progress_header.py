@@ -33,7 +33,9 @@ def receive(adapter, board, tmp_path, mid, text):
 
 @pytest.mark.asyncio
 async def test_standalone_header_queue_merge_drop_and_handoff(monkeypatch, tmp_path):
+    from gateway.session_ingress_burst import _flush
     adapter, board = setup(monkeypatch)
+    adapter._shared_runtime_owns_input = lambda event: True  # the busy-burst holder groups queued messages
     first = receive(adapter, board, tmp_path, 100, 'First  task\nplease')
     key = adapter._event_session_key(first)
     c = adapter.take_receipt_progress(key, 1, ['100'])
@@ -44,7 +46,7 @@ async def test_standalone_header_queue_merge_drop_and_handoff(monkeypatch, tmp_p
     adapter._active_sessions[key] = asyncio.Event()
     second = receive(adapter, board, tmp_path, 101, 'Second task')
     receive(adapter, board, tmp_path, 102, 'extra detail')
-    adapter.on_busy_burst_closed(second.source, ['101', '102'])
+    _flush(adapter, key, adapter._shared_bursts[key])
     receive(adapter, board, tmp_path, 103, 'Third task')
     assert ('Queue - **2** - 1️⃣ [message](<https://discord.com/channels/10/20/101>) "Second task" +1 | 2️⃣'
             in c._fit_render())
@@ -61,6 +63,7 @@ async def test_standalone_header_queue_merge_drop_and_handoff(monkeypatch, tmp_p
     adapter.on_messages_dropped(second.source, ['103'])
     assert 'Queue -' not in next_c._fit_render()
     await adapter.flush_reactions()
+    await adapter.cancel_background_tasks()
 
 
 @pytest.mark.asyncio

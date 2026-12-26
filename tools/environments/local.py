@@ -20,7 +20,7 @@ from pathlib import Path
 from hermes_constants import get_process_hermes_home
 from tools.environments.base import BaseEnvironment, _SHELL_ENV_NAME_RE
 from tools.environments.base_output import _pipe_stdin
-from hermes_cli._subprocess_compat import windows_hide_flags
+from hermes_cli._subprocess_compat import _WINDOWS_TERMINAL_JOB_ENV, windows_hide_flags
 from hermes_cli.process_identity import own_process_groups, release_process_groups
 from hermes_cli.local_runtime.processes import spawn_server
 from gateway.bridged_env import BRIDGED_ENV_MARKER_PREFIX, bridged_env_digest, drop_bridge_markers
@@ -1252,7 +1252,8 @@ class LocalEnvironment(BaseEnvironment):
         if _IS_WINDOWS:
             # Windows' process group: children join at creation, so a kill reaches a tree that is still
             # forking, which a taskkill /T walk misses. _wait_for_process releases it.
-            proc, proc._hermes_job = spawn_server(args, allow_breakaway=True, **popen_kwargs)
+            run_env[_WINDOWS_TERMINAL_JOB_ENV] = "1"
+            proc, proc._hermes_job = spawn_server(args, **popen_kwargs)
         else:
             proc = subprocess.Popen(args, **popen_kwargs)
         if not _IS_WINDOWS:
