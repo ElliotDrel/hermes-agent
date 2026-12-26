@@ -207,3 +207,17 @@ def test_missing_original_blocks_older_plan(tmp_path):
     _write(db, sid, agent, 1, ITEMS)
     _call(db, sid, 2, "todo_list", {}, "[todo] updated task list")
     assert _loaded(db, sid) == []
+
+
+def test_shortened_failed_write_preserves_last_plan(tmp_path):
+    db, sid, agent = _new(tmp_path)
+    _write(db, sid, agent, 1, ITEMS)
+    _turns(db, sid, 30, 3000)
+    _write(db, sid, agent, 2, [{"id": "x" * 200}])  # Missing content produces a long validation error.
+    for n in range(3, 10):
+        _call(db, sid, n, "terminal", {}, f"out {n} " + "w" * 9000)
+    db.append_message(sid, "assistant", "done")
+    _compact(agent, db, sid)
+    history = db.get_messages_as_conversation(sid)
+    assert [m["content"] for m in history if m.get("tool_call_id") == "c2"] == ["[todo] updated task list"]
+    assert _loaded(db, sid) == [(item["id"], item["status"]) for item in ITEMS]

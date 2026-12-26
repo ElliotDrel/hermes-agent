@@ -91,8 +91,8 @@ class SessionTodoResultMixin:
                             if content == "[todo] updated task list":
                                 # A missing body blocks older plans, but another copy
                                 # of this same write may still exist in a parent session.
-                                best_id, best_content = write_id, None
                                 if not row["message_uid"]:
+                                    best_id, best_content = write_id, None
                                     continue
                                 # Only the paired, visible placeholder authorizes reading its superseded body.
                                 original = conn.execute(
@@ -102,6 +102,7 @@ class SessionTodoResultMixin:
                                     (sid, row["id"], row["message_uid"], row["tool_name"], call_id, max_chars),
                                 ).fetchone()
                                 if original is None:
+                                    best_id, best_content = write_id, None
                                     continue
                                 content = original["content"]
                             data = json.loads(content)
