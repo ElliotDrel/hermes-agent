@@ -1113,6 +1113,11 @@ terminal dispatch now verifies both explicit-background and foreground-promotion
 receipts. Fixed the existing promotion-note consumer, then reran three terminal/
 handoff suites: 12 passed, 0 failed, exit 0, 22.6s. No live transport evidence claimed.
 
+Foreground yield now shares the launch receipt after the registry adopts the
+running command. Unsupported sessions get poll/wait guidance. Child suppression
+leaves the watcher armed for handoff. Remove this receipt adaptation when
+upstream covers launch, timeout promotion and yield (see upstream PR #141731).
+
 ## HERMES-FORK-029: Preserve root-union tool fields
 
 Before removing unsupported root `anyOf`/`oneOf`, project inline branch fields

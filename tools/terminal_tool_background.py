@@ -10,6 +10,9 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent.delegation_context import is_delegated_child_context
+from tools.process_registry_notifications import should_surface_notification
+
 logger = logging.getLogger("tools.terminal_tool")
 
 # A silent background process (no notify_on_complete / watch_patterns) is right
@@ -218,22 +221,9 @@ def spawn_background_process(
             result_data["watch_patterns_ignored"] = conflict_note
         if notify_on_complete:
             proc_session.notify_on_complete = True
-            result_data["notify_on_complete"] = True
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
-            from agent.delegation_context import is_delegated_child_context
-            from tools.process_registry_notifications import should_surface_notification
-            surface = should_surface_notification({
-                "owner_task_id": proc_session.owner_task_id, "task_id": proc_session.task_id,
-            })
-            if is_delegated_child_context():
-                # Keep notification intent armed for explicit handoff, but report
-                # the same live-owner policy the consumers actually enforce.
-                result_data["notification_suppressed"] = not surface
-                result_data["subagent_note"] = (
-                    "Notifications are currently suppressed by the child-process policy. "
-                    if not surface else "Notifications are enabled by the child-process policy. "
-                ) + _SUBAGENT_NOTIFY_NOTE
+            surface = _record_completion_receipt(proc_session, result_data)
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
             if heartbeat_seconds and surface:
@@ -265,10 +255,25 @@ _SUBAGENT_NOTIFY_NOTE = (
 
 _YIELDED_NOTE = (
     "The user sent a message while this command was running, so it was moved to the "
-    "background WITHOUT being killed and is still running. You will be notified when it "
-    "exits (notify_on_complete). Read the user's message and respond to it now; use "
+    "background WITHOUT being killed and is still running. Read the user's message and respond to it now; use "
     "process_manage(action='poll'|'wait'|'log', session_id=...) to check on this command."
 )
+
+
+def _record_completion_receipt(session, receipt: dict) -> bool:
+    """Report the armed watcher separately from whether its current owner can receive notices."""
+    receipt["notify_on_complete"] = session.notify_on_complete
+    if not session.notify_on_complete:
+        receipt["notify_unsupported"] = _ASYNC_UNSUPPORTED_NOTE
+        return False
+    surface = should_surface_notification({"owner_task_id": session.owner_task_id, "task_id": session.task_id})
+    if is_delegated_child_context():
+        receipt["notification_suppressed"] = not surface
+        receipt["subagent_note"] = (
+            "Notifications are enabled by the child-process policy. "
+            if surface else "Notifications are currently suppressed by the child-process policy. "
+        ) + _SUBAGENT_NOTIFY_NOTE
+    return surface
 
 
 def yield_to_background_handler(
@@ -290,9 +295,12 @@ def yield_to_background_handler(
             owner_task_id=task_id or effective_task_id, session_key=session_key,
             output_so_far=output_so_far)
         _stamp_routing_if_gateway(process_registry, session, session_key)
+        receipt = {}
+        _record_completion_receipt(session, receipt)
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
+            "notification_receipt": receipt,
         }
     return _handler
 
