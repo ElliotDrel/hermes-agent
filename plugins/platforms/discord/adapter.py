@@ -6197,26 +6197,28 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             thread_id = str(message.channel.id)
             parent_channel_id = self._get_parent_channel_id(message.channel)
         is_voice_linked_channel = False
-        # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
-        raw_content = message.content.strip()
-        normalized_content = raw_content
-        mention_prefix = False
+        skipped_draft = False
+        snapshot_text_parts = []
         snapshot_attachments = []
-        if hasattr(message, "message_snapshots") and message.message_snapshots:
-            snapshot_text_parts = []
-            for snap in message.message_snapshots:
-                if getattr(snap, "content", None):
-                    snapshot_text_parts.append(snap.content.strip())
-                snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
-            if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
-                normalized_content = raw_content
+        for snap in getattr(message, "message_snapshots", None) or ():
+            content = getattr(snap, "content", "") or ""
+            if is_discord_draft_message(content):
+                skipped_draft = True
+                continue
+            if content:
+                snapshot_text_parts.append(content.strip())
+            snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
+        # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
+        normalized_content = message.content.strip() or "\n".join(snapshot_text_parts)
+        mention_prefix = False
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
             if self._client.user:
                 normalized_content = normalized_content.replace(f"<@{self._client.user.id}>", "").strip()
                 normalized_content = normalized_content.replace(f"<@!{self._client.user.id}>", "").strip()
             message.content = normalized_content
+        if skipped_draft and not any((normalized_content.strip(), message.attachments, snapshot_attachments)):
+            return False
         if not isinstance(message.channel, discord.DMChannel):
             channel_ids = {str(message.channel.id)}
             if parent_channel_id:
