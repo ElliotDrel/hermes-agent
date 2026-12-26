@@ -713,12 +713,12 @@ def test_retired_launcher_cleanup_preserves_backup(home):
 
 
 @pytest.mark.platforms("windows")
-def test_retired_launcher_lookalikes_and_edits_stay_protected(home):
+def test_retired_launcher_replacements_allow_only_generated_names(home):
     names = ("bin/hermes.exe.bad.deleteme", "bin/hermes-acp.cmd.deleteme",
              "bin/nested/hermes.exe.deleteme", "profiles/other/bin/hermes.exe.deleteme",
              "bin/other.exe.123.deleteme", "bin/user.txt")
-    retired = home / "bin/hermes.exe.123.deleteme"
-    for path in [home / name for name in names] + [retired]:
+    retired = [home / "bin/hermes.exe.deleteme", home / "bin/hermes.exe.123.deleteme"]
+    for path in [home / name for name in names] + retired:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"original")
     saved = archive.capture()
@@ -727,9 +727,12 @@ def test_retired_launcher_lookalikes_and_edits_stay_protected(home):
         with pytest.raises(OSError, match="post_update_integrity"):
             archive.verify_data(saved)
         (home / name).write_bytes(b"original")
-    retired.write_bytes(b"changed")
-    with pytest.raises(OSError, match="post_update_integrity"):
-        archive.verify_data(saved)
+    for path in retired:
+        path.write_bytes(b"newly retired launcher")
+    archive.verify_data(saved)
+    with ZipFile(_zip(home, saved)) as zf:
+        for path in retired:
+            assert zf.read(f"bin/{path.name}") == b"original"
 
 
 @pytest.mark.platforms("windows")

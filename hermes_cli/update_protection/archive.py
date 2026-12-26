@@ -222,10 +222,9 @@ def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tup
         for name in names:
             if not exact and (_volatile(name) or (name.startswith(updated) and not name.endswith(_DATABASES))):
                 continue
-            # Only post-publication verification allows _collect_retired's removals.
-            # Capture, pre-promotion recovery and surviving copies still compare bytes.
+            # Publishing can delete a retired launcher or reuse its name for the next one.
             if launchers is not None and (name in launchers or (
-                    os.name == "nt" and name not in files and
+                    os.name == "nt" and
                     re.fullmatch(r"bin/hermes(?:-acp)?\.exe(?:\.[1-9][0-9]*)?\.deleteme", name))):
                 continue
             path = files[name]
