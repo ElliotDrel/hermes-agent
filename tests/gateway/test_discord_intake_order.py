@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from tests.gateway.test_discord_missed_message_backfill import FakeChannel, make_message
-from tests.gateway.test_discord_receipt_reactions import Board, PNG, _owner
+from tests.gateway.test_discord_receipt_reactions import Board, PNG, _adapter, _owner
 from tests.waiting import async_wait_until
 
 RESEND = ("I couldn’t download all the photos. Nothing in this group was processed. "
@@ -85,6 +85,23 @@ async def test_turns_start_in_send_order(monkeypatch, tmp_path, sent, slow_downl
 
 
 @pytest.mark.asyncio
+async def test_document_wait_does_not_spend_the_photo_budget(tmp_path, monkeypatch):
+    adapter = _adapter(Board())
+    # A zero timeout cancels on the next yield. Only the document needs to wait.
+    monkeypatch.setattr(adapter, 'PHOTO_PREPARATION_TIMEOUT', 0)
+    image = tmp_path / 'photo.png'
+    image.write_bytes(PNG)
+    monkeypatch.setattr(adapter, '_cache_discord_image', AsyncMock(return_value=str(image)))
+    photo = SimpleNamespace(content_type='image/png')
+    document = SimpleNamespace(content_type='text/plain', filename='note.txt', size=4,
+                               read=lambda: asyncio.sleep(0, result=b'note'))
+    media = await adapter._prepare_attachments([photo, document], 1)
+    assert media is not None
+    urls, _, _, _ = media
+    assert [Path(path).read_bytes() for path in urls] == [PNG, b'note']
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('failure', ['both', 'partial', 'timeout', 'oversize'])
 async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypatch, tmp_path, failure):
     from gateway.session_results import execution_result
@@ -125,6 +142,9 @@ async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypa
     if failure == 'oversize':
         # A size refusal can happen synchronously. Start with text still in the idle buffer.
         await adapter._handle_message(caption)
+        [pending] = adapter._pending_text_batches.values()
+        assert pending.message_ids() == ['2']
+        [timer] = adapter._pending_text_batch_tasks.values()
         messages = [photo]
     else:
         messages = [photo, caption]
@@ -132,6 +152,10 @@ async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypa
     await asyncio.sleep(0)
     release.set()
     assert await asyncio.wait_for(asyncio.gather(*handlers), 10) == [False] * len(messages)
+    if failure == 'oversize':
+        assert not adapter._pending_text_batches
+        await asyncio.wait_for(timer, 10)
+        assert not adapter._pending_text_batch_tasks
     await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='failed input released')
     turn.assert_not_awaited()
     assert [call.kwargs['content'] for call in send.await_args_list] == [RESEND]
@@ -150,6 +174,7 @@ async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypa
     await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='retry closed')
     await asyncio.to_thread(authority.db.close)
     turn.assert_awaited_once()
+    assert turn.await_args.args[0].message_ids() == ['3']
 
 
 @pytest.mark.asyncio

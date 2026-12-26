@@ -6077,11 +6077,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         media_types = []
         media_text_inlined: list = []
         pending_text_injection: Optional[str] = None
+        photo_budget = self.PHOTO_PREPARATION_TIMEOUT
         for att in all_attachments:
             content_type = att.content_type or "unknown"
             if content_type.startswith("image/"):
-                media_urls.append(await self._cache_simple_media(
-                    att, content_type, "image", {".jpg", ".jpeg", ".png", ".gif", ".webp"}, ".jpg"))
+                # Share one budget across this message's photos, excluding intervening files.
+                started = time.monotonic()
+                async with asyncio.timeout(photo_budget):
+                    media_urls.append(await self._cache_simple_media(
+                        att, content_type, "image", {".jpg", ".jpeg", ".png", ".gif", ".webp"}, ".jpg"))
+                photo_budget -= time.monotonic() - started
                 media_types.append(content_type)
                 media_text_inlined.append(False)
             elif content_type.startswith("audio/"):
@@ -6451,9 +6456,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         if not photos:
             return await self._collect_attachment_media(attachments)
         try:
-            # Bound the complete read, including the authenticated request and CDN retries.
-            async with asyncio.timeout(self.PHOTO_PREPARATION_TIMEOUT):
-                media = await self._collect_attachment_media(attachments)
+            media = await self._collect_attachment_media(attachments)
         except Exception:
             logger.warning("[Discord] Photo preparation failed", exc_info=True)
             return None
