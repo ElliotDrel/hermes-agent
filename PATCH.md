@@ -697,18 +697,6 @@ Rollback: revert the 002 commit.
 v0.23.2 verification: test_discord_free_response.py and test_discord_connect.py, 65
 passed, 0 failed, exit 0 (live and recovered dispatch, backfill, reply preview, markers).
 
-## HERMES-FORK-004: Discord auto-thread rate limits
-
-Confirmed thread-create `429` records the parent channel retry deadline and skips
-seed fallback/retry. A fallback `429` removes its false seed when one exists.
-Ordinary transient retries and configured thread settings remain native.
-While a channel cools down, later mentions are skipped silently: at most one
-`auto_create_failed` notice per cooldown window per parent channel (the old fork
-posted one per mention; extra traffic only extends the 429). State lives in
-`plugins/platforms/discord/adapter_thread_cooldown.py` (`AutoThreadCooldown`), not the
-adapter facade. Verification: test_discord_channel_controls.py (10 passed) incl. the
-one-notice-per-window test.
-
 ## HERMES-FORK-012: Semantic titles and Discord rename
 
 Concise Title Case automatic titles use the
