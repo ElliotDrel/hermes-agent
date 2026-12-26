@@ -62,6 +62,26 @@ parents and the revision on failure. Snapshot restoration is archived under `022
 then try a misspelling. Retire when native discovery handles all four without
 seeding defaults. Queue behavior remains under `018` and `036`.
 
+## HERMES-FORK-058: Windows gateway recovery evidence
+
+Read `logs/gateway-exit-diag.log` in order within one home. On Windows,
+`gateway.previous_unclean_exit` links the prior PID to the new startup with
+`prior_exit_reason=unknown`. `gateway.previous_watchdog_exit` links the prior PID
+and names the watchdog that ended the run. Compare `windows_boot_at` with the
+prior exit or matching last heartbeat. `reboot_since_last_alive` reports timing
+only. A later boot does not establish why Hermes stopped. A negative result
+cannot rule out a shutdown that preserved the boot timestamp.
+
+`gateway.start` records a new process. The existing launcher events below
+identify a watchdog retry or give-up. Without them the initiator is unknown.
+Look for `gateway.ready` for that PID in the same startup before counting
+runtime recovery. Check `serving_state` separately for degraded service.
+Missing evidence stays `unknown`. No launcher, task or restart policy changes.
+
+Remove when upstream preserves exit reasons, Windows boot correlation and
+runtime readiness together. Upstream `64e8f5bdde0` covers loop and shutdown
+watchdogs. Check `startup_liveness_watchdog` separately before removal.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 [`d48b231df0`](https://github.com/ElliotDrel/hermes-agent/commit/d48b231df0dc544fc88e03e95a39903914854d78) · [`44dc780852`](https://github.com/ElliotDrel/hermes-agent/commit/44dc78085281a618b6758a0784894ff349b4f644) · [Regression check](tests/hermes_cli/test_gateway_windows_crash_relaunch.py)

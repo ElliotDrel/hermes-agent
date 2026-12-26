@@ -62,6 +62,85 @@ def _exit_diag_records(home: Path) -> list[dict]:
     ]
 
 
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("boot,pid,claim,expected", [
+    (1200, _DEAD_PID, 1000, "yes"), (900, _DEAD_PID, 1000, "no"),
+    (None, _DEAD_PID, 1000, "unknown"), (1200, 1, 1000, "unknown"),
+    (1200, _DEAD_PID, 1150, "unknown"),
+])
+def test_windows_reboot_evidence(tmp_path, monkeypatch, boot, pid, claim, expected):
+    from hermes_platform.host import facts
+
+    monkeypatch.setattr(facts, "boot_time", lambda: boot)
+    _write_sentinel(tmp_path, {"phase": "running", "pid": _DEAD_PID, "start_time": claim})
+    _write_heartbeat(tmp_path, {"pid": pid, "updated_at": "1970-01-01T00:18:20+00:00"})
+    record_startup(home=tmp_path)
+    record, = _exit_diag_records(tmp_path)
+    assert record["reboot_since_last_alive"] == expected
+    assert record["prior_exit_reason"] == "unknown"
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("offset,expected", [(-1, "no"), (1, "unknown")])
+def test_windows_heartbeat_matches_real_ledger_claim(tmp_path, monkeypatch, offset, expected):
+    from gateway.shutdown_watchdog import write_loop_heartbeat
+
+    record_startup(home=tmp_path)
+    claim = _read_sentinel(tmp_path)
+    claim["start_time"] -= 5
+    _write_sentinel(tmp_path, claim)
+    write_loop_heartbeat(home=tmp_path, start_time=claim["start_time"] + offset)
+    monkeypatch.setattr("gateway.lifecycle_ledger._pid_is_sentinel_owner", lambda *args: False)
+    record_startup(home=tmp_path)
+    record, = _exit_diag_records(tmp_path)
+    assert record["reboot_since_last_alive"] == expected
+    assert ("last_heartbeat_at" in record) == (offset < 0)
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("tag,result", [
+    ("gateway.start", "PASS"), ("gateway.ready", "PASS"), ("gateway.exit_clean", "FAIL"),
+])
+def test_windows_exit_probe_uses_latest_event(tmp_path, capsys, tag, result):
+    from hermes_cli.gateway_windows import _probe_exit_diag
+
+    path = tmp_path / "gateway-exit-diag.log"
+    path.write_text('{"tag":"gateway.start"}\n' + json.dumps({"tag": tag}), encoding="utf-8")
+    _probe_exit_diag(path)
+    assert f"{result}  Last lifecycle event: tag={tag} " in capsys.readouterr().out
+
+
+@pytest.mark.platforms("windows")
+@pytest.mark.parametrize("reason", ["loop_liveness_watchdog", "startup_liveness_watchdog", "shutdown_watchdog"])
+def test_windows_watchdog_recovery_requires_runtime_ready(tmp_path, monkeypatch, reason):
+    from types import SimpleNamespace
+    from gateway.run_runtime import publish_gateway_runtime_ready
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path))
+    monkeypatch.setenv("HERMES_GATEWAY_EXIT_DIAG", "1")
+    monkeypatch.setattr("gateway.session_hosted_service.start_ready_hosted_services", lambda runner: None)
+    mark_exited(75, reason, home=tmp_path)
+    exited = _read_sentinel(tmp_path)
+    record_startup(home=tmp_path)
+    runner = SimpleNamespace(session_runtime_descriptor={}, session_api=SimpleNamespace(
+        task=SimpleNamespace(done=lambda: False)), _running=False, _draining=False,
+        _serving_state=lambda: "degraded")
+    with pytest.raises(RuntimeError, match="before session API readiness"):
+        publish_gateway_runtime_ready(runner)
+    prior, = _exit_diag_records(tmp_path)
+    assert prior["tag"] == "gateway.previous_watchdog_exit"
+    assert prior["prior_exit_reason"] == _read_sentinel(tmp_path)["prior_exit_reason"] == reason
+    assert prior["prior_exited_at"] == exited["exited_at"]
+    assert prior["prior_pid"] == exited["pid"]
+    assert prior["prior_exit_code"] == 75
+    runner._running = True
+    publish_gateway_runtime_ready(runner)
+    _, ready = _exit_diag_records(tmp_path)
+    assert ready["tag"] == "gateway.ready"
+    assert ready["pid"] == prior["pid"]
+    assert ready["serving_state"] == "degraded"
+
+
 # ---------------------------------------------------------------------------
 # sample_memory
 # ---------------------------------------------------------------------------
