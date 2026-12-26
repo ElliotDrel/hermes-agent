@@ -1,6 +1,6 @@
 """Synthetic homes only. Never build, promote, launch or operate a real gateway."""
 
-from argparse import Namespace
+from argparse import ArgumentParser, Namespace
 from contextlib import closing
 from contextvars import ContextVar
 import json
@@ -652,13 +652,84 @@ def test_gateway_boot_honors_active_and_orphan_holds(home, monkeypatch, owner_li
     pause.guard_gateway_start(command)
     token = {"pause_id": "test", "unverified_backup": "held"}
     pause.write(token)
-    for args in (command, ["gateway"], ["gateway", "-p", "other", "run"], ["gateway", "start"]):
-        with pytest.raises(SystemExit, match="Gateway start blocked"):
+    for args in (None, command, ["gateway"], ["gateway", "-p", "other", "run"], ["gateway", "start"]):
+        with pytest.raises(SystemExit, match="busy" if owner_live else "verification.txt"):
             pause.guard_gateway_start(args)
     pause.guard_gateway_start(["gateway", "status"])
     assert pause.read()["token"] == token
     pause.discharge(token)
     pause.guard_gateway_start(command)
+    pause.guard_gateway_start()
+
+
+def test_gateway_guard_handles_parser_flags_and_private_failures(home, monkeypatch):
+    from hermes_cli import update_pause_record as pause
+    from hermes_cli.subcommands.gateway import build_gateway_parser
+
+    parser = ArgumentParser()
+    build_gateway_parser(parser.add_subparsers(), cmd_gateway=None, cmd_proxy=None, cmd_gateway_enroll=None)
+    root = home.parent / "checkout"
+    root.mkdir()
+    monkeypatch.setattr(pause, "install_root", lambda: root)
+    pause.record_path().write_text("broken")
+    for tail in ([], ["run"], ["run", "--quiet"], ["start"], ["restart"]):
+        command = ["gateway", "--accept-hooks", *tail]
+        assert parser.parse_args(command).accept_hooks
+        with pytest.raises(SystemExit, match="pause record") as failure:
+            pause.guard_gateway_start(command)
+        assert str(home) not in str(failure.value)
+    pause.guard_gateway_start(["gateway", "--accept-hooks", "status"])
+    pause.guard_gateway_start(["gateway", "run", "--help"])
+    pause.record_path().unlink()
+    staged.pending_path(root).write_text("broken")
+    with pytest.raises(SystemExit, match="activation marker"):
+        pause.guard_gateway_start()
+
+
+@pytest.mark.platforms("windows")
+def test_retired_launcher_cleanup_preserves_backup(home):
+    from hermes_cli._launchers import _collect_retired
+
+    directory = home / "bin"
+    directory.mkdir()
+    launchers = [directory / "hermes.exe", directory / "hermes-acp.exe"]
+    retired = [exe.with_name(exe.name + suffix) for exe in launchers
+               for suffix in (".deleteme", ".123.deleteme")]
+    for path in retired:
+        path.write_bytes(b"old launcher")
+    saved = archive.capture()
+    target = "a" * 40
+    record = {"unverified_backup": saved["id"],
+              "recovery_digest": archive.save_recovery(saved, home.parent, target)}
+    for exe in launchers:
+        _collect_retired(exe)
+    with ZipFile(_zip(home, saved)) as zf:
+        for path in retired:
+            assert not path.exists()
+            assert zf.read(f"bin/{path.name}") == b"old launcher"
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.load_recovery(record, home.parent, target, untouched=True)
+    archive.verify_data(saved)
+
+
+@pytest.mark.platforms("windows")
+def test_retired_launcher_lookalikes_and_edits_stay_protected(home):
+    names = ("bin/hermes.exe.bad.deleteme", "bin/hermes-acp.cmd.deleteme",
+             "bin/nested/hermes.exe.deleteme", "profiles/other/bin/hermes.exe.deleteme",
+             "bin/other.exe.123.deleteme", "bin/user.txt")
+    retired = home / "bin/hermes.exe.123.deleteme"
+    for path in [home / name for name in names] + [retired]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"original")
+    saved = archive.capture()
+    for name in names:
+        (home / name).unlink()
+        with pytest.raises(OSError, match="post_update_integrity"):
+            archive.verify_data(saved)
+        (home / name).write_bytes(b"original")
+    retired.write_bytes(b"changed")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_data(saved)
 
 
 @pytest.mark.platforms("windows")
@@ -693,8 +764,8 @@ def test_user_bin_accepts_only_owned_replacements(home, monkeypatch):
         archive.verify_data(saved)
 
 
-@pytest.mark.parametrize("failure", ["rename", "publish"])
-def test_rollback_releases_hold_then_captures_intervening_writes(home, monkeypatch, failure):
+@pytest.mark.parametrize("failure", ["rename", "publish", "resync"])
+def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch, failure):
     from gateway import status
     from hermes_cli import update_cmd_windows, update_lock, update_pause_record as pause, update_receipt
 
@@ -735,6 +806,11 @@ def test_rollback_releases_hold_then_captures_intervening_writes(home, monkeypat
     def publish(*args):
         if failure == "publish":
             raise OSError("publication failed")
+        if failure == "resync":
+            raise staged.subprocess.CalledProcessError(staged.SYNC_COMMITTED_EXIT, str(candidate))
+
+    def resync(*args):
+        raise OSError(str(candidate))
 
     def recover(root, **kwargs):
         pending = staged.load_pending(root, token)
@@ -758,9 +834,21 @@ def test_rollback_releases_hold_then_captures_intervening_writes(home, monkeypat
     monkeypatch.setattr(staged, "_validate", validate)
     monkeypatch.setattr(staged, "rename_with_retry", rename)
     monkeypatch.setattr(staged, "run_complete_install", publish)
+    monkeypatch.setattr(staged, "run_resync_previous", resync)
     monkeypatch.setattr(staged, "recover_gateway", recover)
     monkeypatch.setattr(staged, "subprocess", Namespace(run=run, CalledProcessError=staged.subprocess.CalledProcessError))
     args = Namespace(stage=None, activate_stage=token)
+    if failure == "resync":
+        steps = []
+        monkeypatch.setattr(update_receipt, "record_step", lambda *args: steps.append(args))
+        with pytest.raises(RuntimeError, match="--activate-stage") as error:
+            staged.run_stage_command(args, root)
+        assert ("pm_state_restore", False, str(error.value)) in steps
+        assert str(candidate) not in str(steps) and "hermes update" not in str(error.value)
+        assert not events and staged.load_pending(root, token)["unverified_backup"]
+        with pytest.raises(SystemExit, match="Gateway start blocked"):
+            pause.guard_gateway_start()
+        return
     with pytest.raises(OSError, match="failed"):
         staged.run_stage_command(args, root)
     assert events == ["old"]

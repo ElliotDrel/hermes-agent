@@ -702,24 +702,35 @@ def pending_verification() -> tuple[Path, dict] | None:
     return held[0] if held else None
 
 
-def guard_gateway_start(command: list[str]) -> None:
-    """Before PM activation, check the entire install, independent of the launching profile."""
-    from hermes_cli._parser import scan_profile_flag
+def guard_gateway_start(command: list[str] | None = None) -> None:
+    """Check the whole install at CLI bootstrap and again at the shared gateway entry."""
     from hermes_cli.update_pin_stage import _pending_data
 
-    _, count, index = scan_profile_flag(command)
-    if index is not None:
-        command = command[:index] + command[index + count:]
-    if command != ["gateway"] and command[1:2] not in (["run"], ["start"], ["restart"]):
-        return
+    if command is not None:
+        from hermes_cli._parser import scan_profile_flag
+
+        _, count, index = scan_profile_flag(command)
+        if index is not None:
+            command = command[:index] + command[index + count:]
+        # --accept-hooks can precede the verb. Bare gateway also runs it.
+        verb = next((arg for arg in command[1:] if not arg.startswith("-")), None)
+        if verb not in (None, "run", "start", "restart") or {"-h", "--help"}.intersection(command):
+            return
     try:
         if not pending_verification() and "unverified_backup" not in (_pending_data(install_root()) or {}):
             return
-    except (OSError, ValueError):
-        # A live verifier, unreadable record or ambiguous ownership all require the same hold.
-        pass
-    raise SystemExit("Gateway start blocked pending update verification. Keep gateways stopped. "
-                     "Review verification.txt beside the private home.zip and retry the original update or activation.")
+    except RecordBusy:
+        reason = "The update verification record is busy. Wait for the active process to finish."
+    except (RecordUnknown, RetiredUnknown):
+        reason = "The gateway pause record or retirement list is unreadable or malformed. Review it privately."
+    except ValueError:
+        reason = "The staged activation marker is malformed. Review it privately."
+    except OSError:
+        reason = "Update records are inaccessible or conflicting. Review them privately."
+    else:
+        reason = ("Review verification.txt beside the private home.zip and retry the original update "
+                  "or activation.")
+    raise SystemExit(f"Gateway start blocked pending update verification. Keep gateways stopped. {reason}")
 
 
 def retire_redundant(path: Path | None = None) -> None:

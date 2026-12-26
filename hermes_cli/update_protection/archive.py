@@ -211,7 +211,7 @@ def _owned_launchers(root: Path, checkout: Path) -> set[str]:
 
 
 def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tuple[str, ...] = (),
-             launchers: frozenset[str] = frozenset()) -> None:
+             launchers: frozenset[str] | None = None) -> None:
     with ZipFile(archive) as zf:
         names = set(zf.namelist())
         if not names or len(names) != len(zf.infolist()) or (exact and names != files.keys()):
@@ -220,7 +220,13 @@ def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tup
             if name.endswith(_DATABASES) and not backup.verify_sqlite_integrity(files[name], max_bytes=0)["valid"]:
                 raise ValueError(f"New database failed integrity check: {name}")
         for name in names:
-            if not exact and (name in launchers or _volatile(name) or (name.startswith(updated) and not name.endswith(_DATABASES))):
+            if not exact and (_volatile(name) or (name.startswith(updated) and not name.endswith(_DATABASES))):
+                continue
+            # Only post-publication verification allows _collect_retired's removals.
+            # Capture, pre-promotion recovery and surviving copies still compare bytes.
+            if launchers is not None and (name in launchers or (
+                    os.name == "nt" and name not in files and
+                    re.fullmatch(r"bin/hermes(?:-acp)?\.exe(?:\.[1-9][0-9]*)?\.deleteme", name))):
                 continue
             path = files[name]
             parts = Path(name).parts

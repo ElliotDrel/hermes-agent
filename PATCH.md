@@ -47,11 +47,17 @@ the ZIP. A source retry on the unchanged original baseline settles only that
 checkout. A staged retry after promotion requires proof of completed publication.
 Unrelated commands leave the verification hold alone. Gateway startup checks
 the pause and staged markers before launch preparation, including logon tasks.
+The shared gateway entry repeats the check for legacy callers.
 A verified staged rollback releases the hold before restarting the old gateway.
 The next attempt captures the new state and keeps the previous archive.
+If dependency rollback fails, keep gateways stopped and reconcile PM state
+with the restored tree before retrying the original `--activate-stage` command.
 Refresh the gateway launch files and bootstrap cache only after the data check.
 For shared `bin` commands, require ownership by this checkout before and after
-publication. Other files in that directory remain protected.
+publication. Archive retired Windows launchers too. Only post-update comparison
+allows missing root `bin/hermes.exe[.<pid>].deleteme` and
+`bin/hermes-acp.exe[.<pid>].deleteme` copies. Surviving copies and other files
+in that directory remain protected.
 The live PID and exact revision are checked separately
 after launch. The main-only ZIP fallback stamps the archive commit after the
 swap and carries it through maintenance. A missing or mismatched stamp requires

@@ -304,7 +304,7 @@ def activate(root: Path, token: str) -> dict:
         rename_with_retry(root, candidate)
         rename_with_retry(previous, root)
         if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == SYNC_COMMITTED_EXIT:
-            _restore_pm_state(root, candidate, exc)
+            _restore_pm_state(root, candidate)
         release_rollback()
         raise
     data["previous"] = str(previous)
@@ -313,17 +313,20 @@ def activate(root: Path, token: str) -> dict:
     return {**data, "backup": saved}
 
 
-def _restore_pm_state(root: Path, candidate: Path, cause: BaseException) -> None:
+def _restore_pm_state(root: Path, candidate: Path) -> None:
     """Re-sync PM to the restored tree after a publication that committed and then failed."""
     from hermes_cli.update_receipt import record_step
     try:
         run_resync_previous(root, candidate)
-    except BaseException as resync_error:
-        record_step("pm_state_restore", False, str(resync_error))
-        raise RuntimeError(
-            "Dependency publication failed after PM committed the candidate's lock; the previous "
-            "tree is restored but PM state could not be re-synced to it. Run `hermes update` "
-            f"before relying on the installed environment ({resync_error})") from cause
+    except BaseException:
+        message = (
+            "Dependency publication failed after PM committed the candidate's lock. "
+            "The previous tree was restored, but PM could not re-sync. Keep gateways stopped "
+            "and preserve both trees and the backup. Manually review and reconcile PM state "
+            "with the restored tree before retrying the original --activate-stage command."
+        )
+        record_step("pm_state_restore", False, message)
+        raise RuntimeError(message) from None
     record_step("pm_state_restore", True, "PM re-synced to the restored previous tree")
 
 
