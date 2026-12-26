@@ -1,11 +1,12 @@
 """Recover paired Todo writes after compaction and agent eviction."""
 import json
 import os
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pytest
 
 from agent.context_compressor import SUMMARY_PREFIX, ContextCompressor
+from agent.runtime_session_store import RuntimeSessionStore
 from agent.turn_context import _hydrate_from_history
 from hermes_state import SessionDB
 from tools.todo_tool import todo_tool
@@ -174,3 +175,35 @@ def test_later_write_beats_reinserted_first_turn(tmp_path, action):
     assert _loaded(db, sid) == [(item["id"], item["status"]) for item in latest]
     _write(db, sid, agent, 4, ITEMS[:1])
     assert _loaded(db, sid) == [("q0", "pending")]
+
+
+@pytest.mark.parametrize("first", [ITEMS[:1], None], ids=["one_item", "empty_read"])
+def test_short_protected_result_does_not_hide_later_write(tmp_path, first):
+    db, sid, agent = _new(tmp_path)
+    db.append_message(sid, "user", "plan")
+    _write(db, sid, agent, 1, first)
+    _turns(db, sid, 30, 3000)
+    latest = [] if first else ITEMS
+    _write(db, sid, agent, 2, latest)
+    _turns(db, sid, 30, 3000)
+    _compact(agent, db, sid)
+    fresh = _agent(db, sid)
+    _hydrate_from_history(fresh, db.get_messages_as_conversation(sid))
+    assert fresh._todo_store.snapshot() == agent._todo_store.snapshot()
+
+
+def test_worker_without_resume_lookup_uses_history(tmp_path):
+    db, sid, agent = _new(tmp_path)
+    agent._session_db = Mock(spec=RuntimeSessionStore)
+    _hydrate_from_history(agent, [{"role": "user", "content": "plan"}])
+    assert agent._todo_store.read() == []
+    _write(db, sid, _agent(db, sid), 1, ITEMS)
+    _hydrate_from_history(agent, db.get_messages_as_conversation(sid))
+    assert agent._todo_store.read() == ITEMS
+
+
+def test_missing_original_blocks_older_plan(tmp_path):
+    db, sid, agent = _new(tmp_path)
+    _write(db, sid, agent, 1, ITEMS)
+    _call(db, sid, 2, "todo_list", {}, "[todo] updated task list")
+    assert _loaded(db, sid) == []

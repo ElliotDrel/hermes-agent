@@ -46,10 +46,10 @@ class SessionTodoResultMixin:
                     for row in rows:
                         # A carried head can be reinserted after a later archived clear.
                         # Its original write, not the copy, determines recency.
-                        if row["id"] <= best_id:
+                        if row["id"] < best_id:
                             return best_content
                         write_id = first_ids.get(row["message_uid"], row["id"])
-                        if write_id <= best_id:
+                        if write_id < best_id or (write_id == best_id and best_content is not None):
                             continue
                         call_id = row["tool_call_id"]
                         if not call_id or self._todo_copy_removed(row, removed):
@@ -88,7 +88,12 @@ class SessionTodoResultMixin:
                             if not paired:
                                 continue
                             content = row["content"]
-                            if content == "[todo] updated task list" and row["message_uid"]:
+                            if content == "[todo] updated task list":
+                                # A missing body blocks older plans, but another copy
+                                # of this same write may still exist in a parent session.
+                                best_id, best_content = write_id, None
+                                if not row["message_uid"]:
+                                    continue
                                 # Only the paired, visible placeholder authorizes reading its superseded body.
                                 original = conn.execute(
                                     "SELECT content FROM messages WHERE session_id = ? AND id < ? AND message_uid = ? "

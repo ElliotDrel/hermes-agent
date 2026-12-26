@@ -856,13 +856,14 @@ Native fingerprint persistence, pacing, `429` cooldown and timeout policy stay i
 
 ## HERMES-FORK-057: Recover the task list after compaction and restart
 
-When a fresh agent lacks the latest full Todo result, `run_agent.py` consults
-the existing session resume lookup. A newer live clear wins even if its revision
-restarted at 1. For a paired compaction placeholder, `hermes_state_todo.py`
+Fresh agents use the session resume lookup for saved Todo results when the
+store supports it. Unsaved results win even if their revision restarted at 1.
+Workers without the lookup replay history. For a paired compaction placeholder, `hermes_state_todo.py`
 reads the bounded original by session, message UID, tool name and call ID.
 Rank copies by the first occurrence of their message UID in the resume lineage,
 so a reinserted first turn cannot outrank a later clear or completion.
-No separate snapshot is written. Undo and compression lineage follow resume rules.
+An unavailable original blocks older plans. No separate snapshot is written.
+Undo and compression lineage follow resume rules.
 
 Remove when upstream restores both shortened and summarized results after
 agent eviction and passes `tests/agent/test_todo_compaction.py`, including
