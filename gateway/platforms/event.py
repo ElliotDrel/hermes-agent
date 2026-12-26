@@ -171,7 +171,7 @@ class MessageEvent:
             return None
         platform = getattr(source, "platform", None)
         platform = str(getattr(platform, "value", platform) or "").lower()
-        sender = getattr(source, "user_id_alt", None) or getattr(source, "user_id", None)
+        sender = getattr(source, "user_id_alt", None) or self.sender_id()
         if sender:
             return (platform, str(sender))
         if getattr(source, "chat_type", None) in {"dm", "private"} and getattr(source, "chat_id", None):

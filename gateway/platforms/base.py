@@ -1510,6 +1510,11 @@ class TextDebounceState:
         if self.task is not None and self.task is not unless and not self.task.done():
             self.task.cancel()
 
+    def drop_receipts(self) -> None:
+        drop_event(self.event)
+        for event in self.queued:
+            drop_event(event)
+
 
 def _append_text(existing: Optional[str], new: Optional[str]) -> str:
     """``existing\\nnew`` when both non-empty; the non-empty one otherwise."""
@@ -3766,7 +3771,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         state = self._text_debounce_store().pop(session_key, None)
         if state is not None:
             state.cancel_timer()
-            drop_event(state.event)
+            state.drop_receipts()
         from gateway.session_ingress_burst import discard_busy_burst
         discard_busy_burst(self, session_key)
 
@@ -4594,6 +4599,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             flush_pending_to_file(self._pending_messages, reason="adapter_shutdown")
         for state in self._text_debounce_store().values():
             state.cancel_timer()
+            state.drop_receipts()
         for bucket in (self._background_tasks, self._expected_cancelled_tasks, self._session_tasks,
                        self._pending_messages, self._active_sessions, self._requeue_counts,
                        self._text_debounce_store()):

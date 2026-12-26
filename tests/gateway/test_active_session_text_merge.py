@@ -35,6 +35,7 @@ from gateway.platforms.base import (
     SendResult,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.receipt_drops import bind_adapter
 from gateway.session import SessionSource, build_session_key
 
 
@@ -218,6 +219,39 @@ async def test_debounce_resets_timer_on_new_arrival():
     await asyncio.sleep(0.2)
     assert session_key not in adapter._text_debounce
     assert adapter._pending_messages[session_key].text == "one\ntwo\nthree"
+
+
+def test_shared_group_burst_uses_the_event_author():
+    first, second = [_make_event(text, chat_type="group", user_id=None) for text in ("one", "two")]
+    assert not first.same_burst_sender(second)
+    first.user_id = second.user_id = "alice"
+    assert first.same_burst_sender(second)
+    second.user_id = "bob"
+    assert not first.same_burst_sender(second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cancel", "stop", "shutdown"])
+async def test_discard_clears_receipts_for_every_debounced_turn(action):
+    adapter = _make_initialized_adapter()
+    dropped = []
+    adapter.on_messages_dropped = lambda source, ids: dropped.extend(ids)
+    key = build_session_key(_make_event("one").source)
+    for text, target in [("one", "x"), ("two", "y"), ("three", "z"), ("more", "z"), ("four", "w")]:
+        event = _make_event(text)
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        bind_adapter(event, adapter)
+        await adapter._queue_text_debounce(key, event)
+    # The drain took the pending slot. Only the buffer and its queued turns remain.
+    assert adapter.get_pending_message(key).text == "one"
+    if action == "cancel":
+        await adapter.cancel_session_processing(key)
+    elif action == "stop":
+        adapter._dispatch_inline_reply = AsyncMock()
+        await adapter._dispatch_active_session_command(_make_event("/stop"), key, "stop")
+    else:
+        await adapter.cancel_background_tasks()
+    assert dropped == ["msg-two", "msg-three", "msg-more", "msg-four"]
 
 
 @pytest.mark.asyncio
