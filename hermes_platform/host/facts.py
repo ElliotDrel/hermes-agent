@@ -37,6 +37,16 @@ def os_family() -> str:
     return sys.platform
 
 
+def boot_time() -> float | None:
+    """Estimated OS boot time in epoch seconds, when available."""
+    try:
+        import psutil
+
+        return psutil.boot_time()
+    except (ImportError, OSError, RuntimeError):
+        return None
+
+
 @functools.cache
 def process_arch() -> str:
     """Return the architecture of this Python process."""
