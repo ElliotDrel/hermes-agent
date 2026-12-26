@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 import traceback
+import weakref
 from collections import defaultdict
 from contextlib import nullcontext, suppress
 from utils import is_truthy_value
@@ -1204,6 +1205,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
 
     # Voice auto-disconnect after N idle seconds (discord.voice_channel_inactivity_timeout_seconds; 0 off).
     VOICE_TIMEOUT = 300
+    PHOTO_PREPARATION_TIMEOUT = 120
     # Minimum wait for one voice playback; the effective limit scales with clip duration.
     PLAYBACK_TIMEOUT = 120
     PLAYBACK_TIMEOUT_PADDING = 30
@@ -1218,6 +1220,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         super().__init__(config, Platform.DISCORD)
         self._client: Optional[commands.Bot] = None
         self._ready_event = asyncio.Event()
+        self._last_preparing = weakref.WeakValueDictionary()  # session key -> newest message's handed_over
         self._allowed_user_ids: set = set()  # For button approval authorization
         self._username_resolved_ids: set = set()  # IDs resolved from username entries (gateway authz union)
         self._username_to_id: dict[str, str] = {}  # lowercased username -> ID, kept across gate refreshes
@@ -6074,11 +6077,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         media_types = []
         media_text_inlined: list = []
         pending_text_injection: Optional[str] = None
+        photo_budget = self.PHOTO_PREPARATION_TIMEOUT
         for att in all_attachments:
             content_type = att.content_type or "unknown"
             if content_type.startswith("image/"):
-                media_urls.append(await self._cache_simple_media(
-                    att, content_type, "image", {".jpg", ".jpeg", ".png", ".gif", ".webp"}, ".jpg"))
+                # Share one budget across this message's photos, excluding intervening files.
+                started = time.monotonic()
+                async with asyncio.timeout(photo_budget):
+                    media_urls.append(await self._cache_simple_media(
+                        att, content_type, "image", {".jpg", ".jpeg", ".png", ".gif", ".webp"}, ".jpg"))
+                photo_budget -= time.monotonic() - started
                 media_types.append(content_type)
                 media_text_inlined.append(False)
             elif content_type.startswith("audio/"):
@@ -6166,15 +6174,35 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 return _Snowflake(int(_ref_mid))
         return None
 
+    def _reply_context(self, message: Any) -> dict[str, Optional[str]]:
+        """``reply_to_*`` fields of *message*, all from its own payload: known on receipt, before any download."""
+        reference = getattr(message, "reference", None)
+        if not reference:
+            return {}
+        quoted = getattr(reference, "resolved", None)
+        text = getattr(quoted, "content", None) or None
+        if text and getattr(quoted, "author", None) == self._client.user:
+            from gateway.response_metadata import strip_response_metadata_footer
+            text = strip_response_metadata_footer(text) or None
+        if is_discord_draft_message(text or ""):
+            text = None
+        target = getattr(reference, "message_id", None) or getattr(quoted, "id", None)
+        return {"reply_to_message_id": str(target), "reply_to_text": text} if target else {}
+
     async def _handle_message(
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
     ) -> bool:
         """``_handle_message_dispatch``; a receipt mark it leaves on a message it never dispatched is cleared."""
-        return await self._guard_receipt(
-            message, lambda: self._handle_message_dispatch(message, role_authorized, recovered=recovered))
+        handed_over = asyncio.get_running_loop().create_future()
+        try:
+            return await self._guard_receipt(message, lambda: self._handle_message_dispatch(
+                message, role_authorized, handed_over, recovered=recovered))
+        finally:
+            if not handed_over.done():
+                handed_over.set_result(None)
 
     async def _handle_message_dispatch(
-        self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
+        self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Future, *, recovered: bool = False,
     ) -> bool:
         """Handle one Discord message and report whether it reached dispatch."""
         if is_discord_draft_message(getattr(message, "content", "")):
@@ -6197,26 +6225,28 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             thread_id = str(message.channel.id)
             parent_channel_id = self._get_parent_channel_id(message.channel)
         is_voice_linked_channel = False
-        # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
-        raw_content = message.content.strip()
-        normalized_content = raw_content
-        mention_prefix = False
+        skipped_draft = False
+        snapshot_text_parts = []
         snapshot_attachments = []
-        if hasattr(message, "message_snapshots") and message.message_snapshots:
-            snapshot_text_parts = []
-            for snap in message.message_snapshots:
-                if getattr(snap, "content", None):
-                    snapshot_text_parts.append(snap.content.strip())
-                snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
-            if snapshot_text_parts and not raw_content:
-                raw_content = "\n".join(snapshot_text_parts)
-                normalized_content = raw_content
+        for snap in getattr(message, "message_snapshots", None) or ():
+            content = getattr(snap, "content", "") or ""
+            if is_discord_draft_message(content):
+                skipped_draft = True
+                continue
+            if content:
+                snapshot_text_parts.append(content.strip())
+            snapshot_attachments.extend(getattr(snap, "attachments", []) or [])
+        # Save stripped text now: create_thread() can clobber message.content (breaks /command detection).
+        normalized_content = message.content.strip() or "\n".join(snapshot_text_parts)
+        mention_prefix = False
         if self._self_is_explicitly_mentioned(message):
             mention_prefix = True
             if self._client.user:
                 normalized_content = normalized_content.replace(f"<@{self._client.user.id}>", "").strip()
                 normalized_content = normalized_content.replace(f"<@!{self._client.user.id}>", "").strip()
             message.content = normalized_content
+        if skipped_draft and not any((normalized_content.strip(), message.attachments, snapshot_attachments)):
+            return False
         if not isinstance(message.channel, discord.DMChannel):
             channel_ids = {str(message.channel.id)}
             if parent_channel_id:
@@ -6339,10 +6369,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._semantic_thread_initial_name(effective_channel) if is_thread else None
             ),
         )
-        if msg_type != MessageType.COMMAND and not recovered:
-            self._acknowledge_receipt(message, source)  # before the attachment downloads: ack on receipt
-        media_urls, media_types, media_text_inlined, pending_text_injection = await self._collect_attachment_media(
-            all_attachments)
+        media = await self._prepare_in_order(
+            message, source, all_attachments, handed_over, live=msg_type != MessageType.COMMAND and not recovered)
+        if media is None:
+            # Reject membership synchronously before the notice can block a later group.
+            handed_over.set_result(None)
+            return await self._reject_missing_photo(message, source)
+        media_urls, media_types, media_text_inlined, pending_text_injection = media
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
         # ── History backfill ─────────────────────────────────────────
         # With require_mention, messages between bot turns never reach the transcript; fetch
@@ -6378,24 +6411,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         _chan_id = str(getattr(_chan, "id", ""))
         _skills = self._resolve_channel_skills(_chan_id, _parent_id or None)
         _channel_prompt = self._resolve_channel_prompt(_chan_id, _parent_id or None)
-        reply_to_id = None
-        reply_to_text = None
-        if message.reference:
-            reply_to_id = str(message.reference.message_id)
-            if message.reference.resolved:
-                reply_to_text = getattr(message.reference.resolved, "content", None) or None
-                if reply_to_text and getattr(message.reference.resolved, "author", None) == self._client.user:
-                    from gateway.response_metadata import strip_response_metadata_footer
-                    reply_to_text = strip_response_metadata_footer(reply_to_text) or None
-                if is_discord_draft_message(reply_to_text or ""):
-                    reply_to_text = None
         event = MessageEvent(
             text=event_text, message_type=msg_type, source=source, raw_message=message,
             message_id=str(message.id), media_urls=media_urls, media_types=media_types,
             media_text_inlined=media_text_inlined,
-            reply_to_message_id=reply_to_id, reply_to_text=reply_to_text,
             timestamp=message.created_at, auto_skill=_skills, channel_prompt=_channel_prompt,
-            channel_context=_channel_context,
+            channel_context=_channel_context, **self._reply_context(message),
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]
@@ -6412,9 +6433,79 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 and str(message.id) not in self.__dict__.get('_shared_burst_receipts', {})):
             self._enqueue_text_event(event)
             return True
-        await self.handle_message(event)
+        await self._start_after_text(event, handed_over)
         # The base records the gateway's admission verdict; recovery counts only accepted messages.
         return event._gateway_accepted is True
+
+    async def _prepare_in_order(self, message, source, attachments, handed_over, *, live):
+        """Overlap downloads. The reservation, not the sender, determines the refusal group."""
+        photos = sum((att.content_type or "").startswith("image/") for att in attachments)
+        earlier = None
+        if live:
+            key = self._source_session_key(source)
+            earlier, self._last_preparing[key] = self._last_preparing.get(key), handed_over
+            if earlier is not None and earlier.done():
+                earlier = None
+            self._acknowledge_receipt(message, source, photo=bool(photos))
+        media = await self._prepare_attachments(attachments, photos)
+        if earlier is not None:
+            await asyncio.shield(earlier)
+        return media
+
+    async def _prepare_attachments(self, attachments, photos):
+        if not photos:
+            return await self._collect_attachment_media(attachments)
+        try:
+            media = await self._collect_attachment_media(attachments)
+        except Exception:
+            logger.warning("[Discord] Photo preparation failed", exc_info=True)
+            return None
+        # Native admission strips remote fallback URLs. Never submit a partial photo set.
+        urls, types, _, _ = media
+        if sum(kind.startswith("image/") and os.path.isabs(path) for path, kind in zip(urls, types)) != photos:
+            return None
+        return media
+
+    async def _reject_missing_photo(self, message, source):
+        mid = str(message.id)
+        burst = self.__dict__.get("_shared_burst_receipts", {}).get(mid)
+        if burst is not None and mid not in burst.receipts:
+            return False  # already refused with its batch, or explicitly stopped
+        ids = burst.reject_incomplete(self, self._source_session_key(source)) if burst else [mid]
+        result = await self._send_with_retry(
+            source.chat_id, "I couldn’t download all the photos. Nothing in this group was processed. "
+            "Please resend everything, including the photos and any accompanying messages.",
+            reply_to=mid, metadata={"notify": True})
+        if result.success:
+            # A recovered caption must not run by itself after its photo was refused.
+            refused = MessageEvent(text="", source=source, raw_message=message, message_id=mid,
+                                   absorbed_message_ids=ids)
+            await asyncio.to_thread(self._write_event_claims, refused, "responded")
+        else:
+            logger.warning("[Discord] Could not deliver photo resend request for message %s", mid)
+        return False
+
+    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Future) -> None:
+        """Hand *event* over behind text sent before it that still waits in its batch."""
+        if event.message_type != MessageType.COMMAND and (key := self._text_batch_key(event)) in self._pending_text_batches:
+            flush = asyncio.create_task(self._flush_text_batch_now(key))
+            self._background_tasks.add(flush)
+            flush.add_done_callback(self._background_tasks.discard)
+            await asyncio.sleep(0)  # it takes its place now; in a busy chat it ends only with this event's batch
+        handed_over.set_result(None)  # its waiter resumes after the synchronous claim in handle_message
+        await self.handle_message(event)
+
+    def _enqueue_text_event(self, event: MessageEvent) -> None:
+        """Split conflicting Discord quotes before the idle timer merges their text."""
+        key = self._text_batch_key(event)
+        if pending := self._pending_text_batches.get(key):
+            if pending.reply_context_conflicts(event):
+                flush = asyncio.create_task(self._dispatch_text_batch(self._pop_text_batch(key)))
+                self._background_tasks.add(flush)
+                flush.add_done_callback(self._background_tasks.discard)
+            else:
+                pending.absorb_reply_context(event)
+        super()._enqueue_text_event(event)
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:
         """A bot handoff's continuation chunks arrive at Discord's send rate (~1/s), so a

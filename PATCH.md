@@ -704,6 +704,37 @@ no such field, so duck-typed contexts in stock tests keep stock (uncomposed) beh
 initial send is only freed by `settle()`, which the pending-send test asserts.
 This remains fork-specific progress behavior, not a stock-upstream defect.
 
+## HERMES-FORK-042: Idle Discord messages start in send order
+
+Live non-command messages in the same Discord conversation hand over in receipt order.
+Downloads in separate messages run in parallel. An idle photo reserves the existing burst
+before download and claims any text still batching. Compatible same-sender inputs arriving
+during preparation join it. The idle batch closes as soon as all members are ready, with
+the existing hard cap on membership. Commands such as `/stop` and the missed-message scan
+bypass the live predecessor wait.
+
+After the authenticated read, Discord's existing guarded URL fallback can still supply the
+bytes. If an image is unavailable, refuse the entire reserved group and ask once for all
+photos and accompanying messages. A separate group keeps its place. When missed-message
+recovery is enabled, a successful notice marks every refused ID as `responded` so
+recovery skips those messages. All images in one message share 120 seconds of preparation
+time, including retries. Other attachments can delay handover without spending that budget.
+An uncached CDN URL is insufficient for native admission. A missing
+local file or a batch above the native media size cap gets a capture-specific resend notice.
+Trust and role refusals stay generic.
+
+The first message of an idle chat starts in the background, so a burst sent after it also waits
+until that first message is queued. Without this, `display.busy_text_debounce_seconds: 0`
+lets the second message be queued first. Adapters with a serial receive loop are unchanged.
+
+Limits include images identified by Discord MIME type, messages already received before
+handover, and a working connection for the notice. Preparation remains in memory.
+Approval for ordering, 2026-12-23. Touchpoints include plugins/platforms/discord/{adapter,
+adapter_reactions}.py and gateway/{session_ingress,session_ingress_media,session_ingress_burst,platforms/base}.py.
+Tests in tests/gateway/test_discord_intake_order.py cover ordered bytes, waiting text,
+partial downloads, refusal and retry. Retire together once upstream orders overlapping
+intake and refuses incomplete photo groups before admission.
+
 ## HERMES-FORK-018: Discord receipt acknowledgement and merged-message identity
 
 [`92e13d426f`](https://github.com/ElliotDrel/hermes-agent/commit/92e13d426f990155b9a4789cbad4a78ae71c235b) · [`caa92dc7ce`](https://github.com/ElliotDrel/hermes-agent/commit/caa92dc7cec9eef6faf26a10fdb0e3ca12d6c5a6) · [`03d56c977d`](https://github.com/ElliotDrel/hermes-agent/commit/03d56c977d6f99defe75cc4b8fb4ddb2bbf224bd) · [Regression check](tests/gateway/test_discord_receipt_reactions.py)
@@ -712,13 +743,26 @@ Queue text and a slow attachment, then reconnect. Retire when native receipts, o
 targeting and recovery preserve every merged ID.
 
 Outside startup restore (017), idle Discord messages use the existing 0.6s text
-batch with no reactions. Busy same-sender user messages merge across text, images, captions and other
+batch with no reactions, in send order (FORK-042). Busy same-sender user messages merge across text, images, captions and other
 attachments through the existing sliding busy-burst window (closed early once the conversation
 goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 15` and
 `display.busy_text_hard_cap_seconds: 3600`.
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
 (or drop), preserving receipt order even when downloads complete out of order.
+A merged turn keeps one quote (`reply_to_*`), so replies to different messages become separate turns
+in order, and a plain message joined by a reply takes its quote. Ported from upstream a577a59ab5d and
+766d491e9ae, with 85a11fa257f, 467c1f492bb and 0dc620c49e1 for the runner-less fallback.
+Drop these ports when upgrading past them, retaining merged IDs and requiring the same
+ID and text as inbound quote injection. The fork chooses the batch and its number on
+receipt, so the reservation stub carries the quote (`DiscordAdapter._reply_context`, also used for the
+final event) and `_fits` compares every message the batch still holds, not only its head; a dropped
+reply stops counting. Both busy Discord reservations and Discord's 0.6s idle batch split
+conflicting quotes. Other platforms keep their existing idle batching. Shared sources can
+identify the sender on the event. Discarding a debounce buffer clears receipts for every
+turn waiting behind it too. Retire these changes when upstream preserves quotes at receipt
+and in idle Discord batches, recognizes event authors and drops all buffered receipts. A reply whose
+quoted text Discord does not provide carries no quote, as before, and never splits a batch.
 Each burst commits as one FIFO turn. Since
 [#41](https://github.com/ElliotDrel/hermes-agent/commit/1971c16addef37b766c8c4e3150702183a8714c0),
 only the shared busy-burst holder groups messages under one number. The
@@ -835,16 +879,20 @@ previews all enforce the same boundary.
 
 Ignore explicit draft/drafts markers (optional slash; whitespace or colon boundary)
 before dispatch, history backfill and reply previews. Unrelated words remain input.
-Fixed settled behavior only: no configurable markers.
+Decision 54 extends the same fixed markers to each forwarded snapshot. Skip its
+text and attachments before media collection. Keep public snapshots and the sender's
+own caption and files. A draft-only forward starts no turn, including during recovery.
 Touchpoints: `plugins/platforms/discord/adapter_drafts.py` (`is_discord_draft_message`);
-`adapter.py` `_handle_message` start (live and recovered backfill both pass through it),
-`_fetch_channel_context._keep` and the reply-preview read. Drops inbound text only; no
+`adapter.py` `_handle_message_dispatch` (live and recovered messages),
+`_fetch_channel_context._keep` and the reply-preview read. No configuration,
 schema, stored history, prompt or cache change.
 Approval (protected inbound path): a change-specific manual override was granted on
 2026-11-17 for re-porting this settled behavior onto v0.23.2 after a
 per-intent assessment of model-facing effect, failure mode and rollback.
 Residual risk: a message intentionally starting with the word "draft" is never seen.
-Rollback: revert the 002 commit.
+Retire 002 when upstream covers the same markers across live and recovered messages,
+forwarded text and files, history and reply previews. Roll back the forward filter
+independently by reverting the decision 54 commit.
 v0.23.2 verification: test_discord_free_response.py and test_discord_connect.py, 65
 passed, 0 failed, exit 0 (live and recovered dispatch, backfill, reply preview, markers).
 
