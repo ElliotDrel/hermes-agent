@@ -724,16 +724,20 @@ tests/gateway/test_authority_automation.py also fail on upstream ae2a81ccc0
 
 Ignore explicit draft/drafts markers (optional slash; whitespace or colon boundary)
 before dispatch, history backfill and reply previews. Unrelated words remain input.
-Fixed settled behavior only: no configurable markers.
+Decision 54 extends the same fixed markers to each forwarded snapshot. Skip its
+text and attachments before media collection. Keep public snapshots and the sender's
+own caption and files. A draft-only forward starts no turn, including during recovery.
 Touchpoints: `plugins/platforms/discord/adapter_drafts.py` (`is_discord_draft_message`);
-`adapter.py` `_handle_message` start (live and recovered backfill both pass through it),
-`_fetch_channel_context._keep` and the reply-preview read. Drops inbound text only; no
+`adapter.py` `_handle_message_dispatch` (live and recovered messages),
+`_fetch_channel_context._keep` and the reply-preview read. No configuration,
 schema, stored history, prompt or cache change.
 Approval (protected inbound path): Elliot granted a change-specific manual override on
 2026-11-17 (T3 session) for re-porting this settled behavior onto v0.23.2 after a
 per-intent assessment of model-facing effect, failure mode and rollback.
 Residual risk: a message intentionally starting with the word "draft" is never seen.
-Rollback: revert the 002 commit.
+Retire 002 when upstream covers the same markers across live and recovered messages,
+forwarded text and files, history and reply previews. Roll back the forward filter
+independently by reverting the decision 54 commit.
 v0.23.2 verification: test_discord_free_response.py and test_discord_connect.py, 65
 passed, 0 failed, exit 0 (live and recovered dispatch, backfill, reply preview, markers).
 
