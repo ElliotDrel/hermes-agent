@@ -156,3 +156,21 @@ def test_shortened_reset_beats_older_full_result(tmp_path):
     fresh = _agent(db, sid)
     _hydrate_from_history(fresh, db.get_messages_as_conversation(sid))
     assert fresh._todo_store.snapshot() == {"todos": [], "revision": 1}
+
+
+@pytest.mark.parametrize("action", ["clear", "complete"])
+def test_later_write_beats_reinserted_first_turn(tmp_path, action):
+    db, sid, agent = _new(tmp_path)
+    db.append_message(sid, "user", "plan")
+    _write(db, sid, agent, 1, ITEMS)
+    _turns(db, sid, 30, 3000)
+    latest = [] if action == "clear" else [{**item, "status": "completed"} for item in ITEMS]
+    _write(db, sid, agent, 2, latest)
+    _turns(db, sid, 30, 3000)
+    _compact(agent, db, sid)
+    assert _loaded(db, sid) == [(item["id"], item["status"]) for item in latest]
+    db.create_session("other", source="discord")
+    _call(db, "other", 3, "todo_list", {}, json.dumps({"todos": ITEMS, "revision": 99}))
+    assert _loaded(db, sid) == [(item["id"], item["status"]) for item in latest]
+    _write(db, sid, agent, 4, ITEMS[:1])
+    assert _loaded(db, sid) == [("q0", "pending")]

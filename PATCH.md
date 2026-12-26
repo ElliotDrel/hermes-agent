@@ -860,6 +860,8 @@ When a fresh agent lacks the latest full Todo result, `run_agent.py` consults
 the existing session resume lookup. A newer live clear wins even if its revision
 restarted at 1. For a paired compaction placeholder, `hermes_state_todo.py`
 reads the bounded original by session, message UID, tool name and call ID.
+Rank copies by the first occurrence of their message UID in the resume lineage,
+so a reinserted first turn cannot outrank a later clear or completion.
 No separate snapshot is written. Undo and compression lineage follow resume rules.
 
 Remove when upstream restores both shortened and summarized results after
