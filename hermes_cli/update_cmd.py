@@ -106,7 +106,6 @@ from hermes_cli.update_cmd_git import (
     _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
     _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
-    _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
     _format_time_ago, _post_update_sqlite_runtime_status, _print_bundled_skills_sync_report,
     _print_curator_first_run_notice, _print_curator_recent_run_notice,
@@ -114,8 +113,7 @@ from hermes_cli.update_cmd_maint import (
     _prepare_updated_checkout,
     _print_verified_update_completion, _purge_stale_hermes_modules, _read_project_version,
     _reload_process_scan_modules, _reload_updated_runtime_modules,
-    _resolve_pre_update_backup_mode, _restore_state_db_from_snapshot,
-    _run_post_update_maintenance, _run_pre_update_backup,
+    _restore_state_db_from_snapshot, _run_post_update_maintenance,
     _sweep_bytecode_after_update,
     _update_complete_message, _verify_and_restore_one_state_db,
     _verify_and_restore_state_dbs_post_update)
@@ -233,33 +231,6 @@ def _record_update_skip(step: str, reason: str) -> None:
     with suppress(Exception):
         from hermes_cli.update_receipt import record_skip
         record_skip(step, reason)
-
-
-def _record_pre_update_backup_outcome(args, snapshot_id) -> None:
-    """Record the pre-update backup as a skip when it was disabled, else as a step.
-
-    ``snapshot_id`` is None both when the backup was deliberately turned off (config
-    ``updates.pre_update_backup: off``/``false``, or ``--no-backup``) and when a requested backup
-    produced nothing. Recording both as ``ok=false, "disabled or failed"`` made an opt-out
-    indistinguishable from a real failure in the receipt, so a disabled safety net read as a
-    broken one (#94944 is the shipped-opt-out case). A deliberate opt-out is a SKIP WITH its
-    reason; only a requested-but-empty backup is a failed step.
-    """
-    if snapshot_id:
-        _record_update_step("pre_update_backup", True, f"snapshot={snapshot_id}")
-        return
-    if _resolve_pre_update_backup_mode(args) == "off":
-        reason = ("disabled by --no-backup" if getattr(args, "no_backup", False)
-                  else "disabled by updates.pre_update_backup (mode: off)")
-        _record_update_skip("pre_update_backup", reason)
-        return
-    _record_update_step("pre_update_backup", False, "no snapshot captured")
-
-
-def _record_snapshot_stage(args, snapshot_id) -> None:
-    skipped = not snapshot_id and _resolve_pre_update_backup_mode(args) == "off"
-    _completion_receipt.record_stage("snapshot", "success" if snapshot_id else "skipped" if skipped else "failed")
-
 
 
 def _git_run(git_cmd, args, cwd=None, *, check=False, network=False):
@@ -741,7 +712,6 @@ def _resume_paused_gateways_at_exit(token: dict | None, request: dict | None) ->
 
 
 def _complete_source_update(request: dict | None) -> None:
-    _commit.verify_cutover_once()
     # Never "Update complete!" while this run's local patches sit unrestored in the stash (#122557).
     unrestored = _unrestored_autostash_notice()
     if request is None:
@@ -750,6 +720,7 @@ def _complete_source_update(request: dict | None) -> None:
         stop_for_relaunch(incomplete=True)
     if unrestored:
         request["completion_message"] = unrestored
+    request["backup"] = _commit.source_backup()
     from copy import deepcopy
     _completion_receipt.record_stage(
         "apply", "skipped" if request.get("completion_message") else "success", mode=request.get("apply_mode", "git"))
@@ -1735,6 +1706,17 @@ def _finish_already_up_to_date(
         completion_request["completion_message"] = held_message or (
             "✓ Already up to date!" if _plan.upstream_checked
             else "✓ Up to date with your fork (official repo not checked).")
+    # No checkout change and no previously owed repair means no maintenance or backup.
+    if not _commit.past_commit_point():
+        from hermes_cli.venv_sync import completion_pending_path
+        if not completion_pending_path(_m().PROJECT_ROOT).exists() and not _pending_fleet_restart_needed():
+            _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
+            print(completion_request["completion_message"])
+            _completion_receipt.record_stage("snapshot", "skipped")
+            if completion_request["gateway_mode"]:
+                _write_gateway_update_exit_code(True)
+            return
+        _commit.ensure_backup()
     _complete_source_update(completion_request)
 
 
@@ -1827,15 +1809,6 @@ def _cmd_update_impl(args, gateway_mode: bool):
     if _windows_gateway_resume:
         import atexit as _atexit
         _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)
-    try:
-        if refused := _posix_pause.pause_at_commit_point():
-            raise OSError(refused)
-        from hermes_cli.update_protection.archive import capture
-        protection = capture()
-        _commit.protect_cutover(protection)
-    except BaseException:
-        _resume_paused_gateways_at_exit(_windows_gateway_resume, None)
-        raise
     desktop_dir = _m().PROJECT_ROOT / "apps" / "desktop"
     # An installed Hermes.app only this update refreshes counts even with no release/ build
     # beside it: without one it was never rebuilt, so it never got newer (#52339).
@@ -1849,7 +1822,6 @@ def _cmd_update_impl(args, gateway_mode: bool):
     completion_request = _source_completion_request(
         opts, _pre_update_plan, None, _windows_gateway_resume,
         had_desktop_app_before_update, gateway_mode)
-    completion_request["backup"] = protection
     branch = _m()._resolve_update_branch(args)
     completion_request["branch"] = branch
     target_ref, release_sha, target_is_head, target_repository = _check.select_apply_target(

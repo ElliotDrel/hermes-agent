@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from pathlib import Path
 import shutil
 import sys
+import time
 from uuid import uuid4
 from zipfile import ZipFile
 
@@ -40,8 +42,8 @@ def _destination(root: Path) -> Path:
     return directory / "home.zip"
 
 
-def _inventory(root: Path, archive: Path) -> dict[str, Path]:
-    files = {rel.as_posix(): path for path, rel in backup._iter_backup_files(root, archive, strict=True)
+def _inventory(root: Path, archive: Path, skipped: set[str] | None = None) -> dict[str, Path]:
+    files = {rel.as_posix(): path for path, rel in backup._iter_backup_files(root, archive, skipped_dirs=skipped, strict=True)
              if not path.name.endswith(_SIDECARS)}
     if any(name.startswith(backup._EXTERNAL_PREFIX) for name in files):
         raise ValueError("Reserved external backup namespace")
@@ -57,7 +59,11 @@ def _inventory(root: Path, archive: Path) -> dict[str, Path]:
             if resolved != base.absolute() or archive.is_relative_to(resolved):
                 raise ValueError("Unsafe external memory path")
             resolved.relative_to(user)
-            paths = (p for p, _ in backup._iter_backup_files(base, archive, strict=True)) if base.is_dir() else [base]
+            omitted = set()
+            paths = ([p for p, _ in backup._iter_backup_files(base, archive, omitted, strict=True)]
+                     if base.is_dir() else [base])
+            if skipped is not None:
+                skipped.update(str(base / rel) for rel in omitted)
             for path in paths:
                 if path.name.endswith(_SIDECARS):
                     continue
@@ -78,12 +84,12 @@ def _volatile(name: str) -> bool:
     if parts[0] == "profiles":
         parts = parts[2:]
     return bool(parts) and (parts[0] == "logs" or parts in {
-        ("gateway_state.json",), ("gateway.lock",), ("processes.json",),
+        ("channel_directory.json",), ("gateway_state.json",), ("gateway.lock",), ("processes.json",),
         ("state", "gateway.lifecycle.json"), (".gateway-planned-stop.json",),
     })
 
 
-def _fingerprint(files: dict[str, Path]) -> str:
+def _fingerprint(files: dict[str, Path]) -> dict:
     result = {}
     for name, path in files.items():
         if _volatile(name):
@@ -94,7 +100,7 @@ def _fingerprint(files: dict[str, Path]) -> str:
             stat = item.stat()
             if item == path or stat.st_size:
                 result[str(item)] = (stat.st_ino, stat.st_size, stat.st_mtime_ns)
-    return hashlib.sha256(repr(sorted(result.items())).encode("utf-8")).hexdigest()
+    return result
 
 
 def _require_idle(files: dict[str, Path]) -> None:
@@ -111,7 +117,46 @@ def _digest(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def _compare(archive: Path, files: dict[str, Path], *, exact: bool) -> None:
+def _bundled(root: Path, *, promoted: bool) -> dict[str, str]:
+    """Only pristine packages owned by the manifest, and after sync also by the new source."""
+    from tools import skills_sync as sync
+
+    bundled = sync._get_bundled_dir()
+    result = {}
+    for _, home in update_receipt._profile_homes():
+        if not (home / "skills" / ".bundled_manifest").is_file():
+            continue
+        token = set_hermes_home_override(home)
+        try:
+            manifest = sync._read_manifest()
+            for name, src in sync._discover_bundled_skills(bundled):
+                dest = sync._compute_relative_dest(src, bundled)
+                origin = manifest.get(name)
+                if origin and dest.is_dir() and sync._matches_origin_hash(dest, origin):
+                    if not promoted or origin == sync.dir_hash(src):
+                        result[dest.relative_to(root).as_posix() + "/"] = origin
+        finally:
+            reset_hermes_home_override(token)
+    return result
+
+
+def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
+    import hermes_yaml as yaml
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    parts = Path(name).parts
+    if parts != ("config.yaml",) and not (len(parts) == 3 and parts[0] == "profiles" and parts[2] == "config.yaml"):
+        return False
+    before = yaml.safe_load(zf.read(name).decode("utf-8-sig"))
+    after = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    version = after.pop("_config_version", None)
+    if version != DEFAULT_CONFIG["_config_version"] or before.pop("_config_version", 0) >= version:
+        return False
+    return all(key in after and yaml.safe_dump(value) == yaml.safe_dump(after[key])
+               for key, value in before.items())
+
+
+def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tuple[str, ...] = ()) -> None:
     with ZipFile(archive) as zf:
         names = set(zf.namelist())
         if not names or len(names) != len(zf.infolist()) or (exact and names != files.keys()):
@@ -120,9 +165,14 @@ def _compare(archive: Path, files: dict[str, Path], *, exact: bool) -> None:
             if name.endswith(_DATABASES) and not backup.verify_sqlite_integrity(files[name], max_bytes=0)["valid"]:
                 raise ValueError(f"New database failed integrity check: {name}")
         for name in names:
-            if not exact and _volatile(name):
+            if not exact and (_volatile(name) or (name.startswith(updated) and not name.endswith(_DATABASES))):
                 continue
             path = files[name]
+            parts = Path(name).parts
+            if not exact and (parts == ("skills", ".bundled_manifest") or
+                              (len(parts) == 4 and parts[0] == "profiles" and parts[2:] == ("skills", ".bundled_manifest"))):
+                # Generated by sync. Every skill file still requires its own comparison or proven replacement.
+                continue
             try:
                 if path.suffix in _DATABASES:
                     compare_database(zf, name, path, archive.parent, exact=exact)
@@ -130,7 +180,8 @@ def _compare(archive: Path, files: dict[str, Path], *, exact: bool) -> None:
                     with zf.open(name) as stream:
                         saved = hashlib.file_digest(stream, "sha256").hexdigest()
                     if not _volatile(name) and saved != _digest(path):
-                        raise ValueError("File content changed")
+                        if exact or not _config_migration(zf, name, path):
+                            raise ValueError("File content changed")
             except Exception as exc:
                 raise ValueError(f"{name}: {exc}") from exc
 
@@ -158,11 +209,15 @@ def capture() -> dict[str, str]:
             raise ValueError("Active profile is not in the update inventory")
         archive = _destination(root)
         with backup._backup_operation_lock(root):
-            files = _inventory(root, archive)
+            skipped = set()
+            files = _inventory(root, archive, skipped)
+            (archive.parent / "verification.txt").write_text(
+                "Excluded directories (review before rollout)\n" + "\n".join(sorted(skipped)) + "\n", encoding="utf-8")
             if active / "state.db" not in files.values():
                 raise ValueError("Missing active state.db")
             _require_idle(files)
             before = _fingerprint(files)
+            bundled = _bundled(root, promoted=False)
             sizes = [p.stat().st_size for p in files.values()]
             if not sizes or shutil.disk_usage(archive.parent).free < sum(sizes) + max(sizes):
                 raise OSError("Empty home or insufficient backup space")
@@ -184,10 +239,23 @@ def capture() -> dict[str, str]:
     update_receipt.record_step("pre_update_backup", True, archive.parent.name)
     print(f"Verified private backup ID: {archive.parent.name}")
     return {"home": str(active), "root": str(root), "id": archive.parent.name, "sha256": digest,
-            "inventory": before}
+            "bundled": json.dumps(bundled)}
 
 
-def _verified_inventory(saved: dict[str, str], phase: str) -> tuple[Path, dict[str, Path]]:
+def _wait_gateway(home: Path, sha: str, timeout: float = 15) -> None:
+    deadline = time.monotonic() + timeout
+    while True:
+        status = read_runtime_status(home / "gateway_state.json") or {}
+        pid = live_gateway_pid_for_home(home)
+        if sha and pid and pid == status.get("pid") and sha == status.get("code_sha"):
+            return
+        if time.monotonic() >= deadline:
+            raise ValueError(f"Unverified gateway for {home}")
+        time.sleep(0.2)
+
+
+def verify_after(saved: dict[str, str], sha: str, gateways: list[str] | None = None) -> None:
+    """Staged activation restarts the active home. Source updates supply the prior fleet."""
     directory = None
     try:
         root = get_default_hermes_root().resolve(strict=True)
@@ -201,34 +269,17 @@ def _verified_inventory(saved: dict[str, str], phase: str) -> tuple[Path, dict[s
         archive = directory / "home.zip"
         if is_reparse_point(archive) or _digest(archive) != saved["sha256"]:
             raise ValueError("Archive changed")
-        return archive, _inventory(root, archive)
-    except (Exception, SystemExit) as exc:
-        raise _failure(directory, phase, exc) from None
-
-
-def verify_cutover(saved: dict[str, str]) -> None:
-    """Fetch, prompts or a slow ownership check may have outlived our recovery point."""
-    archive, files = _verified_inventory(saved, "pre_update_backup")
-    try:
-        _require_idle(files)
-        if saved["inventory"] != _fingerprint(files):
-            raise ValueError("Home changed before cutover")
-    except (Exception, SystemExit) as exc:
-        raise _failure(archive.parent, "pre_update_backup", exc) from None
-
-
-def verify_after(saved: dict[str, str], sha: str, gateways: list[str]) -> None:
-    """Verify the original recovery point after migration and native restart."""
-    archive, files = _verified_inventory(saved, "post_update_integrity")
-    try:
-        _compare(archive, files, exact=False)
+        files = _inventory(root, archive)
+        before = json.loads(saved["bundled"])
+        current = _bundled(root, promoted=True)
+        updated = tuple(key for key in before.keys() & current.keys() if before[key] != current[key])
+        _compare(archive, files, exact=False, updated=updated)
         homes = dict(update_receipt._profile_homes())
-        for profile in gateways:
-            home = homes[profile]
-            status = read_runtime_status(home / "gateway_state.json") or {}
-            pid = live_gateway_pid_for_home(home)
-            if not sha or not pid or pid != status.get("pid") or sha != status.get("code_sha"):
-                raise ValueError(f"Unverified gateway for {profile}")
+        if gateways is None:
+            _wait_gateway(Path(saved["home"]), sha)
+        else:
+            for profile in gateways:
+                _wait_gateway(homes[profile], sha)
     except (Exception, SystemExit) as exc:
-        raise _failure(archive.parent, "post_update_integrity", exc) from None
+        raise _failure(directory, "post_update_integrity", exc) from None
     update_receipt.record_step("post_update_integrity", True, saved["id"])

@@ -18,18 +18,32 @@ cannot bypass the gate. Preparation alone leaves the active home untouched.
 `hermes_cli/backup.py` supplies the full writer and SQLite copies.
 `hermes_cli/update_protection/` checks the archive inventory, file contents,
 uncapped SQLite integrity and prior rows, including IDs. `update_cmd.py` and
-`update_cmd_commit.py` recheck the recovery point before Git or ZIP changes.
+`update_cmd_commit.py` capture once before the first Git or ZIP move, or before
+an outstanding repair. An unchanged checkout without a pending repair skips
+capture.
 `update_pin_stage.py` checks before rename and verifies from the promoted
 interpreter. `update_completion.py` and `update_cmd_fleet_verify.py` wait for
 verification before reporting success. The maintenance and configuration paths
 leave recovery to the operator. Review discrepancies privately beside the ZIP.
 
-The full writer's exclusions still apply. Linked data, missing active `state.db`,
+The full writer's exclusions still apply. Review skipped directories in the
+private `verification.txt` alongside the ZIP. Linked data, missing active `state.db`,
 unverified gateway identity or unexplained changes stop rollout. New rows,
-tables, columns and files can coexist with the saved data. Edits to earlier
-values, including migrations, require review. Runtime logs and gateway status
-files can change. Holder and metadata checks cannot lock out an independent
+tables, columns and files can coexist with the saved data. Compare the underlying
+messages rather than generated FTS tables. Allow runtime epoch increases,
+known FTS markers, a schema stamp advancing to the current version, config
+version upgrades preserving all earlier settings, and verified replacements
+of pristine bundled skills. Gateway discovery files and logs are regenerated.
+Other changes to prior data need review. The fresh process checks the live PID
+and checkout SHA after restart. POSIX gateways can resume during maintenance,
+so the final comparison runs after startup. A process killed during restart
+cannot certify completion. Holder and metadata checks cannot lock out an independent
 writer after the final check. Windows requires Python 3.13+ for private directories.
+
+Before first deployment, stop all writers and independently verify a full
+manual backup. The previous updater cannot create this recovery point.
+Rehearse on an isolated copy first, including migration, restart, file changes,
+exclusions, storage permissions, Git ancestry and database holders.
 
 Focused check: `scripts/run_tests.sh -j 1 tests/hermes_cli/test_update_protection.py`
 uses synthetic profiles and databases. Real upgrades, restart, service ownership,

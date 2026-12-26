@@ -31,6 +31,8 @@ def home(tmp_path, monkeypatch):
     monkeypatch.setattr(archive, "foreign_state_db_holders", lambda path: [])
     (root / "auth.json").write_text('{"token":"sensitive"}')
     (profile / "config.yaml").write_text("model: {}")
+    (profile / "cron").mkdir()
+    (profile / "cron" / "jobs.json").write_text('[{"id":"1","prompt":"prior"}]')
     (profile / "memories").mkdir()
     (profile / "memories" / "USER.md").write_text("saved memory")
     for path in (root / "state.db", profile / "state.db", profile / "tasks.sqlite"):
@@ -70,8 +72,9 @@ def test_verified_full_archive_preserves_previous_and_accepts_additions(home, mo
         archive.verify_after(saved, "abc", [])
 
 
-@pytest.mark.parametrize("target", ["body", "identity", "file", "database", "new_db", "archive", "gateway"])
-def test_post_update_loss_is_private_and_never_restored(home, target):
+@pytest.mark.parametrize("target", ["body", "identity", "file", "jobs", "database", "new_db", "archive", "gateway"])
+def test_post_update_loss_is_private_and_never_restored(home, target, monkeypatch):
+    monkeypatch.setattr(archive, "time", Namespace(monotonic=iter([0, 16]).__next__))
     saved = archive.capture()
     path = _zip(home, saved)
     profile = home / "profiles" / "other"
@@ -81,6 +84,8 @@ def test_post_update_loss_is_private_and_never_restored(home, target):
         _execute(profile / "tasks.sqlite", "UPDATE messages SET id=2;")
     elif target == "file":
         (profile / "memories" / "USER.md").unlink()
+    elif target == "jobs":
+        (profile / "cron" / "jobs.json").write_text('[{"id":"1","prompt":"lost"}]')
     elif target == "database":
         (home / "state.db").write_bytes(b"broken")
     elif target == "new_db":
@@ -138,29 +143,48 @@ def test_staged_backup_failure_precedes_rename(home, monkeypatch):
         staged.activate(root, "token")
 
 
-def test_regular_backup_follows_pause_and_blocks_checkout_even_with_opt_out(home, monkeypatch):
-    from hermes_cli import update_cmd as cmd, update_proxy_env, update_stage
+def test_regular_backup_follows_pause_and_blocks_checkout(home, monkeypatch):
+    from hermes_cli import update_cmd as cmd
 
     events = []
-    root = home.parent / "checkout"
-    root.mkdir()
-    monkeypatch.setattr(cmd, "_m", lambda: Namespace(PROJECT_ROOT=root))
-    monkeypatch.setattr(update_proxy_env, "prefer_dotenv_proxy_env", lambda: None)
-    monkeypatch.setattr(update_stage, "publish_stage", lambda *args: None)
-    monkeypatch.setattr(cmd._check, "clear_git_debris", lambda root: None)
-    monkeypatch.setattr(cmd, "_resolve_update_options", lambda *args: Namespace(gw_input_fn=None, assume_yes=True))
-    monkeypatch.setattr(cmd, "_begin_update_receipt_and_plan", lambda args: Namespace(runtimes=[]))
-    monkeypatch.setattr(cmd, "_pause_gateways_for_update", lambda opts: events.append("pause"))
-    monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: None)
+    commit = cmd._commit
+    monkeypatch.setattr(commit, "_source_backup", None)
+    monkeypatch.setattr(commit, "_run_start", None)
+    monkeypatch.setattr(commit, "load_post_move_modules", lambda: None)
+    monkeypatch.setattr(commit, "disarm_commit_obligations", lambda: None)
+    monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: events.append("pause"))
     monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", lambda *a, **kw: events.append("backup"))
-    with pytest.raises(OSError, match="pre_update_backup"):
-        cmd._cmd_update_impl(Namespace(no_backup=True), gateway_mode=False)
+    refused = commit.arm_commit_point([], home.parent, "abc")
+    assert "pre_update_backup" in refused
     assert events == ["pause", "backup"]
+
+
+@pytest.mark.parametrize("pending", [True, False])
+def test_current_checkout_only_backs_up_for_pending_repair(home, monkeypatch, pending):
+    from hermes_cli import update_cmd as cmd, venv_sync
+
+    marker = home.parent / "repair"
+    if pending:
+        marker.touch()
+    monkeypatch.setattr(cmd, "_m", lambda: Namespace(PROJECT_ROOT=home.parent))
+    monkeypatch.setattr(cmd, "_capture_head_sha", lambda *args: "abc")
+    monkeypatch.setattr(cmd._commit, "_source_backup", None)
+    monkeypatch.setattr(cmd._commit, "past_commit_point", lambda: False)
+    monkeypatch.setattr(cmd, "_pending_fleet_restart_needed", lambda: False)
+    monkeypatch.setattr(venv_sync, "completion_pending_path", lambda root: marker)
+    monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: None)
+    completed = []
+    monkeypatch.setattr(cmd, "_complete_source_update", lambda request: completed.append(cmd._commit.source_backup()))
+    plan = Namespace(auto_stash_ref=None, parked_branch_switched=False, upstream_checked=True)
+    cmd._finish_already_up_to_date([], "live", "live", plan, gw_input_fn=None, completion_request={"gateway_mode": False})
+    assert len(completed) == int(pending)
+    assert len(list(home.parent.glob(".hermes-update-backups/*/home.zip"))) == int(pending)
 
 
 def test_missing_fresh_verification_blocks_success(home, monkeypatch):
     from hermes_cli import update_cmd as cmd, update_stage
 
+    monkeypatch.setattr(cmd._commit, "_source_backup", {"id": "expected"})
     monkeypatch.setattr(cmd, "_unrestored_autostash_notice", lambda: None)
     monkeypatch.setattr(update_stage, "publish_stage", lambda *args: None)
     monkeypatch.setattr(cmd, "_write_fleet_restart_pending_marker", lambda **kw: None)
@@ -173,24 +197,102 @@ def test_missing_fresh_verification_blocks_success(home, monkeypatch):
     assert exc.value.code == 1
 
 
-def test_wal_rows_included_and_late_writes_block_cutover(home, monkeypatch):
-    from hermes_cli import update_cmd_commit as commit
-
+def test_wal_rows_included_and_additions_allowed(home):
     with closing(connect_tracked(home / "state.db")) as writer:
         writer.executescript("""
             PRAGMA journal_mode=WAL;
             INSERT INTO messages VALUES (2, 'in WAL', NULL);
         """)
         saved = archive.capture()
-        archive.verify_cutover(saved)
-        monkeypatch.setattr(commit, "_pending_backup", None)
-        commit.protect_cutover(saved)
-        writer.executescript("INSERT INTO messages VALUES (3, 'after fetch', NULL);")
-        with pytest.raises(OSError, match="pre_update_backup"):
-            commit.verify_cutover_once()
+        writer.executescript("INSERT INTO messages VALUES (3, 'after update', NULL);")
+        archive.verify_after(saved, "abc", [])
         writer.executescript("DELETE FROM messages WHERE id=2;")
         with pytest.raises(OSError, match="post_update_integrity"):
             archive.verify_after(saved, "abc", [])
+
+
+def test_derived_indexes_and_startup_metadata_do_not_hide_durable_loss(home):
+    from hermes_state_common import SCHEMA_VERSION
+
+    db = home / "state.db"
+    _execute(db, f"""
+        CREATE VIRTUAL TABLE messages_fts USING fts5(body, content='messages', content_rowid='id');
+        CREATE VIRTUAL TABLE messages_fts_trigram USING fts5(body, tokenize='trigram');
+        INSERT INTO messages_fts_trigram VALUES ('prior');
+        CREATE TABLE runtime_epoch(singleton INTEGER PRIMARY KEY, epoch INTEGER, instance_id TEXT);
+        INSERT INTO runtime_epoch VALUES (1,1,'old');
+        CREATE TABLE schema_version(version INTEGER NOT NULL);
+        INSERT INTO schema_version VALUES ({SCHEMA_VERSION - 1});
+        CREATE TABLE state_meta(key TEXT PRIMARY KEY, value TEXT);
+        INSERT INTO state_meta VALUES ('fts_rebuild_progress','5'), ('receipt','prior');
+    """)
+    (home / "channel_directory.json").write_text('{"updated_at":1}')
+    (home / "backups").mkdir()
+    saved = archive.capture()
+    assert "backups" in _zip(home, saved).with_name("verification.txt").read_text()
+    _execute(db, f"""
+        DROP TABLE messages_fts_trigram;
+        INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
+        UPDATE runtime_epoch SET epoch=epoch+1, instance_id='new';
+        UPDATE schema_version SET version={SCHEMA_VERSION};
+        DELETE FROM state_meta WHERE key='fts_rebuild_progress';
+    """)
+    (home / "channel_directory.json").write_text('{"updated_at":2}')
+    archive.verify_after(saved, "abc", [])
+    _execute(db, "UPDATE state_meta SET value='lost' WHERE key='receipt';")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_after(saved, "abc", [])
+    _execute(db, "UPDATE state_meta SET value='prior'; UPDATE messages SET body='lost';")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_after(saved, "abc", [])
+
+
+def test_config_version_migration_preserves_user_settings(home):
+    from hermes_cli.config_defaults import DEFAULT_CONFIG
+
+    path = home / "profiles" / "other" / "config.yaml"
+    saved = archive.capture()
+    version = DEFAULT_CONFIG["_config_version"]
+    path.write_text(f"_config_version: {version}\nmodel: {{}}\nadded: 1")
+    archive.verify_after(saved, "abc", [])
+    path.write_text(f"_config_version: {version}\nmodel: changed")
+    with pytest.raises(OSError, match="post_update_integrity"):
+        archive.verify_after(saved, "abc", [])
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_bundled_replacement_must_preserve_local_edits(home, monkeypatch, custom):
+    from tools import skills_sync as sync
+
+    bundled = home.parent / "source"
+    monkeypatch.setattr(sync, "_get_bundled_dir", lambda: bundled)
+    src = bundled / "demo"
+    dest = home / "profiles" / "other" / "skills" / "demo"
+    for path in (src, dest):
+        path.mkdir(parents=True)
+        (path / "SKILL.md").write_text("v1")
+    manifest = dest.parent / ".bundled_manifest"
+    manifest.write_text("demo:" + sync.dir_hash(src))
+    if custom:
+        (dest / "SKILL.md").write_text("user edits")
+    saved = archive.capture()
+    for path in (src, dest):
+        (path / "SKILL.md").write_text("v2")
+    manifest.write_text("demo:" + sync.dir_hash(src))
+    if custom:
+        with pytest.raises(OSError, match="post_update_integrity"):
+            archive.verify_after(saved, "abc", [])
+    else:
+        archive.verify_after(saved, "abc", [])
+
+
+def test_staged_identity_waits_for_new_status(home, monkeypatch):
+    saved = archive.capture()
+    statuses = iter([{"pid": 4, "code_sha": "old"}, {"pid": 5, "code_sha": "abc"}])
+    monkeypatch.setattr(archive, "live_gateway_pid_for_home", lambda home: 5)
+    monkeypatch.setattr(archive, "read_runtime_status", lambda path: next(statuses))
+    monkeypatch.setattr(archive, "time", Namespace(monotonic=lambda: 0, sleep=lambda delay: None))
+    archive.verify_after(saved, "abc")
 
 
 def test_completion_does_not_report_success_after_data_loss(home, monkeypatch):

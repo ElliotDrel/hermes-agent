@@ -51,21 +51,24 @@ _obligation_root: Optional[Path] = None
 _owner: str = ""
 
 
-_pending_backup: dict[str, str] | None = None
+_source_backup: dict[str, str] | None = None
 
 
-def protect_cutover(saved: dict[str, str]) -> None:
-    global _pending_backup
-    _pending_backup = saved
+def ensure_backup() -> None:
+    """The first checkout move (or pending repair) owns this run's only recovery point."""
+    global _source_backup
+    if _source_backup is None:
+        from hermes_cli.update_cmd_posix_pause import pause_at_commit_point
+        from hermes_cli.update_protection.archive import capture
+        if refused := pause_at_commit_point():
+            raise OSError(refused)
+        _source_backup = capture()
 
 
-def verify_cutover_once() -> None:
-    """Check the same recovery point before the first Git/ZIP move or no-op repair."""
-    global _pending_backup
-    if _pending_backup is not None:
-        from hermes_cli.update_protection.archive import verify_cutover
-        verify_cutover(_pending_backup)
-        _pending_backup = None
+def source_backup() -> dict[str, str]:
+    if _source_backup is None:
+        raise OSError("Missing recovery point before checkout change")
+    return _source_backup
 
 
 def _owns_live_checkout(root: Path) -> bool:
@@ -154,7 +157,7 @@ def arm_commit_obligations(root: Path, expected_sha: str) -> None:
 
     if _armed_snapshot is None:  # a re-arm runs after a move: too late to load anything
         load_post_move_modules()
-    verify_cutover_once()
+    ensure_backup()
     root = Path(root)
     if _owns_live_checkout(root):
         return
@@ -251,9 +254,6 @@ def arm_commit_point(git_cmd, root: Path, expected_sha: str, **move) -> str | No
     (``disarm_commit_obligations``), and the caller must stop before git writes a file.
     Linux/macOS gateways are paused first: this is every route's first checkout move.
     """
-    from hermes_cli.update_cmd_posix_pause import pause_at_commit_point
-    if refused := pause_at_commit_point():
-        return refused
     try:
         arm_commit_obligations(root, expected_sha)
         arm_tree_move(git_cmd, root, **move)
@@ -676,8 +676,8 @@ def begin_update_attempt() -> None:
     long-lived caller) that inherited the first one's snapshot and owner would hand back the
     first update's committed debt as its own undo when its move is refused (review O5).
     """
-    global _armed_snapshot, _run_start, _obligation_root, _owner, _pending_backup
-    _pending_backup = None
+    global _armed_snapshot, _run_start, _obligation_root, _owner, _source_backup
+    _source_backup = None
     _owner = ""
     _armed_snapshot = None
     _armed_bytes.clear()

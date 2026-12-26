@@ -15,12 +15,12 @@ def _quote(name: str) -> str:
 
 
 def _tables(db: sqlite3.Connection, schema: str) -> set[str]:
-    # FTS shadow tables are generated indexes. Check the virtual table's visible records instead.
+    # FTS virtual and shadow tables are derived. Compare messages by ID once.
     return {name for _, name, kind, *_ in db.execute(f"PRAGMA {schema}.table_list")
-            if kind in {"table", "virtual"} and not name.startswith("sqlite_")}
+            if kind == "table" and not name.startswith("sqlite_")}
 
 
-def _check_table(db: sqlite3.Connection, table: str, *, exact: bool) -> None:
+def _check_table(db: sqlite3.Connection, table: str, *, exact: bool, state: bool) -> None:
     name = _quote(table)
     fields = list(db.execute(f"PRAGMA saved.table_info({name})"))
     columns = [_quote(row[1]) for row in fields]
@@ -38,8 +38,20 @@ def _check_table(db: sqlite3.Connection, table: str, *, exact: bool) -> None:
     predicate = " AND ".join(
         f"n.{col} IS o.{col} COLLATE BINARY AND typeof(n.{col}) = typeof(o.{col})"
         for col in columns)
+    where = ""
+    if state and not exact:
+        if table == "runtime_epoch" and columns == ['"singleton"', '"epoch"', '"instance_id"']:
+            predicate = ("n.singleton=o.singleton AND n.singleton=1 AND "
+                         f"(({predicate}) OR (n.epoch>o.epoch AND length(n.instance_id)>0))")
+        elif table == "schema_version" and columns == ["rowid", '"version"']:
+            from hermes_state_common import SCHEMA_VERSION
+            predicate = f"n.rowid=o.rowid AND (n.version=o.version OR (n.version={SCHEMA_VERSION} AND n.version>o.version))"
+        elif table == "state_meta":
+            # Only the generated index markers can disappear or be rewritten on rebuild.
+            where = ("(o.key IS NULL OR o.key NOT IN ('fts_storage_version','fts_rebuild_high_water',"
+                     "'fts_rebuild_progress','fts_tool_full_content_high_water','fts_stale','fts_rebuild_deferral')) AND ")
     missing = db.execute(
-        f"SELECT 1 FROM saved.{name} o WHERE NOT EXISTS "
+        f"SELECT 1 FROM saved.{name} o WHERE {where}NOT EXISTS "
         f"(SELECT 1 FROM main.{name} n WHERE {predicate}) LIMIT 1").fetchone()
     if missing or (exact and db.execute(
             f"SELECT (SELECT count(*) FROM saved.{name}) != (SELECT count(*) FROM main.{name})"
@@ -63,5 +75,7 @@ def compare_database(archive: ZipFile, member: str, path: Path, directory: Path,
             before, after = _tables(db, "saved"), _tables(db, "main")
             if not before <= after or (exact and before != after):
                 raise ValueError("SQLite tables changed")
+            parts = Path(member).parts
+            state = parts == ("state.db",) or (len(parts) == 3 and parts[0] == "profiles" and parts[2] == "state.db")
             for table in before:
-                _check_table(db, table, exact=exact)
+                _check_table(db, table, exact=exact, state=state)

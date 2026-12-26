@@ -225,12 +225,11 @@ def activate(root: Path, token: str) -> dict:
     previous = root.parent / f".{root.name}.previous-{token}"
     if previous.exists():
         raise ValueError(f"Retained previous installation already exists: {previous}")
-    from hermes_cli.update_protection.archive import capture, verify_cutover
+    from hermes_cli.update_protection.archive import capture
     data["backup"] = capture()
     # A full archive can take minutes. Recheck both generations and ownership before renaming.
     _require_owner(root)
     _validate(root, data)
-    verify_cutover(data["backup"])
     if get_running_pid() or _detect_venv_python_processes(project_root=root):
         raise GatewayStillRunning("A gateway or environment holder appeared during the backup.")
     # Leave the current directory outside BOTH rename targets on Windows.
@@ -320,7 +319,7 @@ def run_stage_command(args, root: Path) -> None:
             # Use the promoted interpreter. The readiness timeout cannot bound a multi-GB comparison.
             subprocess.run([python, "-I", "-c",
                             "import json, sys; from hermes_cli.update_protection.archive import verify_after; "
-                            "verify_after(json.load(sys.stdin), sys.argv[1], [])", data["sha"]],
+                            "verify_after(json.load(sys.stdin), sys.argv[1])", data["sha"]],
                            input=json.dumps(data["backup"]), text=True, cwd=root.parent, env=env, check=True)
             record_step("post_update_integrity", True, data["backup"]["id"])
         finalize_update_receipt("success")
