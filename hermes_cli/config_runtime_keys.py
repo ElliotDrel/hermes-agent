@@ -31,6 +31,10 @@ logger = logging.getLogger(__name__)
 CORE_RUNTIME_KEYS: dict[str, str] = {
     "computer_use.backend": "plugins/computer_use/__init__.py configured_backend_name() (unset = cua)",
     "dashboard.kanban": "plugins/kanban/dashboard/plugin_api.py (bundled dashboard tab preferences)",
+    "display.busy_ack_enabled": "gateway/run.py _DISPLAY_ENV_BRIDGE -> gateway/run_busy.py",
+    "display.busy_text_debounce_seconds": "gateway/run_config_loaders.py _busy_text_timing_from_config()",
+    "display.busy_text_hard_cap_seconds": "gateway/run_config_loaders.py _busy_text_timing_from_config()",
+    "display.busy_text_mode": "gateway/run_config_loaders.py _load_busy_text_mode() (legacy override)",
 }
 
 

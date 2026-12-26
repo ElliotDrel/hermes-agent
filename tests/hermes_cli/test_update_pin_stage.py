@@ -124,7 +124,7 @@ def test_published_pin_stage_and_activation_keep_active_untouched(install, monke
     real_run = subprocess.run
     launches = []
     def run(cmd, **kwargs):
-        if "gateway" in cmd and "start" in cmd:
+        if "hermes_cli.update_pin_stage_recovery" in cmd:
             launches.append((cmd, kwargs))
             return subprocess.CompletedProcess(cmd, 0)
         if any("_verify_started_gateway" in str(arg) for arg in cmd):
@@ -223,7 +223,7 @@ staging._is_elevated = lambda: False
 real_run = subprocess.run
 launches = []
 def run(cmd, **kwargs):
-    if 'gateway' in cmd and 'start' in cmd:
+    if 'hermes_cli.update_pin_stage_recovery' in cmd:
         launches.append(cmd)
         return subprocess.CompletedProcess(cmd, 0)
     if any('_verify_started_gateway' in str(arg) for arg in cmd):
@@ -276,7 +276,7 @@ def test_start_failure_never_renames_or_retries_booting_generation(install, monk
     real_run = subprocess.run
     starts = []
     def run(cmd, **kwargs):
-        if "gateway" in cmd and "start" in cmd:
+        if "hermes_cli.update_pin_stage_recovery" in cmd:
             starts.append(cmd)
             return subprocess.CompletedProcess(cmd, 0)
         if any("_verify_started_gateway" in str(arg) for arg in cmd):
@@ -347,7 +347,7 @@ def test_failures_never_change_active_and_swap_or_publication_failure_restores_i
     launches = []
     real_run = subprocess.run
     def refuse_start(cmd, **kwargs):
-        if "gateway" in cmd and "start" in cmd:
+        if "hermes_cli.update_pin_stage_recovery" in cmd:
             launches.append(cmd)
             return subprocess.CompletedProcess(cmd, 1)
         return real_run(cmd, **kwargs)
@@ -460,13 +460,37 @@ def test_staged_environment_inherits_its_parents_acl(tmp_path, monkeypatch):
     assert applied == [tmp_path / "venv"], "the tree PM moved into place must not keep a private tempfile DACL"
 
 
+@pytest.mark.parametrize("found,expected", [
+    ("task", ("schtasks.exe", "/Run", "/TN", "Hermes_Gateway_x")),
+    (None, ("hermes_cli.main", "gateway", "start")),
+    ("disabled", ("hermes_cli.main", "gateway", "start")),
+])
+def test_activation_starts_the_gateway_through_its_task_when_usable(monkeypatch, found, expected):
+    """A task-started gateway is restarted by Task Scheduler after a crash; a native spawn is not."""
+    from hermes_cli import gateway_runtime_service as service, update_pin_stage_recovery as recovery
+    ran = []
+    task = service.ExistingService("windows", ("schtasks.exe", "/Run", "/TN", "Hermes_Gateway_x"))
+
+    def discover(home, deadline):
+        if found == "disabled":
+            raise service.RuntimeStartError("service_disabled")
+        return task if found else None
+    monkeypatch.setattr(service, "discover_existing_gateway_service", discover)
+    monkeypatch.setattr(service, "_run", lambda argv, deadline, **kw: ran.append(tuple(argv))
+                        or subprocess.CompletedProcess(argv, 0))
+    monkeypatch.setattr(recovery.subprocess, "run", lambda cmd, **kw: ran.append(tuple(cmd[-3:]))
+                        or subprocess.CompletedProcess(cmd, 0))
+    recovery.start_gateway()
+    assert ran == [expected]
+
+
 def _recording_run(monkeypatch, *, start_rc=0):
     """Intercept only native gateway start/verify; everything else (git, uv) stays real."""
     real_run = subprocess.run
     starts = []
 
     def run(cmd, **kwargs):
-        if "gateway" in cmd and "start" in cmd:
+        if "hermes_cli.update_pin_stage_recovery" in cmd:
             starts.append(cmd)
             return subprocess.CompletedProcess(cmd, start_rc)
         if any("_verify_started_gateway" in str(arg) for arg in cmd):

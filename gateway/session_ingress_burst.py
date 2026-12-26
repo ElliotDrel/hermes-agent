@@ -3,7 +3,8 @@
 Main merged a busy photo burst into the pending slot and debounced queue-mode text from one sender
 (``BasePlatformAdapter._queue_text_debounce``) so a thought split over two messages ran as one
 turn. The authority FIFO admits each input as it arrives, so the burst is held here for main's
-bounded window first, then committed once through ``dispatch_shared_busy``. Every absorbed caller
+bounded window first (cut short once its route goes idle, ``release_idle_burst``), then committed once
+through ``dispatch_shared_busy``. Every absorbed caller
 returns only after that commit, with its acceptance copied from it (committed before ACK), and
 input that arrives later never commits before the burst. An adapter declaring
 ``serial_receive_loop`` (Signal, IRC, ...) delivers a chat's next input only after this returns, and
@@ -60,6 +61,34 @@ def _serial(adapter):
 def holds_busy_burst(adapter, session_key):
     """A burst is held or committing: later input for the route must queue behind it."""
     return any(session_key in adapter.__dict__.get(name, ()) for name in ('_shared_bursts', '_shared_burst_commits'))
+
+
+def _ran_dry(drain):
+    """The drain ended with nothing queued. A paused one returns None: its rows still wait for another
+    worker's turn or a person's decision."""
+    return drain is None or (drain.done() and not drain.cancelled() and not drain.exception() and drain.result())
+
+
+def release_idle_burst(adapter, session_key):
+    """A turn ended: a held burst has nothing left to wait for, so its window closes now. Idle is no
+    adapter guard and every FIFO drain of the route run dry (the drain runs every kind of turn, first,
+    queued or automation, and delivers each reply before it moves on). Otherwise the window slides as
+    before; ``_commit`` still waits for reserved downloads and earlier commits. A stopping gateway
+    refuses new input, so releasing there would only turn the held batch into a refusal."""
+    burst = adapter.__dict__.get('_shared_bursts', {}).get(session_key)
+    runner = getattr(adapter, 'gateway_runner', None)
+    if burst is None or session_key in adapter._active_sessions or getattr(runner, '_draining', False):
+        return
+    from gateway.session_authorities import all_authorities
+    if all(_ran_dry(live.task) for authority in all_authorities(runner)
+           for live in authority.sessions.values() if live.route == session_key):
+        _flush(adapter, session_key, burst)
+
+
+def release_drained_route(runner, live, _task):
+    """A FIFO drain ended: the route's held burst may start now."""
+    if (adapter := runner._delivery_adapter_for(live.source)) is not None:
+        release_idle_burst(adapter, live.route)
 
 
 def reserve_busy_receipt(adapter, event, session_key):
@@ -214,6 +243,7 @@ async def _commit(adapter, session_key, burst, previous):
             await burst.prepared.wait()
             events = list(burst.receipts.values())
             if not events:
+                release_idle_burst(adapter, session_key)  # no turn follows to release the batch behind this one
                 return
             from gateway.platforms.base import merge_pending_message_event
             burst.head = events[0]

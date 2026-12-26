@@ -939,15 +939,17 @@ gateway:
   approvals:
     admin_only: "A tartós jóváhagyási módot csak az átjáró adminjai módosíthatják."
   heartbeat:
+    gate_admin_only: "Szívverés-szkriptet csak az átjáró kifejezetten beállított adminja adhat meg."
+    gate_gateway_only: "A szívverés-szkriptek (--gate) csak az átjáró csevegéseiben működnek, például Discordon vagy Telegramon, helyi CLI-, TUI- vagy Desktop-csevegésben nem. Semmi sem változott."
     unavailable: "A szívverés nem érhető el (nincs munkamenet)."
     paused: "⏸ Szívverés szüneteltetve: {prompt}"
     none_set: "Nincs szívverés beállítva."
     no_resume: "Nincs folytatható szívverés."
     resumed: "▶ Szívverés folytatva ({interval} időközönként): {prompt}"
     cleared: "✓ Szívverés törölve."
-    usage: "Használat: /heartbeat every <interval> <prompt>  (pl. /heartbeat every 10m Nézd meg a CI-t)\nTovábbi: /heartbeat status | pause | resume | clear"
+    usage: "Használat: /heartbeat every <interval> [--gate <script>] <prompt>  (pl. /heartbeat every 10m Nézd meg a CI-t)\nTovábbi: /heartbeat status | pause | resume | clear"
     interval_too_small: "Túl kicsi időköz — a minimum {min_seconds} s."
-    prompt_required: "Használat: /heartbeat every <interval> <prompt> — a prompt megadása kötelező."
+    prompt_required: "Használat: /heartbeat every <interval> [--gate <script>] <prompt> — a prompt megadása kötelező."
     invalid_prefix: "Érvénytelen szívverés"
     set: "♥ Szívverés beállítva ({interval} időközönként): {prompt}\nNormál körként fut le, amikor ez a munkamenet üresjáratban van, és letelt az időköz. Csak amíg az átjáró fut — tartós ütemezéshez használd a `hermes cron` parancsot."
   refine:

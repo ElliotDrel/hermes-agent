@@ -7,12 +7,16 @@ heartbeats only fire into an idle session with an empty input queue."""
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
+from functools import cache
+from time import monotonic
 from typing import Any, Optional
 
 logger = logging.getLogger(__name__)
@@ -38,7 +42,7 @@ _UNIT_SECONDS = {
 
 # field -> (coercer, default used when the stored value is missing/falsy)
 _STATE_FIELDS = {
-    "prompt": (str, ""), "interval_seconds": (int, 0), "status": (str, "active"),
+    "gate": (str, ""), "prompt": (str, ""), "interval_seconds": (int, 0), "status": (str, "active"),
     "created_at": (float, 0.0), "last_fired_at": (float, 0.0), "fire_count": (int, 0),
 }
 
@@ -53,6 +57,68 @@ def parse_interval(text: str) -> Optional[int]:
         return None
     seconds = int(float(m.group(1)) * _UNIT_SECONDS[m.group(2).lower()])
     return -1 if seconds < MIN_INTERVAL_SECONDS else seconds
+
+
+def parse_heartbeat_args(args: str) -> tuple[Optional[int], str, str]:
+    """Parse ``[every] <interval> [--gate <script>] <prompt>`` into (interval, prompt, gate)
+    without tokenizing the prompt text."""
+    fields = args.split(None, 1)
+    if fields and fields[0].lower() == "every":
+        fields = fields[1].split(None, 1) if len(fields) == 2 else []
+    interval = parse_interval(fields[0]) if fields else None
+    prompt = fields[1] if len(fields) == 2 else ""
+    parts = prompt.split(None, 2)
+    if parts and parts[0] == "--gate":
+        if len(parts) < 3:
+            return None, "", ""
+        return interval, parts[2], parts[1]
+    return interval, prompt, ""
+
+
+_GATE_TIMEOUT_SECONDS = 10
+_GATE_FAILURE = "[Heartbeat gate failed or timed out. Continuing without script output.]"
+
+
+@cache
+def _gate_executor() -> ThreadPoolExecutor:
+    """Slow scripts must not occupy the default executor the gateway's routing shares."""
+    return ThreadPoolExecutor(max_workers=4, thread_name_prefix="heartbeat-gate")
+
+
+def _gate_context(script: str) -> Optional[str]:
+    """Text to append to the tick's prompt, or None when the script says to skip it. Fails open: the chat
+    gets a fixed note, the log gets the runner's reason. The script's own output can hold private data
+    and warnings end up in shared logs, so it is logged at debug only."""
+    try:
+        # Lazy: keeps the scheduler out of every CLI startup.
+        from cron.scheduler_script import _run_job_script
+        from cron.scheduler_prompt import _MAX_CONTEXT_CHARS, _parse_wake_gate
+        from cron.prompt_scan import _scan_cron_skill_assembled
+
+        ok, output = _run_job_script(script, timeout_cap=_GATE_TIMEOUT_SECONDS)
+        if not ok:
+            logger.warning("Heartbeat gate %s failed: %s", script, output.partition("\n")[0])
+            logger.debug("Heartbeat gate %s output: %s", script, output)
+            return _GATE_FAILURE
+        if not _parse_wake_gate(output):
+            return None
+        cleaned, error = _scan_cron_skill_assembled(output[:_MAX_CONTEXT_CHARS])
+        if error:
+            logger.warning("Heartbeat gate %s output was blocked: %s", script, error)
+            return _GATE_FAILURE
+        return cleaned
+    except Exception:  # health: allow BLE001 -- fail open; the chat never sees paths or diagnostics
+        logger.warning("Heartbeat gate %s could not run", script, exc_info=True)
+        return _GATE_FAILURE
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """One finished script check, bound to the exact schedule it ran for."""
+
+    schedule: str
+    context: Optional[str]
+    completed_at: float
 
 
 def format_interval(seconds: int) -> str:
@@ -72,9 +138,13 @@ class HeartbeatState:
     created_at: float = 0.0
     last_fired_at: float = 0.0
     fire_count: int = 0
+    gate: str = ""                  # script under HERMES_HOME/scripts; gateway polls only (see HeartbeatManager)
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False)
+        fields = asdict(self)
+        if not self.gate:
+            del fields["gate"]  # keep ungated rows byte-identical to the pre-gate format
+        return json.dumps(fields, ensure_ascii=False)
 
     @classmethod
     def from_json(cls, raw: str) -> HeartbeatState:
@@ -175,6 +245,8 @@ class HeartbeatManager:
         if s is None:
             return "No heartbeat. Set one with /heartbeat every <interval> <prompt>."
         every = format_interval(s.interval_seconds)
+        if s.gate:
+            every += f", gate {s.gate}"
         fired = f", fired {s.fire_count}×" if s.fire_count else ""
         if s.status == "active":
             next_in = max(0, int((s.last_fired_at or s.created_at) + s.interval_seconds - time.time()))
@@ -183,16 +255,22 @@ class HeartbeatManager:
         return f"{icon}Heartbeat ({s.status}, every {every}{fired}): {s.prompt}"
 
     def set(self, prompt: str, interval_seconds: int) -> HeartbeatState:
+        return self.set_gated(prompt, interval_seconds, "")
+
+    def set_gated(self, prompt: str, interval_seconds: int, gate: str) -> HeartbeatState:
+        """``set`` plus a gate script. Deliberately not in ``session_viewer_automation``'s call table:
+        only the gateway's admin-checked ``/heartbeat`` handler may attach a script."""
         prompt = (prompt or "").strip()
         if not prompt:
             raise ValueError("heartbeat prompt is empty")
         interval_seconds = int(interval_seconds)
         if interval_seconds < MIN_INTERVAL_SECONDS:
             raise ValueError(f"interval must be at least {MIN_INTERVAL_SECONDS}s")
-        self._state = HeartbeatState(prompt=prompt, interval_seconds=interval_seconds, status="active",
-                                     created_at=time.time())
-        save_heartbeat(self.session_id, self._state)
-        return self._state
+        with _CLAIM_LOCK:  # a replacement landing inside a claim's reread-then-write would be overwritten
+            self._state = HeartbeatState(prompt=prompt, interval_seconds=interval_seconds, status="active",
+                                         created_at=time.time(), gate=gate)
+            save_heartbeat(self.session_id, self._state)
+            return self._state
 
     def _set_status(self, status: str, *, reanchor: bool = False) -> Optional[HeartbeatState]:
         if not self._state:
@@ -229,8 +307,9 @@ class HeartbeatManager:
                 return None
             # Compare-and-set on the stored row: the gateway poller and a viewer's due_prompt RPC each hold
             # their own manager over it, and only one may take the tick. A row cleared or paused since is lost too.
+            # A gated row is never taken here: only the gateway poller runs the script (``poll_due_prompt``).
             stored = load_heartbeat(self.session_id)
-            if stored is None or stored.status != "active" or (
+            if stored is None or stored.status != "active" or stored.gate or s.gate or (
                     stored.last_fired_at, stored.fire_count) != (s.last_fired_at, s.fire_count):
                 self._state = stored
                 return None
@@ -239,6 +318,47 @@ class HeartbeatManager:
             s.fire_count += 1
             save_heartbeat(self.session_id, s)
             return s.render_prompt()
+
+    def poll_due_prompt(self, owner, key, loop, now: Optional[float] = None) -> Optional[str]:
+        """The gateway poller's ``due_prompt``: a gated schedule runs its script off the event loop
+        and claims on a later poll once the result is in (None until then).
+
+        ``owner`` holds the pending check for ``key`` (the route), at most one at a time.
+        """
+        s = self._state
+        if s is None or not s.gate:
+            return self.due_prompt(now)
+        from agent.estop import check_paused
+        if not s.is_due(now) or check_paused("heartbeat", logger):
+            return None  # `hermes pause` holds the script too; the tick stays due until `hermes resume`
+        pending = vars(owner).setdefault("_heartbeat_gates", {})
+        task = pending.get(key)
+        if task is None:
+            pending[key] = loop.run_in_executor(_gate_executor(), contextvars.copy_context().run, self._check_gate, s)
+            return None
+        if not task.done():
+            return None
+        del pending[key]
+        return None if task.cancelled() else self._claim_gated(task.result(), now)
+
+    def _check_gate(self, state: HeartbeatState) -> GateResult:
+        return GateResult(state.to_json(), _gate_context(state.gate), monotonic())
+
+    def _claim_gated(self, gate: GateResult, now: Optional[float]) -> Optional[str]:
+        """Spend the tick a finished check was for. A skip spends it silently (no refund: nothing ran)."""
+        with _CLAIM_LOCK:
+            s = self._state = load_heartbeat(self.session_id)
+            # The check ran for one exact schedule; a replacement, pause or stale result must not spend this one.
+            if (s is None or not s.gate or not s.is_due(now) or gate.schedule != s.to_json()
+                    or monotonic() - gate.completed_at > 2 * POLL_SECONDS):
+                return None
+            self._last_claim = None if gate.context is None else (s.last_fired_at, s.fire_count)
+            s.last_fired_at = now if now is not None else time.time()
+            s.fire_count += 1
+            save_heartbeat(self.session_id, s)
+            if gate.context is None:
+                return None
+            return s.render_prompt() + ("\n\n" + gate.context if gate.context else "")
 
     def abandon_fire(self) -> bool:
         """Rewind the fire recorded by the last :meth:`due_prompt` whose turn never started, so the tick stays
@@ -286,6 +406,7 @@ __all__ = [
     "format_interval",
     "load_heartbeat",
     "migrate_heartbeat_to_session",
+    "parse_heartbeat_args",
     "parse_interval",
     "save_heartbeat",
 ]

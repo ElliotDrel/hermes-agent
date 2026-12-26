@@ -42,7 +42,6 @@ def transform_discord_response(text: str, result: dict, platform) -> str:
             provider=result.get("provider"),
             context_used_tokens=result.get("context_used_tokens"),
             compaction_trigger_tokens=result.get("compaction_trigger_tokens"),
-            compaction_count=result.get("compaction_count"),
         ):
             if isinstance(value, str) and value:
                 return value

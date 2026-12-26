@@ -519,7 +519,7 @@ Send a message while the agent is working to correct the active turn:
 
 By default, messaging a busy agent redirects its active turn (a running foreground terminal command is moved to the background rather than killed, so your message is read immediately). Two other modes are available:
 
-- `queue` — follow-up messages wait and run as the next turn after the current task finishes. Each follow-up (text, voice note, video, document) gets its own turn in arrival order; only a rapid photo burst is merged into one album turn.
+- `queue` — follow-up messages wait until the current task finishes and run in arrival order. Rapid messages from the same sender can be grouped into one turn, including text bursts and photo albums.
 - `steer` — follow-up messages are injected into the current run via `/steer`, arriving at the agent after the next tool call. No interrupt, no new turn. Falls back to `queue` behavior if the agent hasn't started yet.
 
 A steer carries text only, so a message with an attachment (a photo, file or video, including one captioned `/steer ...`) is queued with its attachment as the next turn instead. With no agent running, `/queue` or `/steer` as an attachment's caption (bare, or with text) sends the attachment as a normal message.
@@ -536,7 +536,11 @@ display:
   busy_text_hard_cap_seconds: 1.0    # never hold merged busy text longer than this
 ```
 
-All four keys are read from each profile's own `config.yaml`, so multiplexed profiles keep independent busy policies; there is no process-environment override.
+The gateway reads both timers from each profile's `config.yaml`. Each new message in a burst restarts the quiet window, but the hard cap runs from the first message. The earlier deadline closes the batch. For example, a `15`-second quiet window with the default `1`-second cap still closes after at most `1` second.
+
+The window only matters while the agent is busy. When the running turn ends and the conversation is idle (nothing else running or queued ahead), a held batch starts immediately instead of waiting out what is left of its window (this fork, HERMES-FORK-036). An attachment that is still downloading delays the start until the download finishes. If another queued turn runs first, the batch stays behind it: the quiet window and hard cap still decide when the batch closes to new messages, and it starts after that turn.
+
+Use `hermes config get display.busy_text_debounce_seconds` and `hermes config get display.busy_text_hard_cap_seconds` to check configured values. Older configurations can also set `display.busy_text_mode` to `queue` or `interrupt` to override the text behavior of `display.busy_input_mode`.
 
 The first time you message a busy agent on any platform, Hermes appends a one-line reminder to the busy-ack explaining the knob (`"💡 First-time tip — …"`). The reminder fires once per install — a flag under `onboarding.seen.busy_input_prompt` latches it. Delete that key to see the tip again.
 
@@ -795,10 +799,14 @@ hermes gateway stop                  # Drain and stop the service
 hermes gateway status                # Check status, including registration drift
 ```
 
-The Scheduled Task runs `wscript.exe` on a generated `.vbs` launcher under `%USERPROFILE%\.hermes\gateway-service\`. The launcher starts `python.exe -m hermes_cli.main gateway run` with a hidden window and **exits immediately** — by design: `wscript.exe` has no console, so at logon it never receives the `CTRL_CLOSE_EVENT` that kills a `cmd.exe`-hosted gateway, and the gateway inherits one hidden console instead of every subprocess flashing its own (see `hermes_cli/gateway_windows.py::_build_gateway_vbs_script`).
+The Scheduled Task runs `wscript.exe` on a generated `.vbs` launcher under `%USERPROFILE%\.hermes\gateway-service\`. The launcher starts `python.exe -m hermes_cli.main gateway run` with a hidden window and waits for it. `wscript.exe` is used by design: it has no console, so at logon it never receives the `CTRL_CLOSE_EVENT` that kills a `cmd.exe`-hosted gateway, and the gateway inherits one hidden console instead of every subprocess flashing its own (see `hermes_cli/gateway_windows.py::_build_gateway_vbs_script`).
 
-:::warning RestartOnFailure covers the launcher, not the gateway
-Because the launcher returns as soon as the gateway is spawned, Task Scheduler only ever sees the launcher's exit code. The `<RestartOnFailure>` policy in the registered task therefore fires only when `wscript.exe` itself fails to start the gateway — it does **not** restart a gateway that crashes or is killed later. Gateway auto-restart on Windows relies on the gateway's own in-process restart path (`/restart`, updates, and the `hermes gateway restart` command); a gateway killed from outside stays down until `hermes gateway start` or `schtasks /Run /TN <task>`.
+:::warning What restarts a crashed gateway on Windows
+The launcher starts the gateway again after one kind of crash: a liveness watchdog found the gateway wedged, recorded that in `state\gateway.lifecycle.json` and exited with code 75. The launcher waits 5 seconds, checks that no stop or update has begun, and starts it again. After 3 relaunches in a row it gives up and the gateway stays off; a run of an hour or more starts the count again. Each relaunch and the give-up is one line in `logs\gateway-exit-diag.log` (`launcher.crash_relaunch`, `launcher.crash_relaunch_gave_up`).
+
+The launcher never starts a gateway after `hermes gateway stop`, after `hermes gateway uninstall`, while a stop request or an update is in progress, or after any exit the gateway did not record as a watchdog crash. An update's pause also exits with code 75, and the update starts the gateway again itself.
+
+Not covered: a gateway that is killed from outside or dies another way (out of memory, an uncaught error) stays down until `hermes gateway start`, `schtasks /Run /TN <task>` or the next logon. Do not rely on the task's `<RestartOnFailure>` setting: Task Scheduler has not been seen to restart the task after the launcher ended with a non-zero exit code. A gateway that was started directly, because no verified Scheduled Task exists, does not run through the launcher and is not restarted. The Startup-folder entry runs the same launcher and behaves the same, with one gap: without a task, a `hermes gateway stop` typed in the 5 seconds between a crash and its relaunch does not cancel that relaunch.
 :::
 
 `hermes gateway install` writes the task from the current template; a task registered by an older build would otherwise keep its old settings (no `RestartOnFailure`, no logon `Delay`, an older launcher command line) indefinitely. `hermes gateway status` compares the registered task with the current template and warns when it predates it:
@@ -808,7 +816,7 @@ Because the launcher returns as soon as the gateway is spawned, Task Scheduler o
   Repair: hermes gateway start  (or: hermes gateway install)
 ```
 
-`hermes gateway start` and `hermes update` run the same comparison and re-register a drifted task from the current template automatically (like the systemd unit refresh on Linux); when `schtasks` refuses without elevation, re-run `hermes gateway install`, which can request administrator approval. The check is silent when the task cannot be queried, and it only inspects a few settings Hermes owns (task version, `RestartOnFailure`, the logon trigger delay and the launcher arguments), so deliberate local edits elsewhere in the task are not flagged.
+`hermes gateway start` and `hermes update` run the same comparison and re-register a drifted task from the current template automatically (like the systemd unit refresh on Linux); when `schtasks` refuses without elevation, re-run `hermes gateway install`, which can request administrator approval. The check is silent when the task cannot be queried, and it only inspects a few settings Hermes owns (task version, `RestartOnFailure`, the logon trigger delay and the launcher arguments), so deliberate local edits elsewhere in the task are not flagged. That includes `Priority`: new tasks use 4, the same as a program you start yourself. A task from an older build has 7, which also lowers disk priority and can stall the gateway while another program is busy; `hermes gateway install` replaces it.
 
 ## Platform-Specific Toolsets
 

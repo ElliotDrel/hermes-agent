@@ -7,7 +7,7 @@ injection, and the flat-only reorder guard.
 
 import json
 
-from tools.todo_tool import TodoStore, todo_tool
+from tools.todo_tool import MAX_TODO_ITEMS, TodoStore, todo_tool
 
 
 def _item(i, status="pending", parent=None, content=None):
@@ -72,6 +72,27 @@ class TestMergeParent:
         store.write([_item("a")])
         items = store.write([_item("a2", parent="a")], merge=True)
         assert items[-1] == {"id": "a2", "content": "task a2", "status": "pending", "parent": "a"}
+
+    def test_full_merge_preserves_parent_chain_and_updated_item(self):
+        store = TodoStore()
+        chain = [_item("root", "completed"), _item("branch", "cancelled", parent="root")]
+        active = [_item("open", parent="root")] + [_item(str(i)) for i in range(MAX_TODO_ITEMS - 5)]
+        store.write(chain + [_item("edited", "completed"), _item("spare", "cancelled")] + active)
+        edited = _item("edited", "completed", content="revised")
+        child = _item("child", parent="branch")
+
+        items = store.write([edited, child], merge=True)
+
+        assert items == chain + [edited] + active + [child]
+        assert "    - [ ] child." in store.format_for_injection()
+
+    def test_full_merge_can_remove_a_finished_branch_from_leaves_up(self):
+        store = TodoStore()
+        active = [_item(str(i)) for i in range(MAX_TODO_ITEMS - 2)]
+        store.write([_item("root", "completed"), _item("leaf", "cancelled", parent="root")] + active)
+        new = [_item("a", "completed"), _item("b")]
+
+        assert store.write(new, merge=True) == active + new
 
 
 class TestNestedInjection:

@@ -3,18 +3,203 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+**Fork maintenance.** Keep the fork policy in the root [AGENTS.md](AGENTS.md#fork-maintenance).
+Drop this patch when the fork no longer needs separate maintenance rules.
+
+## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
+
+Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the
+Startup entry) starts the gateway again only when the gateway exited 75 and its lifecycle ledger
+(`state\gateway.lifecycle.json`), written during that run, names a liveness watchdog
+(`loop_liveness_watchdog`, `startup_liveness_watchdog`). It waits 5 seconds, then makes the
+checks below, so a stop or an update that begins during the wait counts. After 3 relaunches
+in a row it gives up and stays off; a run of an hour or more starts the count again. Each relaunch
+and the give-up is a line in `logs\gateway-exit-diag.log` (`launcher.crash_relaunch`,
+`launcher.crash_relaunch_gave_up`). It stays off when a stop request (`.gateway-planned-stop.json`) or
+the install's update marker exists, when the launcher file is gone (uninstall), and when the ledger
+cannot be read. Exit 75 alone never relaunches: an update's pause, a refused second gateway and a
+downgrade stop exit 75 too and their owner starts the replacement.
+
+Limits: every other death stays down as before (a kill from outside, out of memory, an uncaught
+error, the shutdown watchdog's exit 1, a startup watchdog that fires before the gateway claimed the
+ledger). The task's `RestartOnFailure` did not fire on a non-zero exit code (observed twice) and is not
+relied on. A gateway started directly, without the launcher (no verified task), is not restarted.
+With the Startup entry and no task, a `hermes gateway stop` in the 5 seconds between a crash and
+its relaunch does not cancel it (with a task, stop ends the task and the launcher with it). A stale
+update marker keeps the launcher off until an update clears it. An install gets the new launcher
+when `hermes update` re-renders it, and it takes effect at the next start through the task; the
+`hermes update` that brings this change may start the gateway directly once, because the updater
+still running the old code does not recognise the new launcher.
+
+Approval: Elliot, 2026-12-23. Touchpoints: hermes_cli/gateway_windows_crash_relaunch.py (`run_lines`,
+`plain_run_tail`), gateway_windows.py (`_build_gateway_vbs_script`, one line),
+gateway_runtime_service_identity.py (`_vbs_identity`: the loop is checked whole, then read as the
+waiting launcher). Docs: website/docs/user-guide/messaging/index.md.
+Tests: tests/hermes_cli/test_gateway_windows_crash_relaunch.py (real wscript, real watchdog and
+ledger, temporary home); the crash and cap cases fail on the base.
+Upstream status: #156780 added a relauncher for the Startup entry only (hermes_cli/gateway_windows_startup.py:
+any exit 75, a stop generation, an hourly ledger, a decision process per launch). Not ported: the
+task launcher is the one in use here and that design is far larger. Retire 038 when upstream's
+task launcher restarts a crashed gateway.
+Rollback: revert the 038 commit, then `hermes update` or `hermes gateway install` to re-render the launcher.
+
+## HERMES-FORK-037: `updates.branch` decides which branch a plain `hermes update` follows
+
+Rule: with `updates.branch: live` in config.yaml, every plain `hermes update` (`--check` and
+`--stage` too) behaves exactly as if `--branch live` had been typed, whoever runs it. An explicit
+`--branch` or `--channel` wins. The setting belongs to the install, so it is read once, as written, from the
+default root's config.yaml (no managed overlay, no `${VAR}`; the recorded channel is read the same way) and
+`hermes -p other update` follows the same branch. A config that cannot be read, or a value that is not a non-empty string, stops the update before the checkout or gateway is
+touched; it never falls back to `main`. Without the setting nothing changes. One line says what is followed.
+
+Limits: the desktop app passes its own `--branch` (its `updates.json` or `main`), which wins over
+the setting; keep `updates.auto_switch_parked_branch: false` beside it, which makes that update skip
+instead of leaving the branch. The update-available notice does not read the setting: it follows the
+checked-out branch, or a recorded release channel. A null value means "not set", like a missing key, an
+empty config.yaml or none at all: an update started with another HERMES_HOME goes to `main`.
+`--set-channel`, `--install-id`, `--plan`, `--list-venv-holders` and `--activate-stage` never read it.
+
+Approval: Elliot, 2026-12-22. Touchpoints: hermes_cli/main_install_repair.py
+(`_follow_configured_update_branch`), main.py (`cmd_update`, one call), config_defaults.py
+(`updates.branch`). managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root) came with 037
+and now serves only the MCP trust check (tools/mcp_tool_handlers.py). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
+Tests: tests/hermes_cli/test_update_configured_branch.py, test_managed_scope.py (strict read); the configured-branch cases fail on the base.
+Upstream status: fork-only; main-tracking installs are the upstream default.
+Rollback: revert the 037 commit, or remove `updates.branch` from config.yaml.
+
+## HERMES-FORK-036: A held busy batch starts when the conversation goes idle
+
+Behaviour: with `display.busy_input_mode: queue`, a busy batch (FORK-018) still slides its
+`display.busy_text_debounce_seconds` window while the agent works. When the running turn ends
+and nothing else holds the conversation, the window has nothing left to wait for and the batch
+commits at once: one merged turn, same receipt order, merged message ids and batch-number
+reactions. Idle means no adapter session guard and a FIFO drain that ran dry. The drain
+runs every kind of turn (first, queued, automation such as a heartbeat or background-task
+completion, which hold no guard), stays alive while rows are queued and delivers each reply
+before it moves on. Otherwise the window keeps sliding and the batch starts when the last of
+guard and drain ends, never ahead of an earlier queued turn or beside it (the FIFO admission
+still orders it). A drain that pauses (another worker's turn, an unknown outcome) releases
+nothing: its rows still wait, so the window runs its length. A stopping gateway (`_draining`)
+releases nothing either, because admission would refuse the batch: shutdown treats it as before. An ordinary restart waits for idle with admission
+open, so a batch released there runs first. A reserved download still waits: the commit starts the
+turn the moment every member is ready, and if they all fail, the batch behind it is released. The previous turn's final delivery is sent first (guard
+released after it; the drain awaits the reply). `/stop` and `/new` while busy, also during an
+automation turn, discard the held batch as before, so the stopped turn ending releases nothing. An
+idle `/new` right after the release cancels the turn the batch became (the held text is already a
+turn then, so it is not dropped) and cannot run in the new conversation: the reset fences
+uncommitted input and cancels queued rows.
+
+Approval: Elliot, 2026-12-21. Touchpoints: gateway/session_ingress_burst.py
+(`release_idle_burst`, `release_drained_route`), gateway/session_authority.py (`_schedule`:
+done-callback on the drain task), gateway/platforms/base.py (`_release_session_guard`). Docs:
+website/docs/user-guide/messaging/{index,discord}.md. Tests: tests/gateway/test_idle_release_of_held_burst.py
+(replaces test_idle_reset_drops_held_burst.py, which pinned the hold-through-idle behaviour) and
+`test_idle_turn_end_waits_for_a_reserved_download_then_starts_the_whole_batch` and the
+automation-turn tests in test_discord_receipt_reactions.py; the promptness, download and
+automation tests fail on the base.
+Upstream status: upstream holds the full window too, so this is an upstream PR candidate.
+Rollback: revert the 036 commit; windows are then held to their full length again.
+
+## HERMES-FORK-035: Windows gateway starts through its own Scheduled Task
+
+Intent: a gateway started from an agent session is a child of that session's Job
+Object and dies when the session closes; one started by `schtasks /Run` is outside
+it. Rule: when this home's own Scheduled Task is verified and enabled, a start runs
+it. In every other case (no task, Startup entry, disabled, another home or account,
+a customised registration, a missing launcher) the gateway starts directly, as before.
+
+Behaviour: `/Run` is repeated once, because `IgnoreNew` drops it while the previous
+launcher is still exiting. The gateway starts directly only when Windows refused every
+request, never after an accepted or timed-out one, which could start two. When the task
+cannot be read at all, `restart` refuses before it stops anything, and a start with
+the gateway down goes directly with a warning.
+Limits: gateways that an update cannot map to a profile, and a paused gateway whose
+old process is still alive, still use the detached restart watcher.
+
+Priority: the task is registered with priority 4, like a directly started process. The
+template's old value, 7, also means low disk priority: beside one busy program, 250 small
+database reads took over 19 seconds instead of 0.3, the likely cause of the watchdog exit on
+2026-12-22. An older task is not repaired on its own, because the repair deletes the task
+before it creates the new one: run `hermes gateway install`.
+
+Approval: Elliot, 2026-12-20; priority 2026-12-23. Touchpoints: hermes_cli/gateway_windows_launch.py
+(`resolve_task` over `discover_existing_gateway_service`, `launch_gateway`),
+gateway_windows.py (`start`, `restart`, `install --start-now`, Startup fallback),
+update_cmd_windows.py (cold starts, and paused profiles whose old process is gone).
+Tests: tests/hermes_cli/test_gateway_windows_task_launch.py and the task cases in
+test_gateway_job_teardown_live.py, which fail on the base.
+Upstream status: #173665 (first version `7b0a9016313`, geofflosophy); retire when upstream
+ships the same behaviour. Rollback: revert the 035 commit.
+
+## HERMES-FORK-034: Gate gateway heartbeats with a profile script
+
+Approval: Elliot, 2026-12-20, D4.1. Intent: avoid model turns when a local
+condition is false. `/heartbeat every <interval> --gate <script> <prompt>` runs
+a script under `HERMES_HOME/scripts` before each tick, with cron's provisional
+wake contract: exit zero with `{"wakeAgent": false}` as the last non-empty
+stdout line spends the tick silently; any other success appends the scanned
+output (8,000 characters max); a crash, timeout or missing script fails open
+with a fixed note. See the [heartbeat guide](website/docs/user-guide/features/heartbeat.md).
+
+Scope is the messaging gateway only. A gate is set only by an explicitly
+configured gateway admin in a messaging chat; the CLI, TUI, Desktop and local
+chats refuse `--gate` and leave the current heartbeat unchanged. `hermes pause`
+holds the script as well as the turn on both delivery paths. Only the
+gateway poller runs a gate: `HeartbeatManager.due_prompt` never claims a gated
+schedule, so a viewer's `due_prompt` RPC, the classic CLI watchdog and the TUI
+poller cannot run it ungated, and `_heartbeat_poll_watch` does not stand down
+for a viewer when the schedule is gated. `set_gated` is not in the viewer
+`session.automation` call table. The poller starts the script on a dedicated
+thread pool (`cron/scheduler_script.py` caps it at 10 seconds) and claims on a
+later poll. The result is bound to the exact schedule it ran for and expires
+after two poll intervals. The `gate` field of the `heartbeat:<session_id>`
+`state_meta` row (omitted when empty) is read by an external watchdog.
+
+Residual: a classic CLI attached to a local chat whose gated tick the poller
+runs does not paint that turn (it paints only turns it submits). A CLI or TUI
+process outside a gateway never runs a gated schedule. `HeartbeatManager.set`
+now takes `_CLAIM_LOCK` like pause and resume, so a viewer-thread replacement
+cannot be overwritten by a claim, and gateway-thread calls can wait on it.
+
+Windows verification: heartbeat, viewer automation, cron script, slash-command and
+TUI heartbeat suites, 28 files: 281 passed, 17 POSIX/Linux skips, 2 failed
+(`test_authority_automation.py` probes spawn a subprocess whose scrubbed
+environment makes `import asyncio` fail with WinError 10106, before any Hermes
+code runs). `scripts/check` reports the same four failing checks and 46 health
+findings as `origin/live`, none in the changed files.
+
+Upstream status: generic, upstreamable. Rollback: clear gated heartbeats
+before reverting the feature commit. Older versions ignore the gate and would
+run those schedules unconditionally.
+
+## HERMES-FORK-033: Refresh gateway identity on every status write
+
+Intent: a reused `gateway_state.json` must identify the current gateway so
+`expected_home` accepts the launch home and rejects the previous home.
+Approved by Elliot on 2026-12-12. `gateway/status.py` merges the full PID record,
+including `hermes_home` and `pidns` (null on Windows), preserving platform state.
+The restart regression in `tests/gateway/test_status.py` failed on `e5638089ee`
+and passed on `d8b0c5237a` on Windows. Related suites had 100 passes, 3 skips
+and 3 failures (Unix `ps` and two launchd cases). All three also failed on
+unchanged `live` at `e5638089ee`. Linux was not tested.
+Retire when upstream refreshes the same identity fields. To roll back, revert
+the PR #18 merge with `git revert -m 1 <merge-sha>` to undo both the fix
+(`d8b0c5237a`) and its ledger update.
+
 ## HERMES-FORK-032: Windows terminal commands die as a whole tree
 
 Intent: a timed-out or interrupted Windows foreground terminal command never leaves
 descendants running. Approval: Elliot, 2026-12-06 (T3 session), "ship it to live and
 restart", after a recursive `$(...)` outran `taskkill /T` and left 3,273 bash.exe
 (~53 GB) until reboot. Each command spawns suspended into its own job object
-(`local_runtime.processes.spawn_server`) with breakaway disabled. Kill closes the job,
-normal exit releases it with `BREAKAWAY_OK` so `server &` and `gateway ensure` children
-keep running and can launch detached processes.
-Only an unreleased tree dies with the gateway. Background (process registry) kills still use
-`taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
-bug. Rollback: revert the containment PR first, then 8176ea9d36 and 54be72d9e7.
+(`local_runtime.processes.spawn_server`) with breakaway disabled so Git Bash pipelines
+stay contained. Timeout or interrupt closes the job. Normal exit or handoff to the
+background registry releases it with `BREAKAWAY_OK` so surviving children can detach.
+An unmanaged `gateway ensure` launch inside the terminal stays in the job until release.
+Only unreleased trees die with the gateway. Registry kills still use `taskkill /T`.
+Drop this patch when upstream contains Windows foreground pipelines through timeout
+and interrupt and preserves detached launches after release.
+Rollback: revert the containment PR first, then 8176ea9d36 and 54be72d9e7.
 
 ## HERMES-FORK-031: Downscale native images and budget user images
 
@@ -172,7 +357,7 @@ exercised.
 ## HERMES-FORK-005: Discord visual-only response metadata
 
 A bounded transform_gateway_response hook receives the completed agent's live
-model/provider, compressor.last_total_tokens, threshold_tokens and compression_count.
+model/provider, compressor.last_total_tokens and threshold_tokens.
 Only Discord final send/edit and queued responses consume its display string.
 SQLite/JSON, model-facing messages, post-turn observers and cache prefixes keep the
 original answer. Self-authored Discord reply previews and anchored backfill strip
@@ -187,10 +372,7 @@ Touchpoints: `gateway/response_metadata.py` (new: `transform_discord_response`,
 reconciliation using `delivery_response`/`delivery_transformed`);
 `gateway/run_turn_runner.py` (read-only telemetry keys on the turn result);
 `hermes_cli/plugins*.py` (hook registration); Discord adapter strips (`_keep`, reply
-preview). Declined (Elliot, 2026-11-18): fork commit b14784c1d4 (durable
-compaction count) wrote session meta and changed transform_llm_output payloads;
-v0.23.2 telemetry is read live instead, so the footer's compaction count resets when
-the agent is rebuilt. The progress-header percent change (39197b980c) belongs to 017.
+preview). The progress-header percent change (39197b980c) belongs to 017.
 When the body already streamed to a split or `__no_edit__` message, the display-only
 copy cannot be edited in: the turn is marked `already_sent` and that turn's footer is
 dropped rather than re-sending the whole body (review fix; queued lane shares it). A
@@ -243,6 +425,25 @@ v0.23.2 verification: 26 passed across the three account_usage suites.
 
 ## HERMES-FORK-017: One Discord progress message
 
+Startup restore (approval: Elliot, 2026-12-23). Every Discord receipt while the
+gate is closed waits for its turn before showing Working in single-message mode.
+With reactions enabled, even the first receipt gets a queue number (018 limits).
+With reactions disabled there is no early signal. Do not reserve a live burst
+that would intercept the head on replay. Internal turns (boot resume, automation)
+keep their own progress while the gate is closed. At any time only one finished
+turn's message is kept for a waiting input. Limit: outside startup, a second
+automation turn beside a waiting input still shows its own message until it ends.
+The base adapter parks before processing hooks, so only replay claims the input
+and records its outcome. A failed replay or clean shutdown clears waiting marks.
+The queue remains in memory. A crash can leave reactions behind and recovery
+still depends on enabled backfill, scan coverage and claim limits. Gate duration
+and durable FIFO ordering are unchanged.
+Touchpoints: gateway/platforms/base.py, gateway/run_inbound.py, gateway/run_startup.py
+and plugins/platforms/discord/adapter_reactions.py. Tests in
+tests/gateway/test_discord_receipt_reactions.py cover parked and late-flushed
+inputs, internal resume, shutdown, lost adapter and fresh-adapter recovery.
+Rollback: revert the startup receipt changes.
+
 Approved by Elliot on 2026-11-21 (T3 session): consecutive queued Discord turns in
 single_message mode reuse the same Working message. On completion, waiting
 receipt IDs (held/committing bursts and admitted queued input) stage it through the existing
@@ -255,9 +456,27 @@ keeps its existing retention rules. Residual: later progress remains above earli
 since Discord cannot move the original message.
 
 Discord pre-posts Working as a standalone message (never a reply) at receipt before downloads;
-only a turn carrying one of its owned input IDs adopts that same message. A linked, bold
-first-message excerpt heads the progress body, with `+N more` for merged inputs; attachment-only
-inputs show the first filename. A live Queue line shows the queued batch count and up to three
+only a turn carrying one of its owned input IDs adopts that same message. The header reads
+`↪ **[message](<url>)** "excerpt"`, with `+N more` for merged inputs. The link label is always
+the fixed word `message` (Discord refuses masked links whose label holds an emoji or URL and
+ignores escapes inside labels, so user text there printed raw markdown); the excerpt is plain
+text after the link, markup-escaped (`<` too, so mentions/timestamps stay literal). Once per
+message, before clipping, every whitespace-delimited token containing (case-insensitive substring,
+zero-width characters ignored)
+`://`, `www.`, `discord.gg/`, `discord.com/invite` or `discordapp.com/invite` becomes `‹link›`,
+so the header's only link is the jump link; plain substring checks keep long captions linear,
+and a caption that collapses to nothing (whitespace or zero-width only) counts as attachment-only.
+Bare domains without a scheme or `www.` (`example.com/x`) stay plain text: Discord only
+autolinks scheme-prefixed URLs. Attachments are named by MIME kind and count (`photo`,
+`3 photos`, `2 videos`, `file`; mixed kinds `N attachments`), after the caption as ` · photo`;
+the descriptor is never clipped: room for it is reserved before the caption is cut, and it is
+dropped (with its separator) when it cannot fit. A restored turn (no raw message) quotes the
+event text unless ingress replaced it with the no-text placeholder.
+A restored document message shows the descriptor only: caption and document text share a
+delimiter, and the durable native envelope is deliberately not widened to carry the caption.
+Verified 2026-12-20: tests/gateway/test_discord_progress_header.py 40 failed on the prior
+header, 42 passed after (3 failed on the previous round; a 4,000-char caption header went from
+7.7 s to under 4 ms). A live Queue line shows the queued batch count and up to three
 linked previews with the same keycaps as receipt reactions, plus overflow count. Queue merges,
 drops and pickup update the existing throttled compositor; handoff re-points the header to the
 next batch. Atomic header variants shorten queued excerpts before dropping the Queue line,
@@ -363,8 +582,9 @@ This remains fork-specific progress behavior, not a stock-upstream defect.
 
 Discord idle messages keep the existing 0.6s text batch and run immediately, with no
 reactions. Busy same-sender user messages merge across text, images, captions and other
-attachments through the existing sliding busy-burst window. Configure
-`display.busy_text_debounce_seconds: 30` and `display.busy_text_hard_cap_seconds: 3600`.
+attachments through the existing sliding busy-burst window (closed early once the conversation
+goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
+`display.busy_text_hard_cap_seconds: 3600`.
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
 (or drop), preserving receipt order even when downloads complete out of order.
@@ -479,18 +699,6 @@ Residual risk: a message intentionally starting with the word "draft" is never s
 Rollback: revert the 002 commit.
 v0.23.2 verification: test_discord_free_response.py and test_discord_connect.py, 65
 passed, 0 failed, exit 0 (live and recovered dispatch, backfill, reply preview, markers).
-
-## HERMES-FORK-004: Discord auto-thread rate limits
-
-Confirmed thread-create `429` records the parent channel retry deadline and skips
-seed fallback/retry. A fallback `429` removes its false seed when one exists.
-Ordinary transient retries and configured thread settings remain native.
-While a channel cools down, later mentions are skipped silently: at most one
-`auto_create_failed` notice per cooldown window per parent channel (the old fork
-posted one per mention; extra traffic only extends the 429). State lives in
-`plugins/platforms/discord/adapter_thread_cooldown.py` (`AutoThreadCooldown`), not the
-adapter facade. Verification: test_discord_channel_controls.py (10 passed) incl. the
-one-notice-per-window test.
 
 ## HERMES-FORK-012: Semantic titles and Discord rename
 
@@ -712,7 +920,10 @@ Old loaded code cannot stage this lock anyway (its Python 3.11 `uv sync
 Explicit user `/restart` captures the validated pin and uses native drain/Windows
 watcher. Activation refuses changed/dirty revisions or live holders, retains the
 previous installation, rolls back promotion/import/dependency-publication failures and starts the fresh
-native gateway. All post-promotion readiness/import work runs in the fresh promoted
+gateway (`update_pin_stage_recovery.start_gateway`, also used by recovery) through its verified,
+enabled Scheduled Task, so Task Scheduler restarts it after a crash; native `gateway start` runs it
+outside the task, unsupervised until the next logon (upstream #173403). No usable task: native
+start. All post-promotion readiness/import work runs in the fresh promoted
 interpreter, polling exact live PID/code_sha rather than trusting native CLI exit
 status or stale status. Receipt dependencies load before relocation; stage/activate
 steps name previous_sha/target_sha explicitly. Promotion/probe failures roll back;

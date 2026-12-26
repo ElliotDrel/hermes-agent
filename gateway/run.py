@@ -1290,17 +1290,10 @@ def _build_gateway_agent_history(
                     continue
             # Keep user timestamps for the stale-dangerous-confirmation stripper in agent/replay_cleanup.py.
             entry = _build_replay_entry(role, content, msg, preserve_timestamp=(role == "user"))
-            if inject_timestamps and role == "user" and isinstance(content, str) and not is_compaction_scaffolding(msg):
-                rendered = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
-                # Preserve only a sidecar matching the complete rendered message,
-                # optionally followed by the normal context separator. Cleanup
-                # above already invalidated sidecars containing stripped content.
-                sidecar = entry.get("api_content")
-                if rendered != content and sidecar and not (
-                    sidecar == rendered or sidecar.startswith(rendered + "\n\n")
-                ):
-                    entry.pop("api_content", None)
-                entry["content"] = rendered
+            # Replay the original wire text, including Discord notes. Mirrors discard it below.
+            if (inject_timestamps and role == "user" and isinstance(content, str)
+                    and ("api_content" not in entry or msg.get("mirror")) and not is_compaction_scaffolding(msg)):
+                entry["content"] = _render_msg_ts(content, replay_timestamp, tz=_msg_tz)
             if msg.get("mirror"):
                 mirror_src = msg.get("mirror_source", "another session")
                 entry["content"] = f"[Delivered from {mirror_src}] {entry['content']}"

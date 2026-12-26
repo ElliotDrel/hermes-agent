@@ -3782,6 +3782,8 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         if current_guard is None or (guard is not None and current_guard is not guard):
             return
         del self._active_sessions[session_key]
+        from gateway.session_ingress_burst import release_idle_burst
+        release_idle_burst(self, session_key)  # the conversation just went idle
 
     def _session_task_is_stale(self, session_key: str) -> bool:
         """True if the recorded owner task for ``session_key`` has exited. No owner task at all is
@@ -3879,8 +3881,7 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
         task so new messages (and interrupts) can arrive while an agent runs."""
         event._gateway_accepted = False
         if not self._message_handler:
-            # No handler = every inbound silently discarded on an adapter that still polls and sends;
-            # say so once per adapter (#102260).
+            # Report a missing handler once per adapter (#102260).
             if not getattr(self, "_no_message_handler_logged", False):
                 self._no_message_handler_logged = True
                 logger.error("[%s] Dropping inbound message: no gateway message handler is installed on this "
@@ -3909,14 +3910,15 @@ class BasePlatformAdapter(_SessionModelSettingsMixin, ABC):
             return
         from gateway.session_ingress_burst import burst_gate
         behind_burst = await burst_gate(self, event, session_key)  # a serial reader's command waits too
-        # On-entry self-heal: clear a guard whose owner task already exited.
         if session_key in self._active_sessions:
             self._heal_stale_session_lock(session_key)
         if session_key in self._active_sessions or behind_burst:
             await self._handle_message_while_active(event, session_key)
             return
-        # Guard installed synchronously BEFORE the task spawns so a second message can't race in.
-        event._gateway_accepted = self._start_session_processing(event, session_key)
+        # Park before spawning: only replay owns processing hooks and recovery claims.
+        runner = self.gateway_runner
+        parked = getattr(runner, "_startup_restore_in_progress", False) is True and runner._ignore_or_park_inbound(event)
+        event._gateway_accepted = parked or self._start_session_processing(event, session_key)
 
     def _shared_runtime_owns_input(self, event: MessageEvent) -> bool:
         """True when a non-command input belongs to the shared runtime's session authority."""

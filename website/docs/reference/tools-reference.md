@@ -295,6 +295,18 @@ the meantime.
 |------|-------------|----------------------|
 | `todo_list` | Manage your task list for the current session. Use for complex tasks with 3+ steps or when the user provides multiple tasks. Call with no parameters to read the current list. Items may nest: an item's optional `parent` field points at another item's id, making it a subtask — surfaces render the tree indented. | — |
 
+The list holds up to 256 tasks. With `merge: true`, Hermes makes room only
+when needed. It removes the first completed or cancelled task in list order
+that has no remaining children and was omitted from the request. It repeats
+this until the new tasks fit. A finished parent becomes eligible only after
+its last child is gone.
+
+If there is no safe way to fit the whole merge, or a replacement contains
+more than 256 distinct tasks, the call returns an error and leaves the list
+and revision unchanged. Finish or cancel tasks in a separate call before
+retrying, or submit a shorter replacement. Removing tasks from the current
+list leaves earlier conversation records intact.
+
 ## `vision` toolset
 
 | Tool | Description | Requires environment |

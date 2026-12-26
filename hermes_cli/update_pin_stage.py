@@ -303,7 +303,7 @@ def run_stage_command(args, root: Path) -> None:
             # Never rename after a spawn attempt: even a nonzero CLI result or a
             # missing pid file cannot exclude a child still booting from root.
             python = str(candidate_python(root))
-            subprocess.run([python, "-I", "-m", "hermes_cli.main", "gateway", "start"],
+            subprocess.run([python, "-I", "-m", "hermes_cli.update_pin_stage_recovery"],
                            cwd=root.parent, env=env, check=True)
             subprocess.run([python, "-I", "-c",
                             f"from {MODULE} import _verify_started_gateway; "

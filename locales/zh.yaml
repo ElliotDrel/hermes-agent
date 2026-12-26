@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "只有网关管理员才能更改持久化的审批模式。"
   heartbeat:
+    gate_admin_only: "只有明确配置的网关管理员才能设置心跳脚本。"
+    gate_gateway_only: "心跳脚本 (--gate) 仅适用于 Discord 或 Telegram 等网关聊天，不适用于本地 CLI、TUI 或 Desktop 聊天。未做任何更改。"
     unavailable: "心跳不可用（没有会话）。"
     paused: "⏸ 心跳已暂停：{prompt}"
     none_set: "未设置心跳。"
     no_resume: "没有可恢复的心跳。"
     resumed: "▶ 心跳已恢复（每 {interval}）：{prompt}"
     cleared: "✓ 心跳已清除。"
-    usage: "用法：/heartbeat every <间隔> <提示词>  （例如 /heartbeat every 10m 检查 CI）\n其他：/heartbeat status | pause | resume | clear"
+    usage: "用法：/heartbeat every <间隔> [--gate <script>] <提示词>  （例如 /heartbeat every 10m 检查 CI）\n其他：/heartbeat status | pause | resume | clear"
     interval_too_small: "间隔太短——最小为 {min_seconds} 秒。"
-    prompt_required: "用法：/heartbeat every <间隔> <提示词>——提示词不能为空。"
+    prompt_required: "用法：/heartbeat every <间隔> [--gate <script>] <提示词>——提示词不能为空。"
     invalid_prefix: "无效的心跳"
     set: "♥ 心跳已设置（每 {interval}）：{prompt}\n只要此会话空闲且间隔已到，就会作为普通回合触发。仅在网关运行期间有效——持久化调度请使用 `hermes cron`。"
   refine:

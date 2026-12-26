@@ -16,6 +16,7 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 
 from agent.deadline import poll_until
+from hermes_cli.gateway_windows_launch import launch_gateway, resolve_task
 from hermes_cli.update_cmd_common import _best_effort
 
 logger = logging.getLogger("hermes_cli.update_cmd")  # log-record parity with the origin module
@@ -1107,7 +1108,7 @@ def _record_attested_cold_start_profiles(token: dict, running_profiles: set) -> 
 
 
 def _cold_start_attested_profiles(token: dict) -> None:
-    """Spawn each ``cold_start_profiles`` entry under its own HERMES_HOME and consume exactly the
+    """Launch each ``cold_start_profiles`` entry under its own HERMES_HOME and consume exactly the
     generation that authorized it; one profile's failure never aborts the others (#110959)."""
     from hermes_cli import gateway_windows
     from hermes_cli.profiles import get_profile_dir
@@ -1118,9 +1119,7 @@ def _cold_start_attested_profiles(token: dict) -> None:
         home = Path(get_profile_dir(name))
         with _best_effort(f"Could not cold-start Windows gateway profile {name} after update: %s"):
             if not gateway_windows._live_gateway_pids(home=home):  # a concurrent autostart must not be doubled
-                pid = gateway_windows._spawn_detached(home=home)
-                if not pid:
-                    raise RuntimeError("cold-start did not return a process ID")
+                launch_gateway(home)
             ready_pids = gateway_windows._wait_for_gateway_ready(home=home)
             if not ready_pids:
                 raise RuntimeError(f"gateway profile {name} did not become ready")
@@ -1138,7 +1137,7 @@ def _cold_start_attested_profiles(token: dict) -> None:
 
 
 def _cold_start_windows_gateway_after_update(token: dict | None = None) -> bool:
-    """Direct-spawn a detached gateway after update for the ``cold_start_if_installed`` case (installed but down).
+    """Launch a gateway after update for the ``cold_start_if_installed`` case (installed but down).
 
     Idempotent: re-checks nothing is running so a concurrent autostart can't duplicate. A successful Popen
     doesn't prove survival (a job object denying breakaway kills it), so success is gated on the liveness poll.
@@ -1178,12 +1177,10 @@ def _cold_start_windows_gateway_after_update(token: dict | None = None) -> bool:
             logger.debug("Skipping Windows gateway cold-start: Desktop owns gateway lifecycle")
             return True
     with _abort_on_error("Could not cold-start Windows gateway after update"):
-        pid = gateway_windows._spawn_detached()
-    if not pid:
-        raise RuntimeError("Windows gateway cold-start did not return a process ID")
+        launch_gateway()
     ready_pids = gateway_windows._wait_for_gateway_ready()
     if not ready_pids:
-        raise RuntimeError(f"Windows gateway cold-start PID {pid} did not become ready")
+        raise RuntimeError("Windows gateway cold-start did not become ready")
     # The dead attestation has done its job (it authorized this spawn under Desktop ownership). Consume
     # it only now: a spawn that never became ready leaves it in place, so the registered retry still
     # holds its recovery obligation instead of seeing Desktop ownership with no marker and returning
@@ -1370,17 +1367,34 @@ def _resume_windows_services(token: dict) -> None:
         print("\n  ✓ Restarted Windows gateway service(s): " + ", ".join(restarted_services))
 
 
-def _relaunch_paused_gateways(profiles: dict, unmapped: list) -> tuple[dict, list]:
-    """Spawn the restart watcher for each paused profile gateway and unmapped argv; ``(launched
-    profiles, launched unmapped entries)``. Nothing leaves the token here: a watcher only proves a
-    relaunch was scheduled, so every entry stays owed until ITS gateway is verified ready."""
+def _start_paused_profile_task(profile: str, old: dict) -> bool:
+    """The pause already stopped every gateway: a profile whose old process is gone and whose own task is
+    usable starts it here, with no watcher. Anything else (old PID alive, no task) keeps the watcher."""
+    from hermes_cli.profiles import get_profile_dir
+    from hermes_cli.update_pause_record import identity_is_live
+
+    if identity_is_live(old):  # by birth time too: a reused PID is not the old gateway
+        return False
+    home = Path(get_profile_dir(profile))
+    task = _try_call(lambda: resolve_task(home), "Could not read the gateway task of profile %s: %s", profile)
+    if task:
+        launch_gateway(home, task)
+    return bool(task)
+
+
+def _relaunch_paused_gateways(profiles: dict, unmapped: list, identities: dict) -> tuple[dict, list]:
+    """Start each paused profile gateway (its own task, else the restart watcher) and spawn the watcher
+    for each unmapped argv; ``(launched profiles, launched unmapped entries)``. Nothing leaves the token
+    here: a launch only proves a relaunch was requested, so every entry stays owed until ITS gateway is
+    verified ready."""
     with _abort_on_error("Could not load Windows gateway restart helper"):
         from hermes_cli.gateway import launch_detached_gateway_restart_by_cmdline, launch_detached_profile_gateway_restart
 
     # An exception from a launch (incl. bad pid/argv coercion) logs at debug and reads as a failed relaunch.
     launched = {}
     for profile, old_pid in sorted(profiles.items()):
-        if _try_call(lambda p=profile, o=old_pid: launch_detached_profile_gateway_restart(str(p), int(o)),
+        if _try_call(lambda p=profile, o=old_pid: _start_paused_profile_task(str(p), {"pid": int(o), "ct": identities.get(str(o))})
+                     or launch_detached_profile_gateway_restart(str(p), int(o)),
                      "Could not restart Windows gateway profile %s after update: %s", profile):
             launched[str(profile)] = int(old_pid)
     launched_unmapped = []
@@ -1643,7 +1657,7 @@ def _resume_paused_set(token: dict) -> None:
     profiles = dict(token.get("profiles") or {})
     unmapped = list(token.get("unmapped") or [])
     if profiles or any(u.get("argv") for u in unmapped):
-        launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped)
+        launched, launched_unmapped = _relaunch_paused_gateways(profiles, unmapped, token.get("identities") or {})
         if launched or launched_unmapped:
             attempt(lambda: _verify_relaunched_gateways_alive(token, launched, launched_unmapped))
         else:

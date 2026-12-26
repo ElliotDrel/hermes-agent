@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "只有閘道管理員可以變更持久的批准模式。"
   heartbeat:
+    gate_admin_only: "只有明確設定的閘道管理員可以設定心跳腳本。"
+    gate_gateway_only: "心跳腳本 (--gate) 僅適用於 Discord 或 Telegram 等閘道聊天，不適用於本機 CLI、TUI 或 Desktop 聊天。未做任何變更。"
     unavailable: "心跳無法使用（沒有工作階段）。"
     paused: "⏸ 心跳已暫停：{prompt}"
     none_set: "尚未設定心跳。"
     no_resume: "沒有可恢復的心跳。"
     resumed: "▶ 心跳已恢復（每 {interval}）：{prompt}"
     cleared: "✓ 心跳已清除。"
-    usage: "用法：/heartbeat every <interval> <prompt>  （例如 /heartbeat every 10m Check CI）\n其他：/heartbeat status | pause | resume | clear"
+    usage: "用法：/heartbeat every <interval> [--gate <script>] <prompt>  （例如 /heartbeat every 10m Check CI）\n其他：/heartbeat status | pause | resume | clear"
     interval_too_small: "間隔太短 — 最小為 {min_seconds} 秒。"
-    prompt_required: "用法：/heartbeat every <interval> <prompt> — 必須提供提示。"
+    prompt_required: "用法：/heartbeat every <interval> [--gate <script>] <prompt> — 必須提供提示。"
     invalid_prefix: "無效的心跳"
     set: "♥ 心跳已設定（每 {interval}）：{prompt}\n只要此工作階段閒置且間隔已到，就會以一般回合觸發。僅在閘道執行期間有效 — 需要持久排程請使用 `hermes cron`。"
   refine:

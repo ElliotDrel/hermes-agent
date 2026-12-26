@@ -118,3 +118,19 @@ def test_goal_draft_drafts_on_the_gateway(cli, monkeypatch):
     assert lines == ['Drafting completion contract…']
     assert result.output.startswith('⊙ Goal set (20-turn budget): ship the API') and result.kickoff
     assert mgr.state.goal == 'ship the API'
+
+
+def test_cli_refuses_a_gate_and_changes_nothing(cli, monkeypatch):
+    from hermes_cli.cli_commands_mixin import CLICommandsMixin
+    from hermes_cli.heartbeat import HeartbeatManager
+
+    printed = []
+    monkeypatch.setattr("hermes_cli.cli_commands_mixin._cp", lambda *lines: printed.extend(lines))
+    started = []
+    monkeypatch.setattr(cli.cli, "_start_heartbeat_watchdog", lambda: started.append(1))
+    hb = cli.cli._get_heartbeat_manager()
+    hb.set("existing", 60)
+    CLICommandsMixin._heartbeat_set(cli.cli, hb, '10m --gate ci.py Check main')
+    assert any("only in gateway chats" in line for line in printed) and not started
+    state = HeartbeatManager("sid-1").state
+    assert (state.prompt, state.gate) == ("existing", "")

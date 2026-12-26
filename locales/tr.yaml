@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "Kalıcı onay modunu yalnızca gateway yöneticileri değiştirebilir."
   heartbeat:
+    gate_admin_only: "Heartbeat betiğini yalnızca açıkça yapılandırılmış bir gateway yöneticisi ayarlayabilir."
+    gate_gateway_only: "Heartbeat betikleri (--gate) yalnızca Discord veya Telegram gibi gateway sohbetlerinde çalışır; yerel CLI, TUI veya Desktop sohbetinde çalışmaz. Hiçbir şey değiştirilmedi."
     unavailable: "Heartbeat kullanılamıyor (oturum yok)."
     paused: "⏸ Heartbeat duraklatıldı: {prompt}"
     none_set: "Ayarlı heartbeat yok."
     no_resume: "Sürdürülecek heartbeat yok."
     resumed: "▶ Heartbeat sürdürüldü (her {interval}): {prompt}"
     cleared: "✓ Heartbeat temizlendi."
-    usage: "Kullanım: /heartbeat every <interval> <prompt>  (örn. /heartbeat every 10m CI'ı kontrol et)\nAyrıca: /heartbeat status | pause | resume | clear"
+    usage: "Kullanım: /heartbeat every <interval> [--gate <script>] <prompt>  (örn. /heartbeat every 10m CI'ı kontrol et)\nAyrıca: /heartbeat status | pause | resume | clear"
     interval_too_small: "Aralık çok küçük — en az {min_seconds} sn olmalı."
-    prompt_required: "Kullanım: /heartbeat every <interval> <prompt> — istem zorunludur."
+    prompt_required: "Kullanım: /heartbeat every <interval> [--gate <script>] <prompt> — istem zorunludur."
     invalid_prefix: "Geçersiz heartbeat"
     set: "♥ Heartbeat ayarlandı (her {interval}): {prompt}\nBu oturum boştayken ve aralık dolduğunda normal bir tur olarak tetiklenir. Gateway çalıştığı sürece yaşar — kalıcı zamanlamalar için `hermes cron` kullanın."
   refine:

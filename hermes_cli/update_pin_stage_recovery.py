@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 # The watcher fires activation once the drain deadline passes, even when the gateway is
@@ -46,9 +47,32 @@ def recover_gateway(root: Path, *, wait_s: float = 0.0) -> None:
     if get_running_pid() or not root.exists():
         return
     try:
-        recovered = subprocess.run([str(candidate_python(root)), "-m", "hermes_cli.main", "gateway", "start"],
+        recovered = subprocess.run([str(candidate_python(root)), "-m", "hermes_cli.update_pin_stage_recovery"],
                                    cwd=root.parent, env=clean_env(PYTHONPATH=str(root)))
         record_step("activation_recovery_start", recovered.returncode == 0,
                     "native start attempted; inspect gateway status")
     except OSError as recovery_error:
         record_step("activation_recovery_start", False, str(recovery_error))
+
+
+def start_gateway() -> None:
+    """Start this interpreter's install's gateway through its verified Scheduled Task when one is
+    registered and enabled, so Task Scheduler's restart-on-failure supervises it; native
+    ``gateway start`` spawns it outside the task, unsupervised until the next logon (#173403)."""
+    from hermes_cli.gateway_runtime_service import (
+        RuntimeStartError, discover_existing_gateway_service, start_existing_gateway_service)
+    from hermes_constants import get_hermes_home
+    deadline = time.monotonic() + 30
+    try:
+        service = discover_existing_gateway_service(get_hermes_home(), deadline=deadline)
+        if service is not None:
+            start_existing_gateway_service(service, deadline=deadline)
+            return
+    except (RuntimeStartError, TimeoutError) as exc:
+        print(f"Gateway service start unavailable ({exc}); using native gateway start.", file=sys.stderr)
+    isolated = ["-I"] if sys.flags.isolated else []
+    subprocess.run([sys.executable, *isolated, "-m", "hermes_cli.main", "gateway", "start"], check=True)
+
+
+if __name__ == "__main__":
+    start_gateway()

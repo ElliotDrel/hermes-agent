@@ -4,6 +4,7 @@ Execution means entering the gateway's agent runner after turn preparation,
 not reserving an adapter slot, successful model completion, or outbound delivery.
 The done callback retains the watch's profile ContextVars and manager claim.
 """
+import asyncio
 import logging
 
 logger = logging.getLogger("gateway.run")
@@ -62,7 +63,7 @@ async def admit_heartbeat(runner, adapter, source, session_id, route):
            or row['payload'].get('local_automation_v1', {}).get('heartbeat') for row in pending):
         return
     manager = HeartbeatManager(session_id)
-    prompt = manager.due_prompt()
+    prompt = manager.poll_due_prompt(runner, route, asyncio.get_running_loop())
     if prompt is None:
         return
     state = manager.state

@@ -2,8 +2,8 @@
 
 Mirrors the ``launchd_*`` / ``systemd_*`` contract. ``schtasks /Create /XML`` (an InteractiveToken +
 LeastPrivilege principal) runs at the CURRENT USER's next logon without elevation. Manual starts and
-``install --start-now`` use the direct hidden-console launcher instead of ``schtasks /Run`` so
-start/restart behavior is consistent.
+``install --start-now`` run this home's verified, enabled task (``gateway_windows_launch``) so the
+gateway outlives the shell that started it; otherwise they use the direct hidden-console launcher.
 """
 
 from __future__ import annotations
@@ -34,6 +34,8 @@ from hermes_cli._subprocess_compat import (
     windows_hide_flags,
 )
 from hermes_cli._startup_fast import project_root_str
+from hermes_cli.gateway_windows_crash_relaunch import run_lines
+from hermes_cli.gateway_windows_launch import TaskUnreadable, launch_gateway, resolve_task
 
 logger = logging.getLogger(__name__)
 
@@ -459,10 +461,7 @@ def _build_gateway_vbs_script(python_path: str, working_dir: str, hermes_home: s
         f"  env.Item({q('PYTHONPATH')}) = {q(static_pythonpath)}",
         "End If",
         f"sh.CurrentDirectory = {q(working_dir)}",
-        # Window style 0 = hidden; bWaitOnReturn True: wscript lives as long as the gateway and exits
-        # with its code, so the task's RestartOnFailure sees a gateway that died (#146976). A launcher
-        # that returned at once ended the task "successfully" before the gateway could ever fail.
-        f"code = sh.Run({q(command_line)}, 0, True)",
+        *run_lines(q(command_line), hermes_home),  # waits; relaunches after a recorded watchdog crash
         _LAUNCHER_FATAL_CONFIG_EXIT,
         _launcher_owned_exit_line(hermes_home),
         "WScript.Quit code",
@@ -604,9 +603,8 @@ def _resolve_task_user() -> str | None:
 
 def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | None) -> str:
     """Task Scheduler XML with safe long-running defaults. ``launcher_path`` is the console-less
-    ``.vbs`` run via ``wscript.exe`` (see ``_build_gateway_vbs_script`` for why not cmd.exe).
-
-    See #45599.
+    ``.vbs`` run via ``wscript.exe`` (see ``_build_gateway_vbs_script`` for why not cmd.exe). See #45599.
+    Priority 4 matches a direct start; the default 7 also means low disk priority, which stalls database reads.
     """
     user_principal = f"\n      <UserId>{escape(user)}</UserId>" if user else ""
     return f"""<?xml version="1.0" encoding="UTF-16"?>
@@ -643,7 +641,7 @@ def _build_scheduled_task_xml(task_name: str, launcher_path: Path, user: str | N
     <RunOnlyIfIdle>false</RunOnlyIfIdle>
     <WakeToRun>false</WakeToRun>
     <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>
-    <Priority>7</Priority>
+    <Priority>4</Priority>
     <RestartOnFailure>
       <Interval>{_TASK_RESTART_INTERVAL}</Interval>
       <Count>{_TASK_RESTART_COUNT}</Count>
@@ -673,7 +671,7 @@ def _install_scheduled_task(task_name: str, script_path: Path) -> tuple[bool, st
     launcher_path = script_path.with_suffix(".vbs")   # the task launches the console-less .vbs
     xml_path = launcher_path.with_suffix(".task.xml")
     xml_path.write_text(_build_scheduled_task_xml(task_name, launcher_path, user), encoding="utf-16", newline="")
-    # Immediate manual starts use _spawn_detached(). See #45599.
+    # Immediate manual starts run this task when it is verified and enabled (gateway_windows_launch).
     # The XML alone carries the principal: adding /RU /NP on top of /XML makes schtasks register an
     # S4U logon that an elevated install runs at High integrity in session 0 (#152218).
     try:
@@ -962,14 +960,13 @@ def _report_already_running(running_pids: list[int]) -> None:
 
 
 def _start_or_report_running(running_pids: list[int] | None = None) -> None:
-    """Spawn the gateway unless one is already running for this profile."""
+    """Launch the gateway unless one is already running for this profile."""
     if running_pids is None:
         running_pids = _gateway_pids()
     if running_pids:
         _report_already_running(running_pids)
     else:
-        _spawn_detached()
-        _report_gateway_start("direct spawn")
+        _report_gateway_start(launch_gateway())
 
 
 def _install_startup_fallback(script_path: Path, start_now: bool, detail: str) -> None:
@@ -1785,7 +1782,7 @@ def status(deep: bool = False) -> None:
 
 
 def start() -> None:
-    """Start the gateway using the canonical detached Windows launch path."""
+    """Start the gateway: through its own Scheduled Task when usable, else detached."""
     _assert_windows()
     _print_start_attestation_warning()   # once: the LAST start's ✓ turned out to be false
     running_pids = _gateway_pids()
@@ -1817,10 +1814,7 @@ def start() -> None:
     elif is_task_registered():
         reconcile_scheduled_task(get_task_name())   # like systemd's regenerate-on-stale before a start
 
-    # Manual starts use the same console-less direct spawn as restart() and install --start-now;
-    # Scheduled Task / Startup entries are only login persistence.
-    _spawn_detached()
-    _report_gateway_start("direct spawn")
+    _report_gateway_start(launch_gateway())  # through this home's verified, enabled task, else a direct spawn
 
 
 def _drain_gateway_pid(pid: int, drain_timeout: float) -> bool:
@@ -1975,6 +1969,10 @@ def restart() -> None:
     replaces it when it exits (a silent outage). Fails loudly on either side."""
     _assert_windows()
 
+    try:
+        resolve_task()
+    except TaskUnreadable as exc:  # not a RuntimeError: ``gateway restart`` answers those with a stop and a foreground run
+        raise SystemExit(f"✗ {exc} Nothing was stopped; check Task Scheduler and retry.") from None
     stop()
 
     if not _wait_for_gateway_absent(timeout_s=30.0):

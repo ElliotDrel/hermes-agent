@@ -108,6 +108,8 @@ def _load_managed_file(name: str, cache: dict[str, tuple], parse, *, strict: boo
     if managed_dir is None:
         return {}
     parsed = _cached_read(managed_dir / name, cache, parse, strict=strict)
+    if strict and parsed is not None and not isinstance(parsed, dict):
+        raise ValueError(f"{managed_dir / name}: top level must be a mapping, got {type(parsed).__name__}")
     return parsed if isinstance(parsed, dict) else {}
 
 

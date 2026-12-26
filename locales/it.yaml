@@ -925,15 +925,17 @@ gateway:
   approvals:
     admin_only: "Solo gli admin del gateway possono cambiare la modalità di approvazione persistente."
   heartbeat:
+    gate_admin_only: "Solo un amministratore del gateway configurato esplicitamente può impostare uno script di heartbeat."
+    gate_gateway_only: "Gli script di heartbeat (--gate) funzionano solo nelle chat del gateway come Discord o Telegram, non in una chat locale CLI, TUI o Desktop. Non è stato modificato nulla."
     unavailable: "Heartbeat non disponibili (nessuna sessione)."
     paused: "⏸ Heartbeat in pausa: {prompt}"
     none_set: "Nessun heartbeat impostato."
     no_resume: "Nessun heartbeat da riprendere."
     resumed: "▶ Heartbeat ripreso (ogni {interval}): {prompt}"
     cleared: "✓ Heartbeat rimosso."
-    usage: "Uso: /heartbeat every <interval> <prompt>  (es. /heartbeat every 10m Controlla la CI)\nInoltre: /heartbeat status | pause | resume | clear"
+    usage: "Uso: /heartbeat every <interval> [--gate <script>] <prompt>  (es. /heartbeat every 10m Controlla la CI)\nInoltre: /heartbeat status | pause | resume | clear"
     interval_too_small: "Intervallo troppo breve — il minimo è {min_seconds}s."
-    prompt_required: "Uso: /heartbeat every <interval> <prompt> — il prompt è obbligatorio."
+    prompt_required: "Uso: /heartbeat every <interval> [--gate <script>] <prompt> — il prompt è obbligatorio."
     invalid_prefix: "Heartbeat non valido"
     set: "♥ Heartbeat impostato (ogni {interval}): {prompt}\nSi attiva come turno normale ogni volta che questa sessione è inattiva e l'intervallo è trascorso. Dura finché il gateway è in esecuzione — usa `hermes cron` per pianificazioni durevoli."
   refine:

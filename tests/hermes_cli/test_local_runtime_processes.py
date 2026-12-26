@@ -143,6 +143,28 @@ def test_owner_exit_kills_router_tree_not_external(tmp_path, stop_mode, nested):
 
 
 @pytest.mark.platforms("windows")
+def test_released_child_can_launch_a_detached_process():
+    from hermes_cli._subprocess_compat import windows_detach_flags
+    from hermes_cli.local_runtime.processes import spawn_server
+
+    # Assign the interpreter itself, bypassing any venv launcher. Gate the spawn on release.
+    code = (
+        "import subprocess, sys; sys.stdin.read(1); "
+        f"subprocess.run([sys.executable, '-c', 'pass'], creationflags={windows_detach_flags()}, check=True)"
+    )
+    proc, job = spawn_server([sys._base_executable, "-c", code], stdin=subprocess.PIPE)
+    try:
+        job.release()
+        proc.communicate(b"x", timeout=10)
+        assert proc.returncode == 0
+    finally:
+        job.close()
+        if proc.poll() is None:
+            proc.kill()
+        proc.wait(timeout=5)
+
+
+@pytest.mark.platforms("windows")
 @pytest.mark.parametrize('failure', ['assign', 'resume', 'popen', 'configure'])
 def test_failed_setup_never_runs_child_and_releases_handles(tmp_path, monkeypatch, failure):
     import ctypes

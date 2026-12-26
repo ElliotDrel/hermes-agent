@@ -172,3 +172,19 @@ def test_abandon_fire_never_overwrites_a_concurrent_pause(hermes_home):
     HeartbeatManager(key).pause()  # lands between the claim and the failed dispatch
     assert driver.abandon_fire() is False
     assert load_heartbeat(key).status == "paused" and load_heartbeat(key).fire_count == 1
+
+
+def test_tui_poller_never_runs_a_gated_heartbeat(server, session):
+    """A gate only runs in the gateway poller: the TUI's own tick leaves the schedule untouched."""
+    from hermes_cli.heartbeat import HeartbeatManager, load_heartbeat, save_heartbeat
+
+    sid, key, s = session
+    state = HeartbeatManager(key).set_gated("report backend health", 60, "health.py")
+    state.created_at = time.time() - 3600
+    save_heartbeat(key, state)
+    submitted = []
+    p_submit, p_emit = _submits(server, lambda *a, **kw: submitted.append(a) or True)
+    with p_submit, p_emit:
+        server._maybe_fire_tui_heartbeat_tick(sid, s)
+    assert not submitted and s["running"] is False
+    assert load_heartbeat(key).fire_count == 0

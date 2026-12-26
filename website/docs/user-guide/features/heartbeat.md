@@ -32,12 +32,39 @@ Rule of thumb: if the recurring prompt needs the conversation's context, use `/h
 | Command | What it does |
 |---|---|
 | `/heartbeat every <interval> <prompt>` | Set (or replace) the session's heartbeat. Intervals: `90s`, `10m`, `2h`, `1d` (minimum 60s). |
+| `/heartbeat every <interval> --gate <script> <prompt>` | Gateway chats only: run a script before each tick; the turn is skipped when the script prints `{"wakeAgent": false}`. |
 | `/heartbeat` or `/heartbeat status` | Show the heartbeat, its interval, and time to next fire. |
 | `/heartbeat pause` | Stop firing without clearing. |
 | `/heartbeat resume` | Resume (re-anchors the timer — no instant stale fire). |
 | `/heartbeat clear` | Remove the heartbeat. |
 
 `/hb` is an alias. Works on the CLI, the TUI / Desktop app, and gateway platforms (on Slack, use `/hermes heartbeat …`).
+
+## Skip turns with a gate script (gateway chats)
+
+To check a build every five minutes and wake the conversation only when a result is available, save this as `scripts/build.py` under the owning profile's Hermes home:
+
+```python
+from pathlib import Path
+
+result = Path(__file__).with_name("build-result.txt")  # next to this script
+if not result.is_file():
+    print('{"wakeAgent": false}')
+    raise SystemExit(0)
+print(result.read_text(encoding="utf-8"))
+```
+
+```
+/heartbeat every 5m --gate build.py Summarize the build result and clear this heartbeat
+```
+
+Gates work only in messaging-gateway chats (Discord, Telegram, …), and only an explicitly configured gateway admin can set one. The CLI, TUI and Desktop refuse `--gate` and leave the current heartbeat unchanged; an ungated `/heartbeat` works everywhere as before. Use a single-token path under the owning profile's `scripts/` directory, and only trusted scripts. The [cron script runner](./cron) applies its interpreter, environment and redaction rules. Heartbeats cap execution at 10 seconds or the configured cron timeout, whichever is shorter, and the script never blocks the gateway.
+
+- Exit `0` with `{"wakeAgent": false}` as the last non-empty stdout line spends the tick silently. No model call runs and there is no immediate retry.
+- Any other successful output starts a normal user turn with up to 8,000 characters of redacted stdout appended, including any `wakeAgent: true` line. Empty stdout also starts a turn.
+- A nonzero exit, crash, missing or blocked script, launch failure or timeout starts the turn with a fixed error note. Script diagnostics stay out of the prompt; the gateway log records the reason, and the script's own output only at debug level. Output blocked by cron's injection scanner is replaced with the same note.
+
+`/heartbeat status` shows the gate. The count (`fire_count`) includes silent skips. The gateway poller starts the script on a due tick and acts on the result at a later poll; a result more than two poll intervals old, or for a schedule that has since changed, is discarded and the script runs again before a tick is spent. A viewer (TUI or Desktop) attached to the session never runs a gated tick: the gateway still does, once, with its gate. While `hermes pause` is on, the script does not run and the tick stays due. The gate follows the session through compression. Set a new heartbeat without `--gate` to remove the condition.
 
 ## Behavior details
 
@@ -48,7 +75,7 @@ Rule of thumb: if the recurring prompt needs the conversation's context, use `/h
 - **Cache-safe.** The injected prompt is an ordinary user message. No system-prompt mutation, no toolset change.
 - **Gateway recovery.** Startup restores active heartbeats using the current persisted conversation and thread routing, in the owning profile. Each poll retries recovery after temporary storage failures or adapter downtime; paused and cleared heartbeats and suspended conversations do not restart. No new chat message is required.
 - **Persistence and conversation boundaries.** State lives in `SessionDB.state_meta` keyed by `heartbeat:<session_id>` and follows context-compression session rotations. In the messaging gateway, leaving a conversation through reset, switch, or suspension clears its heartbeat; resuming that archived conversation does not resurrect it. Firing requires the owning process (CLI session or gateway) to be running. An already-admitted gateway tick is checked again after session resolution and before agent execution: it may follow a compression child, but cannot carry its old instruction into a reset or switched conversation.
-- **Execution accounting.** The gateway reserves a due tick at adapter admission. If that exact attempt ends before entering the agent runner (including cancellation or a routing, authorization, emergency-stop, or preparation rejection), it refunds the tick unless the schedule has since changed. Once the agent runner is entered, the fire remains counted even if execution fails or is interrupted. This count is **not** proof of a successful model response or outbound delivery; abrupt process death can prevent the refund callback.
+- **Execution accounting.** The gateway reserves a due tick after any gate check and before admitting the turn. If that exact attempt ends before entering the agent runner (including cancellation or a routing, authorization, emergency-stop, or preparation rejection), it refunds the tick unless the schedule has since changed. Once the agent runner is entered, the fire remains counted even if execution fails or is interrupted. This count is **not** proof of a successful model response or outbound delivery; abrupt process death can prevent the refund callback.
 - **Quiet when there is nothing to say (gateway).** A scheduled heartbeat turn may end with a bare silence marker (`NO_REPLY` / `[SILENT]`): the gateway sends nothing, unlike a human message that returns only a marker (that still gets the visible "try again" notice). While the heartbeat works, no typing indicator, tool-progress, streamed draft or "still working" bubble is posted, and a result it does deliver is routed to the chat/topic without quoting the message that set the heartbeat. Approval prompts and failures stay visible.
 - **Don't-invent-work guard.** The injected prompt tells the agent to reply briefly and stop when nothing meaningful changed, so an idle heartbeat doesn't generate busywork.
 
