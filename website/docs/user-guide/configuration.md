@@ -253,7 +253,7 @@ updates:
 
 `branch` makes a plain `hermes update` follow that branch, as if `--branch` had been typed; `--branch` and `--channel` still win. `null` (the default) means not set. It is read from the default Hermes root's `config.yaml` (not a profile's), and an unreadable config or a value that is not non-empty text stops the update rather than falling back to `main`.
 
-This fork always creates and verifies a [private full backup](../getting-started/updating.md#full-pre-update-backup---backup) before applying an update. Legacy `updates.pre_update_backup` and `updates.backup_keep` settings have no effect.
+This fork always creates and verifies a [private full backup](../getting-started/updating.md#full-pre-update-backup---backup) before applying an update. Neither `updates.pre_update_backup` nor `updates.backup_keep` can disable or prune this archive. `updates.pre_update_backup: off` still disables Desktop’s separate emergency `state.db` snapshot.
 
 Point-in-time copies of `config.yaml` itself (taken before `hermes setup` rewrites it, before `hermes migrate` edits it, every time the file parses successfully, and when it fails to parse) go to `backups/config/config.yaml.<reason>.<timestamp>`. Identical repeats are skipped and only the newest five per reason are kept, so they never pile up beside `config.yaml`. If `config.yaml` is broken, Hermes serves the newest `good` copy instead of built-in defaults and warns on every start until the YAML is fixed; the broken file is never modified.
 

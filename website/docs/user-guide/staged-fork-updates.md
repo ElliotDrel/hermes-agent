@@ -40,7 +40,7 @@ The marker stays in place through sync and data verification. If verification is
 keep both trees, the marker and the private archive intact. Review `verification.txt`
 and reconcile any discrepancies privately. Retry the same activation token from outside
 both trees using the candidate interpreter before promotion or the installed interpreter
-after promotion. A missing publication receipt or changed revision blocks the retry.
+after promotion. A missing recovery record or changed revision blocks the retry.
 After promotion, a locked marker keeps the gateway stopped even if comparison
 succeeded. Retry activation once the marker can be removed. The retry checks
 the original archive again before permitting launch. A
@@ -86,7 +86,7 @@ it never keeps a private temp-folder DACL.
   own approval. Neither request grants installation, stop or restart permission.
 - Ordinary CLI `hermes update` retains its existing native behavior.
 - `--no-gateway-restart` is **not staging**: it still changes active source/deps
-  and Windows preflight can stop/drain holders. Do not use it for inert preparation.
+  and Windows preflight can stop/drain holders. Stop gateways and database writers before using it.
 
 ## Supported ownership and limitations
 
