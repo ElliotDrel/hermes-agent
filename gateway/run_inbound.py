@@ -700,7 +700,10 @@ class GatewayInboundMixin(
         burst the receiving adapter still holds is the old chat's, so it never becomes a turn after
         the command (#81370). A refused or hook-denied command leaves the caller's input alone."""
         if (adapter := self._intake_adapter_for(event.source)) is not None:
-            adapter._discard_text_debounce(adapter._event_session_key(event))
+            key = adapter._event_session_key(event)
+            adapter._discard_text_debounce(key)
+            if stop_retries := getattr(adapter, "stop_pending_retries", None):
+                stop_retries(key)
 
     async def _hm_stop_owner_turn(self, _quick_key: str) -> None:
         """Messaging /stop and /new (busy, idle or confirmed) act on the authority's turn, as main
