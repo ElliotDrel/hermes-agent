@@ -36,7 +36,6 @@ from gateway.platforms.base import (
 )
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.session import SessionSource, build_session_key
-from tests.waiting import async_wait_until
 
 
 def _make_event(
@@ -234,33 +233,17 @@ async def test_debounced_replies_to_different_messages_keep_each_reply():
         event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
         return event
 
-    for event in (_make_event("one"), reply("two", "x"), reply("three", "y"), reply("four", "x")):
+    first = _make_event("one")
+    first.reply_to_text = "orphaned quote without an ID"
+    for event in (first, reply("two", "x"), reply("three", "y"), reply("four", "x")):
         await adapter.handle_message(event)
     assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
     pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
+    assert pending.message_ids() == ["msg-one", "msg-two", "msg-four"]
     assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo\nfour", "x", "quoted x")
     assert await adapter._flush_text_debounce_now(session_key) is True
     queued = adapter._pending_messages[session_key]
     assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
-
-
-@pytest.mark.asyncio
-async def test_idle_text_batch_keeps_each_reply():
-    """The short batch of an idle chat follows the same rule: a plain message joined by a reply takes
-    its quote, and a reply to another message is dispatched after it, as its own turn."""
-    adapter = _make_adapter()
-    adapter._text_batch_delay_seconds, adapter._pending_text_batches, adapter._pending_text_batch_tasks = 0.01, {}, {}
-    dispatched = []
-
-    async def dispatch(event):
-        dispatched.append((event.text, event.reply_to_message_id, event.reply_to_text))
-    adapter._dispatch_text_batch = dispatch
-    for text, target in (("one", None), ("two", "x"), ("three", "y")):
-        event = _make_event(text)
-        event.reply_to_message_id, event.reply_to_text = target, target and f"quoted {target}"
-        adapter._enqueue_text_event(event)
-    await async_wait_until(lambda: len(dispatched) == 2, timeout=5, what="both batches dispatched")
-    assert dispatched == [("one\ntwo", "x", "quoted x"), ("three", "y", "quoted y")]
 
 
 @pytest.mark.asyncio
@@ -279,7 +262,7 @@ async def test_debounced_turns_that_fit_nowhere_wait_in_arrival_order():
         return event
 
     for event in (message("about x", "u1", "x"), message("about y", "u1", "y"),
-                  message("mine", "u2"), message("about z", "u1", "z")):
+                  message("mine", "u2"), message("about z", "u1", "z"), message("more", "u1", "z")):
         await adapter.handle_message(event)
     turns = []
     for _ in range(5):  # each turn's exit: flush the buffer if it fits, then the drain takes the slot
@@ -287,8 +270,10 @@ async def test_debounced_turns_that_fit_nowhere_wait_in_arrival_order():
         if (turn := adapter._pending_messages.pop(session_key, None)) is None:
             break
         turns.append((turn.text, turn.source.user_id, turn.reply_to_text))
+        if turn.reply_to_message_id == "z":
+            assert turn.message_ids() == ["msg-about z", "msg-more"]
     assert turns == [("about x", "u1", "quoted x"), ("about y", "u1", "quoted y"),
-                     ("mine", "u2", None), ("about z", "u1", "quoted z")]
+                     ("mine", "u2", None), ("about z\nmore", "u1", "quoted z")]
 
 
 @pytest.mark.asyncio

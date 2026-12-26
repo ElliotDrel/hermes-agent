@@ -103,6 +103,32 @@ IDS = list(range(2001, 2009))  # a caption image plus seven image messages
 
 
 @pytest.mark.asyncio
+async def test_idle_discord_batch_splits_only_on_conflicting_quotes(tmp_path):
+    from gateway.platforms.base import _reply_anchor_for_event
+
+    board = Board()
+    adapter = _adapter(board)
+    adapter._text_batch_delay_seconds = 0.01
+    dispatched = []
+
+    async def dispatch(event):
+        dispatched.append(event)
+
+    adapter._dispatch_text_batch = dispatch
+    for mid, target, quote in [(1, None, None), (2, 'x', 'quoted x'), (3, 'image', None), (4, 'y', 'quoted y')]:
+        event = _event(adapter, board, tmp_path, mid, f'text {mid}')
+        event.reply_to_message_id, event.reply_to_text = target, quote
+        adapter._enqueue_text_event(event)
+    await async_wait_until(lambda: len(dispatched) == 2, timeout=5, what='both Discord batches')
+    first, second = dispatched
+    assert (first.message_ids(), first.reply_to_message_id, first.reply_to_text) == (['1', '2', '3'], 'x', 'quoted x')
+    assert (second.message_ids(), second.reply_to_message_id, second.reply_to_text) == (['4'], 'y', 'quoted y')
+    assert _reply_anchor_for_event(first) == '3'
+    first.reply_anchor_override = 'chosen'
+    assert _reply_anchor_for_event(first) == 'chosen'
+
+
+@pytest.mark.asyncio
 async def test_busy_burst_shares_number_and_keeps_identity(monkeypatch, tmp_path):
     from gateway.platforms.base import _reply_anchor_for_event
     from gateway.run import GatewayRunner

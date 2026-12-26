@@ -582,11 +582,14 @@ during preparation join it. The idle batch closes as soon as all members are rea
 the existing hard cap on membership. Commands such as `/stop` and the missed-message scan
 bypass the live predecessor wait.
 
-If a Discord image is missing, the batch is refused and the sender is asked to resend the
-photos and caption together. A successful notice covers the batch's IDs for recovery.
+After the authenticated read, Discord's existing guarded URL fallback can still supply the
+bytes. If an image is unavailable, refuse the entire reserved group and ask once for all
+photos and accompanying messages. A separate group keeps its place. When missed-message
+recovery is enabled, a successful notice records the refused group's IDs for recovery.
 The download budget is 120 seconds per message containing images, including retries and
 other attachments. An uncached CDN URL is insufficient for native admission. A missing
-local file or a batch above the native media size cap also warrants a resend notice.
+local file or a batch above the native media size cap gets a capture-specific resend notice.
+Trust and role refusals stay generic.
 
 The first message of an idle chat starts in the background, so a burst sent after it also waits
 until that first message is queued. Without this, `display.busy_text_debounce_seconds: 0`
@@ -595,26 +598,30 @@ lets the second message be queued first. Adapters with a serial receive loop are
 Limits include images identified by Discord MIME type, messages already received before
 handover, and a working connection for the notice. Preparation remains in memory.
 Approval for ordering, 2026-12-23. Touchpoints include plugins/platforms/discord/{adapter,
-adapter_reactions}.py and gateway/{session_ingress,session_ingress_burst,platforms/base}.py.
+adapter_reactions}.py and gateway/{session_ingress,session_ingress_media,session_ingress_burst,platforms/base}.py.
 Tests in tests/gateway/test_discord_intake_order.py cover ordered bytes, waiting text,
-partial downloads, refusal and retry. Roll back by reverting the 042 changes together.
+partial downloads, refusal and retry. Retire together once upstream orders overlapping
+intake and refuses incomplete photo groups before admission.
 
 ## HERMES-FORK-018: Discord receipt acknowledgement and merged-message identity
 
 Discord idle messages keep the existing 0.6s text batch and run immediately, with no
 reactions, in send order (FORK-042). Busy same-sender user messages merge across text, images, captions and other
 attachments through the existing sliding busy-burst window (closed early once the conversation
-goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
+goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 15` and
 `display.busy_text_hard_cap_seconds: 3600`.
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
 (or drop), preserving receipt order even when downloads complete out of order.
 A merged turn keeps one quote (`reply_to_*`), so replies to different messages become separate turns
 in order, and a plain message joined by a reply takes its quote. Ported from upstream a577a59ab5d and
-766d491e9ae (drop our copies when upgrading past them). Fork part: the batch and its number are chosen on
+766d491e9ae, with 85a11fa257f, 467c1f492bb and 0dc620c49e1 for the runner-less fallback.
+Drop these ports when upgrading past them, retaining merged IDs and requiring the same
+ID and text as inbound quote injection. The fork chooses the batch and its number on
 receipt, so the reservation stub carries the quote (`DiscordAdapter._reply_context`, also used for the
 final event) and `_fits` compares every message the batch still holds, not only its head; a dropped
-reply stops counting. The 0.6s idle batch (`_enqueue_text_event`) follows the same rule. A reply whose
+reply stops counting. Only Discord's 0.6s idle batch splits conflicting quotes. Retire this
+part when upstream preserves quotes at receipt and in idle Discord batches. A reply whose
 quoted text Discord does not provide carries no quote, as before, and never splits a batch.
 Each burst commits as one FIFO turn. With `discord.reactions`, every message in the
 open batch gets ⏳ plus the same stable batch number (1️⃣ through 🔟; beyond ten, ⏳ only).

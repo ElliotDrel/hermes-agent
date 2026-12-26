@@ -483,11 +483,12 @@ How long an auto-created or handoff thread stays idle before Discord archives it
 When the bot is idle, non-command messages in the same conversation start in receipt order.
 Commands such as `/stop` bypass this wait. If a photo arrives while your text is still batching,
 or you send more photos and a caption while a photo downloads, Hermes waits for the photos
-before answering the batch. If a photo download fails, Hermes asks you to resend the photos
-and caption together. It cannot include a photo that arrives after processing starts.
+before answering the batch. If any photo is still unavailable after the download attempts,
+Hermes skips the entire group and asks you to resend all photos and accompanying messages.
+It cannot include a photo that arrives after processing starts.
 
-This setting controls whether the bot marks queued messages (this fork, HERMES-FORK-018). A message sent while
-the bot is busy joins a batch: it shows ⏳ plus the batch's number (1️⃣ to 🔟). Each new busy
+This setting controls whether the bot marks queued messages (this fork, HERMES-FORK-018).
+When enabled, busy messages show ⏳ plus the batch's number (1️⃣ to 🔟, then ⏳ only). Each new busy
 message restarts the batch window (`display.busy_text_debounce_seconds`); when the window closes
 the ⏳ is removed and the number stays until the batch starts running, when all its reactions are
 removed. The window also closes as soon as the running turn ends and nothing else is queued ahead
@@ -495,8 +496,8 @@ removed. The window also closes as soon as the running turn ends and nothing els
 that download finishes. A message sent while the bot is idle gets no reaction.
 
 A plain message followed by a reply keeps the quote. Replies to different messages start
-separate batches when both have quoted text. With `discord.reactions` enabled, each busy
-batch gets its own number up to ten.
+separate batches when Discord provides both message IDs and quoted text. An ID alone
+doesn't split a batch.
 
 While the gateway restores sessions, even the first message waits. With
 `discord.reactions` enabled, each receipt gets a queue number (up to ten, then ⏳ only).

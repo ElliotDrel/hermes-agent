@@ -14,6 +14,9 @@ from tests.gateway.test_discord_missed_message_backfill import FakeChannel, make
 from tests.gateway.test_discord_receipt_reactions import Board, PNG, _owner
 from tests.waiting import async_wait_until
 
+RESEND = ("I couldn’t download all the photos. Nothing in this group was processed. "
+          "Please resend everything, including the photos and any accompanying messages.")
+
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('window', [15, 0])
@@ -69,8 +72,8 @@ async def test_turns_start_in_send_order(monkeypatch, tmp_path, sent, slow_downl
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('partial', [False, True])
-async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypatch, tmp_path, partial):
+@pytest.mark.parametrize('failure', ['both', 'partial', 'timeout', 'oversize'])
+async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypatch, tmp_path, failure):
     from gateway.session_results import execution_result
 
     runner, adapter, authority = await _owner(monkeypatch, tmp_path, Board(), auto_thread=False,
@@ -86,11 +89,12 @@ async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypa
 
     turn = AsyncMock(side_effect=respond)
     monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
-    monkeypatch.setattr('plugins.platforms.discord.adapter.cache_image_from_url', AsyncMock(side_effect=TimeoutError))
+    download = AsyncMock(side_effect=OSError('URL unavailable'))
+    monkeypatch.setattr('plugins.platforms.discord.adapter.cache_image_from_url', download)
     photo, caption = make_message(message_id=1, content=''), make_message(message_id=2, content='caption')
     for message in (photo, caption):
         message.role_mentions = message.author.roles = []
-    if partial:
+    if failure == 'partial':
         photo.attachments.append(SimpleNamespace(content_type='image/png', read=AsyncMock(return_value=PNG)))
     release = asyncio.Event()
 
@@ -98,14 +102,34 @@ async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypa
         await release.wait()
         raise OSError('read failed')
 
-    photo.attachments.append(SimpleNamespace(content_type='image/png', read=fail, url='https://example.invalid/p.png'))
-    handlers = [asyncio.create_task(adapter._handle_message(message)) for message in (photo, caption)]
+    attachment = SimpleNamespace(content_type='image/png', read=AsyncMock(side_effect=fail),
+                                 url='https://example.invalid/p.png')
+    if failure == 'timeout':
+        monkeypatch.setattr(adapter, 'PHOTO_PREPARATION_TIMEOUT', 0)
+    elif failure == 'oversize':
+        attachment.size = 2**40
+    photo.attachments.append(attachment)
+    if failure == 'oversize':
+        # A size refusal can happen synchronously. Start with text still in the idle buffer.
+        await adapter._handle_message(caption)
+        messages = [photo]
+    else:
+        messages = [photo, caption]
+    handlers = [asyncio.create_task(adapter._handle_message(message)) for message in messages]
     await asyncio.sleep(0)
     release.set()
-    assert await asyncio.wait_for(asyncio.gather(*handlers), 10) == [False, False]
+    assert await asyncio.wait_for(asyncio.gather(*handlers), 10) == [False] * len(messages)
     await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='failed input released')
     turn.assert_not_awaited()
-    assert sum('resend' in call.kwargs.get('content', '').lower() for call in send.await_args_list) == 1
+    assert [call.kwargs['content'] for call in send.await_args_list] == [RESEND]
+    if failure in ('timeout', 'oversize'):
+        download.assert_not_awaited()
+    else:
+        download.assert_awaited_once()
+    if failure == 'oversize':
+        attachment.read.assert_not_awaited()
+    if failure == 'timeout':
+        monkeypatch.setattr(adapter, 'PHOTO_PREPARATION_TIMEOUT', 120)
     retry = make_message(message_id=3, content='caption')
     retry.role_mentions = retry.author.roles = []
     retry.attachments = [SimpleNamespace(content_type='image/png', read=AsyncMock(return_value=PNG))]
@@ -113,6 +137,82 @@ async def test_missing_photo_refuses_waiting_caption_then_accepts_retry(monkeypa
     await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='retry closed')
     await asyncio.to_thread(authority.db.close)
     turn.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('available', [True, False])
+async def test_url_fallback_preserves_separate_reply_and_other_chat(monkeypatch, tmp_path, available):
+    from gateway.session_results import execution_result
+
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, Board(), auto_thread=False,
+                                              free_response_channels=['123', '456'], history_backfill=False)
+    adapter._derive_connect_gates()
+    adapter._ready_event.set()
+    adapter._busy_text_debounce_seconds = 15
+    adapter._text_batch_delay_seconds = 0
+    started, release = asyncio.Event(), asyncio.Event()
+    ran = []
+
+    async def turn(event, *args, **kwargs):
+        ran.append((event.message_ids(), event.reply_to_message_id, [Path(p).read_bytes() for p in event.media_urls]))
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+
+    async def fallback(url, *, ext):
+        started.set()
+        await release.wait()
+        if not available:
+            raise OSError('unavailable')
+        image = tmp_path / 'downloaded.png'
+        image.write_bytes(PNG)
+        return str(image)
+
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    download = AsyncMock(side_effect=fallback)
+    monkeypatch.setattr('plugins.platforms.discord.adapter.cache_image_from_url', download)
+    send = AsyncMock(wraps=adapter.send)
+    monkeypatch.setattr(adapter, 'send', send)
+    photo, caption, separate = [make_message(message_id=i, content=t)
+                                for i, t in enumerate(['', 'caption', 'separate'], 1)]
+    other = make_message(message_id=4, content='other', channel=FakeChannel(456))
+    for message in (photo, caption, separate, other):
+        message.role_mentions = message.author.roles = []
+    for message, target in ((photo, 101), (separate, 102)):
+        message.reference = SimpleNamespace(message_id=target, resolved=SimpleNamespace(content=str(target)))
+    read = AsyncMock(side_effect=OSError('authenticated read failed'))
+    photo.attachments = [SimpleNamespace(content_type='image/png', read=read, url='https://example.invalid/p.png')]
+    first = asyncio.create_task(adapter._handle_message(photo))
+    await asyncio.wait_for(started.wait(), 10)
+    read.assert_awaited_once()
+    waiting = [asyncio.create_task(adapter._handle_message(m)) for m in (caption, separate)]
+    await adapter._handle_message(other)
+    await async_wait_until(lambda: bool(ran), timeout=30, what='independent chat')
+    assert ran == [(['4'], None, [])]
+    release.set()
+    await asyncio.wait_for(asyncio.gather(first, *waiting), 20)
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=20, what='both chats closed')
+    await asyncio.to_thread(authority.db.close)
+    download.assert_awaited_once()
+    notices = [c.kwargs.get('content') for c in send.await_args_list if 'resend' in c.kwargs.get('content', '')]
+    assert notices == ([] if available else [RESEND])
+    assert ran[1:] == ([(['1', '2'], '101', [PNG])] if available else []) + [(['3'], '102', [])]
+
+
+@pytest.mark.asyncio
+async def test_capture_refusal_is_distinct_from_trust_refusal(tmp_path):
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_ingress import admit_message
+    from gateway.session_ingress_media import capture_native_media
+    from hermes_state_runtime import RuntimeStoreError
+
+    event = MessageEvent(text='caption', source=SimpleNamespace(), message_id='1',
+                         media_urls=[str(tmp_path / 'missing.png')], media_types=['image/png'])
+    authority = SimpleNamespace(runner=SimpleNamespace(),
+                                admit_native=AsyncMock(side_effect=RuntimeStoreError('invalid_params')))
+    generic = await admit_message(authority, event)
+    assert 'refused' in generic and 'attachments' not in generic and 'resend' not in generic
+    authority.admit_native.side_effect = lambda event: capture_native_media(event.media_urls)
+    assert 'resend' in await admit_message(authority, event)
 
 
 @pytest.mark.asyncio

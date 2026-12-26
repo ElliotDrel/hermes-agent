@@ -322,6 +322,18 @@ class TestHoldInboundAcrossReconnect:
         assert "in-flight cancel" in seen or "in-flight cancel" in held_texts
 
     @pytest.mark.asyncio
+    async def test_disconnect_holds_both_quoted_chunks_for_redispatch(self):
+        adapter = _make_adapter()
+        for target in ('x', 'y'):
+            event = _make_event(f'about {target}')
+            event.reply_to_message_id, event.reply_to_text = target, f'quoted {target}'
+            adapter._enqueue_text_event(event)
+        adapter._mark_disconnected()
+        await adapter._cancel_pending_delivery_tasks()
+        adapter.handle_message.assert_not_called()
+        assert [event.text for event in adapter._held_inbound_events] == ['about x\nabout y']
+
+    @pytest.mark.asyncio
     async def test_cancel_pending_salvages_batches_into_held_queue(self):
         """Teardown must salvage map contents before clear — not discard them."""
         adapter = _make_adapter()

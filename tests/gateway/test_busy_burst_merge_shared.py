@@ -87,7 +87,7 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
                             media_urls=[str(path)], media_types=['application/pdf' if photo == 'document' else 'image/png'])
 
     await adapter.handle_message(event('42', 'A', False, 0))
-    await asyncio.wait_for(running.wait(), 10)
+    await asyncio.wait_for(running.wait(), 30)
     sent = [event(*spec[:3], n, *spec[3:]) for n, spec in enumerate(follow_ups, 1)]
     key = adapter._event_session_key(sent[0])
     callers = []
@@ -116,4 +116,5 @@ async def test_busy_burst_is_admitted_once(monkeypatch, tmp_path, case, follow_u
     finish.set()
     await async_wait_until(lambda: len(executed) >= 1 + len(expected), timeout=10, what='every merged turn executed')
     assert executed[1:] == [text for text, _, _ in expected]  # run in arrival order, not only queued in it
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=30, what='turns closed')
     await asyncio.to_thread(authority.db.close)

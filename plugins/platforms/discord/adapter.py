@@ -1206,6 +1206,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
 
     # Voice auto-disconnect after N idle seconds (discord.voice_channel_inactivity_timeout_seconds; 0 off).
     VOICE_TIMEOUT = 300
+    PHOTO_PREPARATION_TIMEOUT = 120
     # Minimum wait for one voice playback; the effective limit scales with clip duration.
     PLAYBACK_TIMEOUT = 120
     PLAYBACK_TIMEOUT_PADDING = 30
@@ -6197,14 +6198,15 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         reference = getattr(message, "reference", None)
         if not reference:
             return {}
-        quoted = reference.resolved
+        quoted = getattr(reference, "resolved", None)
         text = getattr(quoted, "content", None) or None
         if text and getattr(quoted, "author", None) == self._client.user:
             from gateway.response_metadata import strip_response_metadata_footer
             text = strip_response_metadata_footer(text) or None
         if is_discord_draft_message(text or ""):
             text = None
-        return {"reply_to_message_id": str(reference.message_id), "reply_to_text": text}
+        target = getattr(reference, "message_id", None) or getattr(quoted, "id", None)
+        return {"reply_to_message_id": str(target), "reply_to_text": text} if target else {}
 
     async def _handle_message(
         self, message: DiscordMessage, role_authorized: bool = False, *, recovered: bool = False,
@@ -6216,7 +6218,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 message, role_authorized, handed_over, recovered=recovered))
         finally:
             if not handed_over.done():
-                handed_over.set_result(frozenset())
+                handed_over.set_result(None)
 
     async def _handle_message_dispatch(
         self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Future, *, recovered: bool = False,
@@ -6387,9 +6389,11 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._semantic_thread_initial_name(effective_channel) if is_thread else None
             ),
         )
-        media, failed = await self._prepare_in_order(
+        media = await self._prepare_in_order(
             message, source, all_attachments, handed_over, live=msg_type != MessageType.COMMAND and not recovered)
         if media is None:
+            # Reject membership synchronously before the notice can block a later group.
+            handed_over.set_result(None)
             return await self._reject_missing_photo(message, source)
         media_urls, media_types, media_text_inlined, pending_text_injection = media
         event_text, media_text_inlined = inline_document_text(normalized_content, pending_text_injection, media_text_inlined)
@@ -6448,14 +6452,13 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 and self._source_session_key(source) not in self._active_sessions
                 and str(message.id) not in self.__dict__.get('_shared_burst_receipts', {})):
             self._enqueue_text_event(event)
-            handed_over.set_result(failed)
             return True
-        await self._start_after_text(event, handed_over, failed)
+        await self._start_after_text(event, handed_over)
         # The base records the gateway's admission verdict; recovery counts only accepted messages.
         return event._gateway_accepted is True
 
     async def _prepare_in_order(self, message, source, attachments, handed_over, *, live):
-        """Overlap downloads. Only a sender already waiting on a failed photo inherits its refusal."""
+        """Overlap downloads. The reservation, not the sender, determines the refusal group."""
         photos = sum((att.content_type or "").startswith("image/") for att in attachments)
         earlier = None
         if live:
@@ -6465,18 +6468,16 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 earlier = None
             self._acknowledge_receipt(message, source, photo=bool(photos))
         media = await self._prepare_attachments(attachments, photos)
-        failed = await asyncio.shield(earlier) if earlier is not None else frozenset()
-        if media is None or source.user_id in failed:
-            handed_over.set_result(failed | {source.user_id})
-            return None, failed
-        return media, failed
+        if earlier is not None:
+            await asyncio.shield(earlier)
+        return media
 
     async def _prepare_attachments(self, attachments, photos):
         if not photos:
             return await self._collect_attachment_media(attachments)
         try:
             # Bound the complete read, including the authenticated request and CDN retries.
-            async with asyncio.timeout(120):
+            async with asyncio.timeout(self.PHOTO_PREPARATION_TIMEOUT):
                 media = await self._collect_attachment_media(attachments)
         except Exception:
             logger.warning("[Discord] Photo preparation failed", exc_info=True)
@@ -6494,8 +6495,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             return False  # already refused with its batch, or explicitly stopped
         ids = burst.reject_incomplete(self, self._source_session_key(source)) if burst else [mid]
         result = await self._send_with_retry(
-            source.chat_id, "I couldn't download all the photos. I didn't process this batch. "
-            "Please resend the photos and caption together.", reply_to=mid, metadata={"notify": True})
+            source.chat_id, "I couldn’t download all the photos. Nothing in this group was processed. "
+            "Please resend everything, including the photos and any accompanying messages.",
+            reply_to=mid, metadata={"notify": True})
         if result.success:
             # A recovered caption must not run by itself after its photo was refused.
             refused = MessageEvent(text="", source=source, raw_message=message, message_id=mid,
@@ -6505,15 +6507,27 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             logger.warning("[Discord] Could not deliver photo resend request for message %s", mid)
         return False
 
-    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Future, failed: frozenset) -> None:
+    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Future) -> None:
         """Hand *event* over behind text sent before it that still waits in its batch."""
         if event.message_type != MessageType.COMMAND and (key := self._text_batch_key(event)) in self._pending_text_batches:
             flush = asyncio.create_task(self._flush_text_batch_now(key))
             self._background_tasks.add(flush)
             flush.add_done_callback(self._background_tasks.discard)
             await asyncio.sleep(0)  # it takes its place now; in a busy chat it ends only with this event's batch
-        handed_over.set_result(failed)  # its waiter resumes after the synchronous claim in handle_message
+        handed_over.set_result(None)  # its waiter resumes after the synchronous claim in handle_message
         await self.handle_message(event)
+
+    def _enqueue_text_event(self, event: MessageEvent) -> None:
+        """Split conflicting Discord quotes before the idle timer merges their text."""
+        key = self._text_batch_key(event)
+        if pending := self._pending_text_batches.get(key):
+            if pending.reply_context_conflicts(event):
+                flush = asyncio.create_task(self._dispatch_text_batch(self._pop_text_batch(key)))
+                self._background_tasks.add(flush)
+                flush.add_done_callback(self._background_tasks.discard)
+            else:
+                pending.absorb_reply_context(event)
+        super()._enqueue_text_event(event)
 
     def _text_batch_delay_for(self, pending: Optional[MessageEvent]) -> float:
         """A bot handoff's continuation chunks arrive at Discord's send rate (~1/s), so a

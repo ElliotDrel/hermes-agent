@@ -184,9 +184,9 @@ class MessageEvent:
         return mine is not None and mine == other._burst_sender()
 
     def _replies_to_message(self) -> bool:
-        # The quote is what reaches the model; an id alone (a Matrix thread's falling-back
-        # in_reply_to, a Telegram quote nothing could recover) carries no reply context.
-        return bool(self.reply_to_text)
+        # Match run_inbound's quote injection. Neither an ID alone nor orphaned text
+        # should split a turn or displace a later usable quote.
+        return bool(self.reply_to_message_id and self.reply_to_text)
 
     def reply_context(self) -> tuple:
         return (self.reply_to_message_id, self.reply_to_text, self.reply_to_author_id,
