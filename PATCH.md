@@ -1297,6 +1297,26 @@ the old gateway/agent runtime_notification_bridge suite does not exist on v0.23.
 Exercise explicit background launch and foreground promotion through registered
 terminal dispatch. A promoted child under suppression must never promise delivery.
 
+Foreground yield now shares the launch receipt after the registry adopts the
+running command. Unsupported sessions get poll/wait guidance. Child suppression
+leaves the watcher armed for handoff. Remove this receipt adaptation when
+upstream covers launch, timeout promotion and yield (see upstream PR #141731).
+
+For fast exits, the registry claims notification publication under its lock.
+Arming after exit queues the missed completion and updates the retained result.
+Wait guidance checks caller eligibility and ownership before promising delivery.
+Drop these backports when the fork includes upstream 4c4dd17cf72 and 26792e46ce9
+(launch and retained results) and abb9d7a5449 (wait guidance).
+
+Keep the remaining adaptations until upstream gates launch, yield and repeated
+polls on the same delivery capability, restores armed watchers after restart,
+serializes watch promotion with exit, and gives one wait instruction even when
+automatic promotion is disabled. For a finite CLI turn with a local gateway
+route, keep the completion watcher so a result arriving after CLI exit is
+saved as a session note. Wait or poll before ending the turn if the result
+is needed now. Finite turns without a route stay unarmed. Refresh the running
+checkpoint after arming to retain the notification flag and watcher route.
+
 ## HERMES-FORK-029: Preserve root-union tool fields
 
 [`3859041c75`](https://github.com/ElliotDrel/hermes-agent/commit/3859041c75108e9377d6e0e1b18000ddfeeaa462) · [Regression check](tests/tools/test_root_union_schema_visibility.py)
