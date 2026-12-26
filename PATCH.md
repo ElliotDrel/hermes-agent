@@ -714,7 +714,7 @@ targeting and recovery preserve every merged ID.
 Outside startup restore (017), idle Discord messages use the existing 0.6s text
 batch with no reactions. Busy same-sender user messages merge across text, images, captions and other
 attachments through the existing sliding busy-burst window (closed early once the conversation
-goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 30` and
+goes idle, FORK-036). Configure `display.busy_text_debounce_seconds: 15` and
 `display.busy_text_hard_cap_seconds: 3600`.
 Busy receipts reserve ordered membership in the existing burst holder before downloads and
 restart its sliding timer immediately. Admission waits for every reserved input to prepare
