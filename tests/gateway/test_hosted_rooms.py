@@ -1241,18 +1241,6 @@ def test_interrupted_draft_schema_migration_rolls_back_atomically(
     assert rooms.room_state(db, room_id="room-1")["authority_gateway_id"] == "legacy"
 
 
-def test_gateway_event_budget_leaves_pre_update_snapshot_headroom():
-    from hermes_cli import update_cmd
-
-    # SQLite stores room ids and index entries beyond the logical payload
-    # accounting, while session data shares the same file. Keep at least an
-    # order-of-magnitude safety margin below the physical snapshot cutoff.
-    assert (
-        rooms.MAX_GATEWAY_EVENT_BYTES * 32
-        <= update_cmd._PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE
-    )
-
-
 def test_room_log_page_bound_counts_bytes_not_characters(tmp_path, monkeypatch):
     """Char-based accounting (SQLite LENGTH(TEXT) / len(str)) must not let a
     multibyte page exceed the byte ceiling.

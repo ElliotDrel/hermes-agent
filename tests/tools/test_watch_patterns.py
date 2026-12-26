@@ -297,6 +297,22 @@ class TestCodeExecutionBlocked:
 # =========================================================================
 
 class TestSuppressAfterExit:
+    def test_exit_during_matching_cannot_promise_a_late_completion(self, registry):
+        from tools.process_registry import WATCH_LIFETIME_MAX_HITS
+
+        session = _make_session(watch_patterns=["ready"])
+        registry._running[session.id] = session
+        session._watch_hits = WATCH_LIFETIME_MAX_HITS - 1
+
+        class FinalChunk(str):
+            def splitlines(self):
+                registry._finish_exited(session, 0)
+                return super().splitlines()
+
+        registry._check_watch_patterns(session, FinalChunk("ready"))
+        assert not session.notify_on_complete
+        assert registry.completion_queue.empty()
+
     def test_match_dropped_once_session_exited(self, registry):
         """watch_patterns notifications stop the moment session.exited is set."""
         session = _make_session(watch_patterns=["ERROR"])

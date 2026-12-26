@@ -1,6 +1,7 @@
 """ZIP completion uses the Git maintenance/fleet path after a real local swap."""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 from pathlib import Path
 import subprocess
@@ -13,6 +14,7 @@ import pytest
 from hermes_cli import main, update_cmd, update_cmd_fleet as fleet, update_cmd_maint as maint
 from hermes_cli import update_cmd_fleet_verify as fleet_verify, update_cmd_zip, update_receipt
 from hermes_cli.config_defaults import DEFAULT_CONFIG
+from hermes_cli.sqlite_safe_read import connect_tracked
 from hermes_cli.update_inventory import RuntimeRecord, UpdatePlan
 import hermes_yaml
 
@@ -28,6 +30,13 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
     active = home / ".hermes"
     sibling = active / "profiles/other"
     sibling.mkdir(parents=True)
+    from hermes_cli.update_protection import archive
+    with closing(connect_tracked(active / "state.db")) as db, db:
+        db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY, body TEXT)")
+        db.execute("INSERT INTO sample VALUES (42, 'retained message')")
+    monkeypatch.setattr(archive, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(archive.update_receipt, "_socket_identity", lambda home: None)
+    monkeypatch.setattr(archive, "foreign_state_db_holders", lambda path: [])
     monkeypatch.setattr(Path, "home", lambda: home)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("HERMES_HOME", str(active))
@@ -79,11 +88,10 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
         assert selected == root and desktop is False
         assert (root / "payload.txt").read_text() == "new"
         events.append("prepare")
-        # The pre-update snapshot must reach the real cron-loss safety net.
-        jobs.write_text('{"jobs": []}', encoding="utf-8")
     monkeypatch.setattr("hermes_cli.source_build.build_update_products", prepare)
     # PM/builds and machine-level repair are independently covered. Keep real
-    # config migration, profile env backfill, snapshot recovery and receipts.
+    # config migration, profile env backfill, data verification and receipts.
+    monkeypatch.setattr("hermes_cli.update_launch_files.refresh_launch_files", lambda: None)
     monkeypatch.setattr("hermes_cli.macos_tcc_anchor.ensure_tcc_anchor", lambda: None)
     monkeypatch.setattr(maint, "_print_post_update_notices_and_self_heals", lambda: None)
     monkeypatch.setattr(maint, "_print_bundled_skills_sync_report", lambda: None)
@@ -125,7 +133,7 @@ def zip_update(tmp_path, monkeypatch, isolated_source_completion):
 
 @pytest.mark.parametrize("route", ["direct", "git-failure"])
 @pytest.mark.parametrize("gateway_mode", [False, True])
-def test_zip_command_migrates_profiles_recovers_snapshot_and_verifies_fleet(
+def test_zip_command_migrates_profiles_preserves_data_and_verifies_fleet(
     zip_update, monkeypatch, route, gateway_mode,
 ):
     state = zip_update
@@ -146,13 +154,14 @@ def test_zip_command_migrates_profiles_recovers_snapshot_and_verifies_fleet(
     # The backfill seeds the placeholder, never a copy of the default's secrets.
     assert b"EXAMPLE_TOKEN" not in (state.sibling / ".env").read_bytes()
     assert json.loads(state.jobs.read_text()) == state.original_jobs
+    with closing(connect_tracked(state.active / "state.db")) as db:
+        assert db.execute("SELECT body FROM sample WHERE id = 42").fetchone() == ("retained message",)
     assert (state.root / "payload.txt").read_text() == "new"
     for name in ("tools/code.py", "apps/desktop/source.js", "new-entry/data"):
         assert (state.root / name).read_text(encoding="utf-8") == "new"
     for name in ("apps/desktop/release/Hermes.exe", "venv/keep", "node_modules/keep", ".env"):
         assert (state.root / name).read_text(encoding="utf-8") == "retained"
-    assert state.events == ["prepare", *([("marker", True)] if gateway_mode else []),
-                            "restart", "resume", "finalize"]
+    assert state.events == ["prepare", "restart", "resume", "finalize", *([("marker", True)] if gateway_mode else [])]
     receipt = json.loads((state.active / "logs/update_receipts/latest.json").read_text())
     assert receipt["outcome"] == "success"
     assert receipt["runtime_outcomes"][0]["outcome"] == "restarted"
@@ -166,7 +175,7 @@ def test_zip_helper_propagates_completion_status_after_real_verification(zip_upd
     state = zip_update
     args = SimpleNamespace(branch="main", yes=True, gateway=True)
     plan = update_cmd._begin_update_receipt_and_plan(args)
-    snapshot = main._run_pre_update_backup(args)
+    update_cmd._commit.begin_update_attempt()
     if verdict == "unsafe-sqlite":
         monkeypatch.setattr(update_cmd, "_post_update_sqlite_runtime_status", lambda: (
             False, SimpleNamespace(sqlite_version_string="unsafe test runtime")))
@@ -174,11 +183,11 @@ def test_zip_helper_propagates_completion_status_after_real_verification(zip_upd
         monkeypatch.setattr(update_cmd, "_surviving_pre_update_serve_runtimes", lambda plan: [
             {"pid": plan.runtimes[0].pid, "profile": "default"}])
     request = update_cmd._source_completion_request(
-        update_cmd._resolve_update_options(args, True), plan, snapshot, state.token, False, True)
+        update_cmd._resolve_update_options(args, True), plan, None, state.token, False, True)
     # Contract C3: the swapped code is committed, so neither verdict fails the update (was SystemExit(1)).
     assert update_cmd_zip._update_via_zip(args, completion_request=request) is True
     # The gateway watcher hears success for every verdict (was False for unsafe SQLite).
-    assert state.events == ["prepare", ("marker", True), "restart", "resume", "finalize"]
+    assert state.events == ["prepare", "restart", "resume", "finalize", ("marker", True)]
     receipt = json.loads((state.active / "logs/update_receipts/latest.json").read_text())
     # Was "partial": a success that names what is still owed.
     assert receipt["outcome"] == "success"
@@ -460,11 +469,12 @@ def test_unpinned_zip_update_owes_the_restart_for_the_archive_commit(tmp_path, m
     monkeypatch.setattr(main, "PROJECT_ROOT", root)
     monkeypatch.setattr(update_cmd_zip, "_abort_zip_update_if_dirty_tree", lambda: None)
     armed, completed = [], []
-    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda _root, expected: armed.append(expected))
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations",
+                        lambda _root, expected, *, mode: armed.append((expected, mode)))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: completed.append(dict(request)))
     update_cmd_zip._update_via_zip(SimpleNamespace(branch="main"), completion_request={})
     assert (root / "payload.txt").read_text(encoding="utf-8-sig") == "new"
-    assert armed == [sha]
+    assert armed == [(sha, "zip")]
     assert [request["expected_sha"] for request in completed] == [sha]
 
 
@@ -486,7 +496,8 @@ def test_a_zip_that_does_not_name_its_commit_is_refused_before_the_swap(tmp_path
     monkeypatch.setattr("urllib.request.urlretrieve", lambda url, dst: urlretrieve(archive.as_uri(), dst))
     monkeypatch.setattr(main, "PROJECT_ROOT", root)
     armed = []
-    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations", lambda _root, expected: armed.append(expected))
+    monkeypatch.setattr(update_cmd_commit, "arm_commit_obligations",
+                        lambda _root, expected, *, mode: armed.append((expected, mode)))
     with pytest.raises(SystemExit) as error:
         update_cmd_zip._download_and_swap_zip("main", "local fixture", pinned)
     assert error.value.code == 1

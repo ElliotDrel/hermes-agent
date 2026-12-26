@@ -35,6 +35,7 @@ from gateway.platforms.base import (
     SendResult,
 )
 from gateway.platforms.event import MessageEvent, MessageType
+from gateway.receipt_drops import bind_adapter
 from gateway.session import SessionSource, build_session_key
 
 
@@ -218,6 +219,113 @@ async def test_debounce_resets_timer_on_new_arrival():
     await asyncio.sleep(0.2)
     assert session_key not in adapter._text_debounce
     assert adapter._pending_messages[session_key].text == "one\ntwo\nthree"
+
+
+def test_shared_group_burst_uses_the_event_author():
+    first, second = [_make_event(text, chat_type="group", user_id=None) for text in ("one", "two")]
+    assert not first.same_burst_sender(second)
+    first.user_id = second.user_id = "alice"
+    assert first.same_burst_sender(second)
+    second.user_id = "bob"
+    assert not first.same_burst_sender(second)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["cancel", "stop", "shutdown"])
+async def test_discard_clears_receipts_for_every_debounced_turn(action):
+    adapter = _make_initialized_adapter()
+    dropped = []
+    adapter.on_messages_dropped = lambda source, ids: dropped.extend(ids)
+    key = build_session_key(_make_event("one").source)
+    for text, target in [("one", "x"), ("two", "y"), ("three", "z"), ("more", "z"), ("four", "w")]:
+        event = _make_event(text)
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        bind_adapter(event, adapter)
+        await adapter._queue_text_debounce(key, event)
+    # The drain took the pending slot. Only the buffer and its queued turns remain.
+    assert adapter.get_pending_message(key).text == "one"
+    if action == "cancel":
+        await adapter.cancel_session_processing(key)
+    elif action == "stop":
+        adapter._dispatch_inline_reply = AsyncMock()
+        await adapter._dispatch_active_session_command(_make_event("/stop"), key, "stop")
+    else:
+        await adapter.cancel_background_tasks()
+    assert dropped == ["msg-two", "msg-three", "msg-more", "msg-four"]
+
+
+@pytest.mark.asyncio
+async def test_debounced_replies_to_different_messages_keep_each_reply():
+    """A merged turn keeps one reply: a plain message joined by a reply takes that reply, and a
+    reply to another message waits as its own turn instead of losing its quote."""
+    adapter = _make_adapter()
+    session_key = build_session_key(_make_event("x").source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    def reply(text, target):
+        event = _make_event(text)
+        event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        return event
+
+    first = _make_event("one")
+    first.reply_to_text = "orphaned quote without an ID"
+    for event in (first, reply("two", "x"), reply("three", "y"), reply("four", "x")):
+        await adapter.handle_message(event)
+    assert await adapter._flush_text_debounce_now(session_key) is False  # the slot holds x
+    pending = adapter._pending_messages.pop(session_key)  # the drain takes the next turn
+    assert pending.message_ids() == ["msg-one", "msg-two", "msg-four"]
+    assert (pending.text, pending.reply_to_message_id, pending.reply_to_text) == ("one\ntwo\nfour", "x", "quoted x")
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    queued = adapter._pending_messages[session_key]
+    assert (queued.text, queued.reply_to_message_id, queued.reply_to_text) == ("three", "y", "quoted y")
+
+
+@pytest.mark.asyncio
+async def test_debounced_turns_that_fit_nowhere_wait_in_arrival_order():
+    """With the slot and the buffer both holding other replies, a further reply or another
+    sender's message waits as its own turn instead of being dropped or taking a wrong quote."""
+    adapter = _make_adapter()
+    adapter.config.extra["group_sessions_per_user"] = False  # one shared room session
+    session_key = adapter._event_session_key(_make_event("x", chat_type="group"))
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    def message(text, user_id, target=None):
+        event = _make_event(text, chat_type="group", user_id=user_id)
+        if target:
+            event.reply_to_message_id, event.reply_to_text = target, f"quoted {target}"
+        return event
+
+    for event in (message("about x", "u1", "x"), message("about y", "u1", "y"),
+                  message("mine", "u2"), message("about z", "u1", "z"), message("more", "u1", "z")):
+        await adapter.handle_message(event)
+    turns = []
+    for _ in range(5):  # each turn's exit: flush the buffer if it fits, then the drain takes the slot
+        await adapter._flush_text_debounce_now(session_key)
+        if (turn := adapter._pending_messages.pop(session_key, None)) is None:
+            break
+        turns.append((turn.text, turn.source.user_id, turn.reply_to_text))
+        if turn.reply_to_message_id == "z":
+            assert turn.message_ids() == ["msg-about z", "msg-more"]
+    assert turns == [("about x", "u1", "quoted x"), ("about y", "u1", "quoted y"),
+                     ("mine", "u2", None), ("about z\nmore", "u1", "quoted z")]
+
+
+@pytest.mark.asyncio
+async def test_debounced_text_never_replaces_a_queued_location():
+    """``merge_pending_message_event`` replaces a slot it cannot join, so debounced text waits
+    for the drain to take a queued location instead of overwriting it."""
+    adapter = _make_adapter()
+    location = _make_event("pin")
+    location.message_type = MessageType.LOCATION
+    session_key = build_session_key(location.source)
+    adapter._active_sessions[session_key] = asyncio.Event()
+
+    await adapter.handle_message(location)
+    await adapter.handle_message(_make_event("near here"))
+    assert await adapter._flush_text_debounce_now(session_key) is False
+    assert adapter._pending_messages.pop(session_key) is location
+    assert await adapter._flush_text_debounce_now(session_key) is True
+    assert adapter._pending_messages[session_key].text == "near here"
 
 
 @pytest.mark.asyncio

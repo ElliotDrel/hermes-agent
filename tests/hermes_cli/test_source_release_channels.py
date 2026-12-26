@@ -149,8 +149,10 @@ def test_source_check_and_apply_land_on_selected_release(releases, monkeypatch, 
         assume_yes=True, keep_stash=False, switch_branch=False, discard_local_changes=False,
     )
     monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
-    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
-    monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
+    from hermes_cli.update_inventory import UpdatePlan
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     applied = []
@@ -288,8 +290,10 @@ def test_default_stable_only_moves_forward_until_the_channel_is_chosen(releases,
         assume_yes=True, keep_stash=False, switch_branch=False, discard_local_changes=False,
     )
     monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
-    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
-    monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
+    from hermes_cli.update_inventory import UpdatePlan
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: None)

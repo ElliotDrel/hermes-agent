@@ -21,6 +21,8 @@ from datetime import datetime, timezone, UTC
 from pathlib import Path
 from typing import Any, Dict, Optional
 
+from hermes_platform.host import facts
+
 logger = logging.getLogger(__name__)
 
 
@@ -105,7 +107,45 @@ def _append_exit_diag(record: dict[str, Any], home: Optional[Path]) -> None:
         with path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, default=str) + "\n")
     except OSError:
-        logger.debug("Failed to append unclean-exit record", exc_info=True)
+        logger.debug("Failed to append gateway exit diagnostic", exc_info=True)
+
+
+def _matching_heartbeat(sentinel: dict[str, Any], hb: dict[str, Any]) -> bool:
+    """A startup death can leave an older process's heartbeat behind, even under a reused PID."""
+    from gateway.memory_status import _parse_iso
+
+    written = _parse_iso(hb.get("updated_at"))
+    claimed = sentinel.get("start_time")
+    # The runner starts before the ledger claim. Older heartbeats may omit its start time.
+    started = hb.get("start_time", claimed)
+    return (type(hb.get("pid")) is int and hb["pid"] == sentinel.get("pid")
+            and type(started) in (int, float) and type(claimed) in (int, float)
+            and written is not None and 0 < started <= claimed <= written.timestamp() <= time.time())
+
+
+def _windows_boot_evidence(last_alive: Any) -> dict[str, Any]:
+    """Compare the latest Windows boot with proven liveness, never infer a cause or launcher."""
+    from gateway.memory_status import _parse_iso
+
+    fields = {"reboot_since_last_alive": "unknown"}
+    boot = facts.boot_time()
+    alive = _parse_iso(last_alive)
+    now = time.time()
+    if boot is not None and 0 < boot <= now:
+        fields["windows_boot_at"] = datetime.fromtimestamp(boot, UTC).isoformat()
+        if alive and 0 < alive.timestamp() <= now:
+            fields["reboot_since_last_alive"] = "yes" if boot > alive.timestamp() else "no"
+    return fields
+
+
+def record_runtime_ready(runner: Any) -> None:
+    """A new process reaching session API readiness is independent of adapter health."""
+    if facts.os_family() == "win32" and os.environ.get("HERMES_GATEWAY_EXIT_DIAG", "1") == "1":
+        try:
+            _append_exit_diag({"ts": _now_iso(), "tag": "gateway.ready", "pid": os.getpid(),
+                               "serving_state": runner._serving_state()}, None)
+        except Exception:
+            logger.debug("Failed to record gateway readiness", exc_info=True)
 
 
 def _pid_is_sentinel_owner(pid: Any, start_time: Any, create_time: Any) -> bool:
@@ -178,6 +218,11 @@ def detect_unclean_exit(home: Optional[Path] = None) -> Optional[dict[str, Any]]
         hb = _read_json(get_loop_heartbeat_path(home)) or {}
     except Exception:
         hb = {}
+    if facts.os_family() == "win32":
+        if not _matching_heartbeat(sentinel, hb):
+            hb = {}
+        evidence["prior_exit_reason"] = "unknown"
+        evidence.update(_windows_boot_evidence(hb.get("updated_at")))
     if hb:
         evidence["last_heartbeat_at"] = hb.get("updated_at")
     mem = hb.get("mem")
@@ -318,6 +363,24 @@ def _report_unclean_exit(evidence: dict[str, Any], home: Optional[Path], *, defe
     )
 
 
+def _report_watchdog_exit(home: Optional[Path]) -> dict[str, Any]:
+    """Preserve the watchdog reason before the next claim overwrites it (upstream #148527)."""
+    from gateway.status import WATCHDOG_EXIT_REASONS
+
+    sentinel = _read_json(get_lifecycle_sentinel_path(home)) or {}
+    reason = sentinel.get("exit_reason")
+    if sentinel.get("phase") != "exited" or not isinstance(reason, str):
+        return {}
+    if reason not in WATCHDOG_EXIT_REASONS and reason != "startup_liveness_watchdog":
+        return {}
+    carry = {"prior_exit_reason": reason}
+    _append_exit_diag({"ts": _now_iso(), "tag": "gateway.previous_watchdog_exit", "pid": os.getpid(),
+                       "prior_pid": sentinel.get("pid"), "prior_exit_code": sentinel.get("exit_code"),
+                       "prior_exited_at": sentinel.get("exited_at"), **carry,
+                       **_windows_boot_evidence(sentinel.get("exited_at"))}, home)
+    return carry
+
+
 def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool = True) -> Optional[dict[str, Any]]:
     """Boot entry point: report any unclean previous exit (evidence dict, also persisted
     to ``gateway-exit-diag.log`` and logged at WARNING) then claim the sentinel.  Never raises.
@@ -329,10 +392,13 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
     :func:`run_deferred_integrity_check`.  Pass False for the historic INLINE scan.
     """
     evidence: Optional[dict[str, Any]] = None
+    watchdog_exit: dict[str, Any] = {}
     try:
         evidence = detect_unclean_exit(home)
         if evidence is not None:
             _report_unclean_exit(evidence, home, defer_integrity_check=defer_integrity_check)
+        elif facts.os_family() == "win32":
+            watchdog_exit = _report_watchdog_exit(home)
     except Exception:
         logger.debug("Unclean-exit detection failed", exc_info=True)
     try:
@@ -353,6 +419,7 @@ def record_startup(home: Optional[Path] = None, *, defer_integrity_check: bool =
             claim["prior_unclean_exit"] = True
             if evidence.get("suspected_oom"):
                 claim["prior_suspected_oom"] = True
+        claim.update(watchdog_exit)
         _write_sentinel(claim, home)
     except Exception:
         logger.debug("Failed to claim lifecycle sentinel", exc_info=True)

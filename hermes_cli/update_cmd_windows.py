@@ -1605,6 +1605,8 @@ def _resume_windows_gateways_after_update(token: dict | None) -> None:
     # ``unregister`` is a no-op when this function was never registered.
     import atexit
     atexit.unregister(_resume_windows_gateways_after_update)
+    if token.get("unverified_backup"):
+        raise RuntimeError(f"Gateway restart blocked pending review of private backup {token['unverified_backup']}.")
     if not _m()._is_windows() and token.get("platform") != "posix":
         token["resume_needed"] = False
         return

@@ -271,7 +271,8 @@ def _check_and_apply_config_migration(
             for _note in sibling_notes.get(_name, ()):
                 print(f"      {_note}")
 
-    _restore_snapshot_safety_nets(pre_update_snapshot_id)
+    if pre_update_snapshot_id:
+        _restore_snapshot_safety_nets(pre_update_snapshot_id)
     owed += [f"profile '{name}' stopped at v{step}" for name, step in sibling_stopped.items()]
     if owed:
         # Raised only after the independent sibling sweep and snapshot recovery, so the update

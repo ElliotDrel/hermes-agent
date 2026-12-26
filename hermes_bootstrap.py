@@ -583,8 +583,15 @@ from hermes_cli._early_recovery import recover_if_needed
 
 from hermes_cli._parser import command_argv
 
+_command_args = command_argv(sys.argv[1:])
+if _command_args[:1] == ["gateway"]:
+    # Logon tasks and on-demand CLI launches both pass here before PM or home initialization.
+    from hermes_cli.update_pause_record import guard_gateway_start
+
+    guard_gateway_start(_command_args)
+
 # Repair needs only stdlib. Do not activate the damaged tree to reach it.
-_pm_repair = command_argv(sys.argv[1:])[:2] == ["pm", "repair"]
+_pm_repair = _command_args[:2] == ["pm", "repair"]
 if not _pm_repair:
     from hermes_cli.venv_sync import prepare_launch, relaunch_command
 

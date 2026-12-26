@@ -547,7 +547,9 @@ def sync(token: dict) -> None:
     if not token.get("pause_id") or token.get("recovery"):
         return  # a recovering launch keeps what it owes in its own claim (_resume_claimed)
     try:
-        if token.get("resume_needed") or token.get("resume_deferred"):
+        if token.get("unverified_backup"):
+            write(token)
+        elif token.get("resume_needed") or token.get("resume_deferred"):
             owed = {**token, "resume_needed": True}
             owed.pop("resume_deferred", None)
             write(owed)
@@ -683,6 +685,57 @@ def orphans(path: Path | None = None) -> list[tuple[Path, dict]]:
     if not found or _live_update_elsewhere():
         return []
     return found
+
+
+def pending_verification() -> tuple[Path, dict] | None:
+    path = record_path()
+    if not path.exists() and not _claims(path):
+        return None
+    with _mutex():
+        found, active, redundant = _survey(path)
+    held = [(src, body["token"]) for src, body in found
+            if src not in redundant and "unverified_backup" in body["token"]]
+    if any(src in active for src, _ in held):
+        raise RecordBusy("An update still owns the pending data verification.")
+    if len(held) > 1:
+        raise OSError("Multiple unverified backups. Keep gateways stopped and review the private backup records.")
+    return held[0] if held else None
+
+
+def guard_gateway_start(command: list[str] | None = None) -> None:
+    """Check the whole install at CLI bootstrap and again at the shared gateway entry."""
+    from hermes_cli.update_pin_stage import _pending_data
+
+    if command is not None:
+        from hermes_cli._parser import scan_profile_flag
+
+        _, count, index = scan_profile_flag(command)
+        if index is not None:
+            command = command[:index] + command[index + count:]
+        # --accept-hooks can precede the verb. Bare gateway also runs it.
+        verb = next((arg for arg in command[1:] if not arg.startswith("-")), None)
+        if verb not in (None, "run", "start", "restart") or {"-h", "--help"}.intersection(command):
+            return
+    try:
+        # Capture holds this same lock until its durable record is visible, even
+        # for a staged activation or a checkout that had no running gateways.
+        with _mutex(wait_s=0.25):
+            if not pending_verification() and "unverified_backup" not in (_pending_data(install_root()) or {}):
+                return
+    except RecordBusy:
+        reason = "The update verification record is busy. Wait for the active process to finish."
+    except (RecordUnknown, RetiredUnknown):
+        reason = "The gateway pause record or retirement list is unreadable or malformed. Review it privately."
+    except ValueError:
+        reason = "The staged activation marker is malformed. Review it privately."
+    except OSError:
+        reason = "Update records are inaccessible or conflicting. Review them privately."
+    else:
+        reason = ("Review verification.txt beside the private home.zip and retry the original update "
+                  "or activation.")
+    print(f"Gateway start blocked pending update verification. Keep gateways stopped. {reason}", file=sys.stderr)
+    # EX_CONFIG parks supervised gateways. gateway.restart imports config before PM is available here.
+    raise SystemExit(getattr(os, "EX_CONFIG", 78))
 
 
 def retire_redundant(path: Path | None = None) -> None:
@@ -896,6 +949,10 @@ def merge_into(token: dict | None, adopted: dict) -> dict:
     obligation id (and every id it absorbed) is recorded so a leftover copy is never resumed twice."""
     token = token if token is not None else {"resume_needed": True, "profiles": {}, "unmapped_pids": [], "unmapped": []}
     token["resume_needed"] = True
+    if adopted.get("unverified_backup"):
+        for key in ("unverified_backup", "recovery_digest", "backup_target"):
+            if key in adopted:
+                token[key] = adopted[key]
     # Every pause keeps its own tree evidence: the adopted baseline stops this run's stamp from
     # certifying what a killed update left half-written as "dirty before the pause", and this
     # run's own baseline still guards the HEAD a killed update moved to.
@@ -1056,6 +1113,10 @@ def recover(argv: list[str] | None = None) -> None:
     try:
         retire_redundant()
         for src, _body in orphans():
+            if "unverified_backup" in _body["token"]:
+                from hermes_cli.update_protection.archive import RECOVERY_HELP
+                print(RECOVERY_HELP, file=sys.stderr)
+                continue
             won = claim(src)
             if won is not None:
                 _resume_claimed(*won)

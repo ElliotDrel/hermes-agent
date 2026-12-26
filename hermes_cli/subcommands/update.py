@@ -33,11 +33,11 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
             "scheduled update can stop exactly those PIDs instead of looping. Always [] off Windows.")
     update_parser.add_argument(
         "--no-backup", action="store_true", default=False,
-        help="Skip ALL pre-update backups for this run (both the quick state snapshot and the full zip; overrides updates.pre_update_backup)",
+        help="Compatibility flag. Cannot disable the required pre-update backup.",
     )
     update_parser.add_argument(
         "--backup", action="store_true", default=False,
-        help="Force a FULL pre-update backup (quick state snapshot + HERMES_HOME zip) for this run, regardless of updates.pre_update_backup",
+        help="Compatibility flag. Updates that apply changes already require a verified full backup.",
     )
     update_parser.add_argument(
         "--yes", "-y", action="store_true", default=False,
@@ -115,9 +115,8 @@ def build_update_parser(subparsers, *, cmd_update: Callable) -> None:
     )
     update_parser.add_argument(
         "--no-gateway-restart", action="store_true", default=False,
-        help="Update code and dependencies but defer the fleet restart. Use for updates "
-             "running inside a gateway cgroup, then restart gateways separately. "
-             "This is NOT inert staging: use --stage SHA for no-live-change preparation.",
+        help="Defer the fleet restart. Stop gateways and database writers before updating "
+             "from a separate shell. Use --stage SHA to prepare without changing active code.",
     )
     stage_mode = update_parser.add_mutually_exclusive_group()
     stage_mode.add_argument(

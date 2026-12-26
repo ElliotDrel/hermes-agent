@@ -49,8 +49,10 @@ def source(tmp_path, monkeypatch):
     opts = update_cmd._UpdateOptions(pre_update_version=None, gw_input_fn=None,
         assume_yes=True, keep_stash=False, switch_branch=False, discard_local_changes=False)
     monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
-    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
-    monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
+    from hermes_cli.update_inventory import UpdatePlan
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     return SimpleNamespace(home=home, origin=origin, root=checkout, commits=commits, parser=parser)
@@ -119,15 +121,17 @@ def test_retirement_adopts_destination_only_after_success(source, monkeypatch, o
         if outcome == "concurrent":
             set_install_channel("my-new-choice", source.root)
         return {"exit_code": 1 if outcome == "failed" else 0, "receipt": None,
-                "windows_resume": None}
+                "windows_resume": None, "verified_backup": "fixture"}
 
     monkeypatch.setattr(update_cmd, "run_completion", completion)
     monkeypatch.setattr(update_cmd, "_write_fleet_restart_pending_marker", lambda **kw: None)
     flags = ["--channel", name] if outcome == "transient" else []
     args = source.parser.parse_args(["update", "--yes", *flags])
-    # A completion that answered no terminal receipt ("failed") was SystemExit: after the commit
-    # point it is an owed completion, exit 0 (review P2) -- and still never adopts the destination.
-    update_cmd._cmd_update_impl(args, False)
+    if outcome == "failed":
+        with pytest.raises(SystemExit):
+            update_cmd._cmd_update_impl(args, False)
+    else:
+        update_cmd._cmd_update_impl(args, False)
     expected = {"success": "stable", "already-current": "stable", "failed": name,
                 "transient": name, "concurrent": "my-new-choice"}[outcome]
     assert saved(source)["channel"] == expected
@@ -321,7 +325,7 @@ def test_offline_retirement_uses_qualified_build_before_current_stable(
     def completion(request):
         completed.append(deepcopy(request))
         assert git(source.root, "rev-parse", "HEAD") == request["expected_sha"]
-        return {"exit_code": 0, "receipt": None, "windows_resume": None}
+        return {"exit_code": 0, "receipt": None, "windows_resume": None, "verified_backup": "fixture"}
     monkeypatch.setattr(update_cmd, "run_completion", completion)
     monkeypatch.setattr(update_cmd, "_write_fleet_restart_pending_marker", lambda **kw: None)
     if fault == "binding":
@@ -419,6 +423,7 @@ def test_tagless_zip_apply_uses_pinned_source_archive(source, monkeypatch, dirty
 def test_retirement_waits_for_correlated_completion_process(source, monkeypatch, outcome):
     from hermes_cli import update_receipt
 
+    monkeypatch.setattr(update_cmd._commit, "source_backup", lambda: {"id": "fixture"})
     name = "process-retiring"
     set_install_channel(name, source.root)
     original = deepcopy(saved(source))
@@ -433,7 +438,7 @@ def test_retirement_waits_for_correlated_completion_process(source, monkeypatch,
         f"outcome = {outcome!r}\n"
         "code = 17 if outcome == 'failure' else 0\n"
         "receipt = dict(request['receipt'], finished_at='fixture', outcome='failed' if code else 'success')\n"
-        "result = dict(schema=1, exit_code=code, receipt=receipt, windows_resume=None, update_id=receipt['update_id'])\n"
+        "result = dict(schema=1, exit_code=code, receipt=receipt, windows_resume=None, update_id=receipt['update_id'], verified_backup='fixture')\n"
         "if outcome == 'uncorrelated': result['update_id'] = 'another-update'\n"
         "if outcome != 'missing': pathlib.Path(sys.argv[2]).write_text(json.dumps(result))\n"
         "raise SystemExit(code)\n"
@@ -444,12 +449,10 @@ def test_retirement_waits_for_correlated_completion_process(source, monkeypatch,
                "receipt": deepcopy(update_receipt._current.get().data),
                "channel_retirement": {"original": original, "destination": "stable"}}
     monkeypatch.setattr(update_cmd, "_write_fleet_restart_pending_marker", lambda **kw: None)
-    if outcome == "failure":  # the child itself answered a correlated failure
+    if outcome != "success":
         with pytest.raises(SystemExit):
             update_cmd._complete_source_update(request)
     else:
-        # An uncorrelated or missing answer was SystemExit: after the commit point it is an owed
-        # completion, exit 0 (review P2). Adoption still waits for a verified completion.
         update_cmd._complete_source_update(request)
     assert saved(source)["channel"] == ("stable" if outcome == "success" else name)
     child_request = json.loads((source.home / "child-request.json").read_text())

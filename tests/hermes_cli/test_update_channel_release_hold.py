@@ -66,8 +66,10 @@ def source(tmp_path, monkeypatch):
     opts = update_cmd._UpdateOptions(pre_update_version=None, gw_input_fn=None,
         assume_yes=True, keep_stash=False, switch_branch=False, discard_local_changes=False)
     monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
-    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
-    monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
+    from hermes_cli.update_inventory import UpdatePlan
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: None)
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     completed = []
@@ -112,9 +114,8 @@ def test_a_channel_release_older_than_the_runtime_holds_the_install_and_exits_cl
     assert "Refusing" not in out and "Downgrading is unsupported" not in out
     assert f"This build is newer than the {name} release {source.release[:12]}" in out
     assert "hermes update --set-channel main" in out
-    assert len(source.completed) == 1 and source.completed[0]["expected_sha"] == source.installed
-    # A held install is not up to date with its channel: the closing line says it was held.
-    assert source.completed[0]["completion_message"] == f"✓ Holding at this build until a newer {name} release ships."
+    assert not source.completed
+    assert f"Holding at this build until a newer {name} release ships." in out
 
 
 def test_the_same_release_still_applies_while_no_store_holds_runtime_history(source, monkeypatch, capsys):
@@ -150,8 +151,8 @@ def _assert_held_at_head(source, out, channel="stable"):
     assert git(source.root, "rev-parse", "HEAD") == source.installed
     assert "Refusing" not in out and "Downgrading is unsupported" not in out
     assert f"This build is newer than the {channel} release" in out
-    assert len(source.completed) == 1 and source.completed[0]["expected_sha"] == source.installed
-    assert source.completed[0]["completion_message"] == f"✓ Holding at this build until a newer {channel} release ships."
+    assert not source.completed
+    assert f"Holding at this build until a newer {channel} release ships." in out
 
 
 @pytest.mark.parametrize("argv", [

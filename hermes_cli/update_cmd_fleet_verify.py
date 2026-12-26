@@ -301,7 +301,8 @@ def _owed_restart_reason(restart, stopped, *, gateway_owed: bool, stale_serves: 
     return "; ".join(parts) or (_GATEWAY_OWED_REASON + _GATEWAY_RECOVERY)
 
 
-def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_resume, update_complete):
+def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_resume, update_complete,
+                               defer_receipt=False):
     """Post-restart verification: legacy-unit warning, dashboard cleanup, stale serve
     probe, fleet version matrix, plan-vs-execution reconciliation, receipt finalize.
 
@@ -480,12 +481,15 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         # the follow-up above.
         restart.record_receipt()
     with _best_effort('Update receipt finalize failed: %s'):
-        from hermes_cli.update_receipt import finalize_update_receipt
-        # A False ``update_complete`` (unsafe SQLite runtime, owed tail work) never fails the
-        # run: maintenance already reported it as a follow-up. It only vetoes migration below.
-        _receipt_path = finalize_update_receipt("success", fleet=_fleet_snapshot)
-        if _receipt_path is not None:
-            logger.info("Update receipt written: %s", _receipt_path)
+        from hermes_cli.update_receipt import finalize_update_receipt, persist_running_receipt, record_fact
+        if defer_receipt:
+            # Identity verification can still be interrupted before finalization.
+            record_fact("fleet", _fleet_snapshot)
+            persist_running_receipt()
+        else:
+            _receipt_path = finalize_update_receipt("success", fleet=_fleet_snapshot)
+            if _receipt_path is not None:
+                logger.info("Update receipt written: %s", _receipt_path)
 
     if restart.incomplete:
         return
