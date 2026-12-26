@@ -422,7 +422,8 @@ def _complete_selected(request: dict) -> bool:
     def prepare_gateways() -> None:
         prepared.append(True)
         refresh_launch_files()
-        _resume_paused_before_build(request)
+        if not request.get("backup"):  # historical parent
+            _resume_paused_before_build(request)
 
     try:
         runtime_safe = complete_source_checkout(
@@ -440,6 +441,25 @@ def _complete_selected(request: dict) -> bool:
         followups.append(("completion", reason))
     if not prepared:  # the tail ended before its dependency step
         prepare_gateways()
+    if saved := request.get("backup"):
+        from hermes_cli.update_protection.archive import verify_data
+        if any(step in {"maintenance", "completion", "config_migration", "profile_sync"} for step, _ in followups):
+            raise OSError("Maintenance incomplete before verification")
+        if request.get("apply_mode") == "zip":
+            from hermes_cli.source_stamp import write_source_stamp
+            if not request.get("expected_sha"):
+                raise ValueError("Missing ZIP commit identity")
+            write_source_stamp(root, archive_commit=request["expected_sha"])
+        verify_data(saved)
+        token = request.get("windows_resume")
+        if token and token.get("unverified_backup"):
+            from hermes_cli.update_pause_record import write
+            if token["unverified_backup"] != saved["id"]:
+                raise ValueError("Pause record names a different backup")
+            del token["unverified_backup"]
+            write(token)
+        request["data_verified"] = True
+        _resume_paused_before_build(request)
     tail_owed = any(step in TAIL_FOLLOWUPS for step, _ in followups)
     record_build_stage(followups)
     if not tail_owed:
@@ -480,10 +500,7 @@ def _complete_selected(request: dict) -> bool:
 
 
 def _resume_paused_before_build(request: dict) -> None:
-    """Restart the gateways the POSIX pause stopped: the dependencies are prepared, the launchers
-    published and the launch files rewritten; the product builds (minutes) have not started. A
-    gateway needs nothing later to boot. A failure stays owed: the post-build resume retries it
-    and records the outcome.
+    """Resume POSIX gateways after verification, or after dependencies for a historical caller.
 
     POSIX only: the fleet restart skips what this restarted (``already_restarted``). A Windows set
     keeps resuming after the fleet restart, which would otherwise drain it a second time."""
@@ -526,6 +543,7 @@ def _finish(request: dict, result_path: Path) -> int:
     _resume_receipt(request["receipt"])
     accept_worker_receipt(request.get("pm_receipt"), request["receipt"]["update_id"])
     update_receipt.record_stage("deps", "success")  # only a completed PM preparation reaches --prepared
+    request.pop("data_verified", None)
     code, reason = 0, "source update completion"
     try:
         if not _complete_selected(request):
@@ -547,30 +565,31 @@ def _finish(request: dict, result_path: Path) -> int:
         refusal = custody.refusal_notice() if code and custody is not None else None
         if refusal:  # m2: what stopped it, whatever error the refusal turned into downstream
             print(refusal)
-        # The new interpreter owns recovery too. The original parent's atexit
-        # token is updated from the response; it acts only if this process dies.
-        try:
-            from hermes_cli.update_cmd import _resume_windows_gateways_after_update
-            _resume_windows_gateways_after_update(request["windows_resume"])
-        except Exception as exc:
-            update_receipt.owe_followup(request["receipt"]["update_id"], "windows_resume",
-                                        f"Windows gateway recovery failed: {exc}")
+        saved = request.get("backup")
         verified = None
-        if saved := request.get("backup"):
+        if not saved or request.get("data_verified"):
             try:
-                from hermes_cli.update_protection.archive import verify_after
-                gateways = [row["profile"] for row in request["plan"]["runtimes"]
-                            if row["kind"] == "gateway" and row.get("pid")]
-                verify_after(saved, request.get("expected_sha"), gateways)
-                verified = saved["id"]
-            except (Exception, SystemExit):
-                reason = "Data verification failed. Pause rollout and review the private backup directory."
-                code = code or 1
-                update_receipt.record_user_action("post_update_integrity", reason)
-                print(reason)
+                from hermes_cli.update_cmd import _resume_windows_gateways_after_update
+                _resume_windows_gateways_after_update(request["windows_resume"])
+            except Exception as exc:
+                update_receipt.owe_followup(request["receipt"]["update_id"], "windows_resume",
+                                            f"Windows gateway recovery failed: {exc}")
+            if saved:
+                try:
+                    from hermes_cli.update_protection.archive import verify_gateways
+                    verify_gateways(request["expected_sha"], request["plan"]["runtimes"])
+                    verified = saved["id"]
+                except (Exception, SystemExit):
+                    reason = "Gateway identity unverified. Check the restarted fleet before proceeding."
+        else:
+            reason = "Data verification incomplete. Keep gateways stopped and review the private backup."
+        if saved and not verified:
+            code = code or 1
+            update_receipt.record_user_action("post_update_integrity", reason)
+            print(reason)
         update_receipt.finalize_pending_update_receipt(code, reason)
         terminal_receipt = _read_terminal_receipt(request)
-        if terminal_receipt and terminal_receipt.get("outcome") == "success":
+        if terminal_receipt and terminal_receipt.get("outcome") == "success" and (not saved or verified):
             code = 0  # an interrupt that landed after verification closed the run (review regression 3)
         if request["gateway_mode"] and (code or request.get("backup")):
             from hermes_cli.update_cmd import _write_gateway_update_exit_code

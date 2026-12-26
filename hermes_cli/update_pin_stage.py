@@ -310,18 +310,18 @@ def run_stage_command(args, root: Path) -> None:
             # Never rename after a spawn attempt: even a nonzero CLI result or a
             # missing pid file cannot exclude a child still booting from root.
             python = str(candidate_python(root))
+            # Promotion is committed. A failed migration or comparison must leave writers stopped.
+            subprocess.run([python, "-I", "-c",
+                            "import json, sys; from hermes_cli.update_protection.archive import verify_data; "
+                            "verify_data(json.load(sys.stdin))"],
+                           input=json.dumps(data["backup"]), text=True, cwd=root.parent, env=env, check=True)
+            record_step("post_update_integrity", True, data["backup"]["id"])
             subprocess.run([python, "-I", "-m", "hermes_cli.update_pin_stage_recovery"],
                            cwd=root.parent, env=env, check=True)
             subprocess.run([python, "-I", "-c",
                             f"from {MODULE} import _verify_started_gateway; "
                             f"_verify_started_gateway({data['sha']!r})"],
                            cwd=root.parent, env=env, check=True, timeout=40)
-            # Use the promoted interpreter. The readiness timeout cannot bound a multi-GB comparison.
-            subprocess.run([python, "-I", "-c",
-                            "import json, sys; from hermes_cli.update_protection.archive import verify_after; "
-                            "verify_after(json.load(sys.stdin), sys.argv[1])", data["sha"]],
-                           input=json.dumps(data["backup"]), text=True, cwd=root.parent, env=env, check=True)
-            record_step("post_update_integrity", True, data["backup"]["id"])
         finalize_update_receipt("success")
     except BaseException as exc:
         record_step("stage" if args.stage else "activate", False, str(exc))

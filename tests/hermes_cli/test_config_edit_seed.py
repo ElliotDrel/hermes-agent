@@ -100,17 +100,12 @@ def test_config_edit_refusal_without_a_config_file_exits_nonzero(tmp_path, monke
     assert not (tmp_path / "config.yaml").exists()
 
 
-def test_template_seeded_config_keeps_the_update_backup_default(tmp_path, monkeypatch):
-    from argparse import Namespace
-
+def test_template_seeded_config_has_no_backup_opt_out(tmp_path, monkeypatch):
     import hermes_cli.config as cfg
     from hermes_cli.config_defaults import DEFAULT_CONFIG
-    from hermes_cli.update_cmd_maint import _resolve_pre_update_backup_mode
 
     home = tmp_path / "home"
     monkeypatch.setenv("HERMES_HOME", str(home))
     assert cfg.seed_config_file(home / "config.yaml")
-
-    assert _resolve_pre_update_backup_mode(Namespace(no_backup=False, backup=False)) == \
-        DEFAULT_CONFIG["updates"]["pre_update_backup"]
-
+    assert DEFAULT_CONFIG["updates"]["pre_update_backup"] == "full"
+    assert cfg.read_raw_config().get("updates", {}).get("pre_update_backup", "full") == "full"

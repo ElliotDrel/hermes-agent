@@ -68,7 +68,7 @@ def _patch_update_deps(monkeypatch, tmp_path, run_side_effect):
         main_web_build, "_record_bytecode_fingerprint", lambda *a, **k: None
     )
     monkeypatch.setattr(
-        hermes_main, "_run_pre_update_backup", lambda *a, **k: None
+        "hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"}
     )
     monkeypatch.setattr(
         hermes_main, "_pause_windows_gateways_for_update", lambda: None

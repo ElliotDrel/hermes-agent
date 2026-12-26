@@ -52,6 +52,15 @@ _owner: str = ""
 
 
 _source_backup: dict[str, str] | None = None
+_pause_token: dict | None = None
+
+
+def bind_pause(token: dict | None) -> None:
+    """Use the existing pause record so a later command cannot restart an unverified home."""
+    global _pause_token
+    if token and token.get("unverified_backup"):
+        raise OSError(f"Previous data verification incomplete. Review private backup {token['unverified_backup']}.")
+    _pause_token = token
 
 
 def ensure_backup() -> None:
@@ -63,6 +72,10 @@ def ensure_backup() -> None:
         if refused := pause_at_commit_point():
             raise OSError(refused)
         _source_backup = capture()
+    if _pause_token and _pause_token.get("pause_id") and not _pause_token.get("unverified_backup"):
+        from hermes_cli.update_pause_record import write
+        _pause_token["unverified_backup"] = _source_backup["id"]
+        write(_pause_token)
 
 
 def source_backup() -> dict[str, str]:
@@ -192,6 +205,10 @@ def disarm_commit_obligations() -> None:
             return
     from hermes_cli.update_host_obligation import host_obligation_path, release_host_obligation, replace_bytes
 
+    if _pause_token and _pause_token.pop("unverified_backup", None):
+        # The original checkout is intact. Its original gateways are safe to resume.
+        from hermes_cli.update_pause_record import sync
+        sync(_pause_token)
     snapshot, _armed_snapshot = _armed_snapshot, None
     armed = dict(_armed_bytes)
     _armed_bytes.clear()
@@ -678,6 +695,7 @@ def begin_update_attempt() -> None:
     """
     global _armed_snapshot, _run_start, _obligation_root, _owner, _source_backup
     _source_backup = None
+    bind_pause(None)
     _owner = ""
     _armed_snapshot = None
     _armed_bytes.clear()

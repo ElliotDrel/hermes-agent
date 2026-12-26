@@ -721,6 +721,8 @@ def _complete_source_update(request: dict | None) -> None:
     if unrestored:
         request["completion_message"] = unrestored
     request["backup"] = _commit.source_backup()
+    # Only the fresh interpreter can verify the migrated home. A lost child leaves restart owed.
+    _settle_windows_resume(request)
     from copy import deepcopy
     _completion_receipt.record_stage(
         "apply", "skipped" if request.get("completion_message") else "success", mode=request.get("apply_mode", "git"))
@@ -731,7 +733,8 @@ def _complete_source_update(request: dict | None) -> None:
         request["receipt"] = deepcopy(current.data)
     # A head capture that came back empty must not arm an SHA-less record: it names no code the
     # fleet can be proven current on, so the warning could never clear (#125952).
-    _write_fleet_restart_pending_marker(expected_sha=request.get("expected_sha") or _current_checkout_sha() or "")
+    request["expected_sha"] = request.get("expected_sha") or _current_checkout_sha() or ""
+    _write_fleet_restart_pending_marker(expected_sha=request["expected_sha"])
     # Pre-swap module (imported with run_completion above): never the replacement tree's.
     from hermes_cli.update_completion import settle_lost_completion
     lost = False
@@ -764,16 +767,6 @@ def _complete_source_update(request: dict | None) -> None:
         resumed = dict(result["windows_resume"])
         token.clear()
         token.update(resumed)
-        _settle_windows_resume(request)
-    elif token and token.get("resume_needed") and not result["exit_code"]:
-        # Dependencies owed (A6) or a lost completion: no child resumed paused gateways; this process can.
-        try:
-            _m()._resume_windows_gateways_after_update(token)
-        except Exception as exc:  # health: allow BLE001 -- the code is committed (C3)
-            from hermes_cli.update_receipt import owe_followup
-
-            owe_followup(request["receipt"]["update_id"], "windows_resume", f"Windows gateway recovery failed: {exc}")
-        _settle_windows_resume(request)
     if request.get("backup") and result.get("verified_backup") != request["backup"]["id"]:
         message = "Data verification incomplete. Pause rollout and review the private backup directory."
         _completion_receipt.owe_followup(request["receipt"]["update_id"], "post_update_integrity", message)
@@ -1699,21 +1692,21 @@ def _finish_already_up_to_date(
         else:
             print(f"  ✓ Checkout was parked on '{current_branch}' (fully merged) — switched back to {branch}.")
 
-    if completion_request is not None:
-        # Same code, same host obligation: an SHA-less arm would REPLACE the standing record
-        # (and its restarted proof), so a sibling profile's no-op update re-kills the multiplexer.
-        completion_request["expected_sha"] = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or ""
-        completion_request["completion_message"] = held_message or (
-            "✓ Already up to date!" if _plan.upstream_checked
-            else "✓ Up to date with your fork (official repo not checked).")
+    if completion_request is None:
+        stop_for_relaunch(incomplete=True)
+    completion_request["expected_sha"] = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or ""
+    completion_request["completion_message"] = held_message or (
+        "✓ Already up to date!" if _plan.upstream_checked
+        else "✓ Up to date with your fork (official repo not checked).")
     # No checkout change and no previously owed repair means no maintenance or backup.
     if not _commit.past_commit_point():
         from hermes_cli.venv_sync import completion_pending_path
-        if not completion_pending_path(_m().PROJECT_ROOT).exists() and not _pending_fleet_restart_needed():
+        if not (completion_request.get("channel_retirement") or completion_pending_path(_m().PROJECT_ROOT).exists()
+                or _pending_fleet_restart_needed()):
             _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
             print(completion_request["completion_message"])
             _completion_receipt.record_stage("snapshot", "skipped")
-            if completion_request["gateway_mode"]:
+            if completion_request.get("gateway_mode"):
                 _write_gateway_update_exit_code(True)
             return
         _commit.ensure_backup()
@@ -1806,6 +1799,7 @@ def _cmd_update_impl(args, gateway_mode: bool):
         raise OSError("Cannot establish the gateway inventory for this update.")
 
     _windows_gateway_resume = _pause_gateways_for_update(opts)
+    _commit.bind_pause(_windows_gateway_resume)
     if _windows_gateway_resume:
         import atexit as _atexit
         _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)

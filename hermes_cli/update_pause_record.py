@@ -896,6 +896,8 @@ def merge_into(token: dict | None, adopted: dict) -> dict:
     obligation id (and every id it absorbed) is recorded so a leftover copy is never resumed twice."""
     token = token if token is not None else {"resume_needed": True, "profiles": {}, "unmapped_pids": [], "unmapped": []}
     token["resume_needed"] = True
+    if adopted.get("unverified_backup"):
+        token["unverified_backup"] = adopted["unverified_backup"]
     # Every pause keeps its own tree evidence: the adopted baseline stops this run's stamp from
     # certifying what a killed update left half-written as "dirty before the pause", and this
     # run's own baseline still guards the HEAD a killed update moved to.

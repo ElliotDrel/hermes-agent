@@ -57,7 +57,7 @@ def update_tree(tmp_path, monkeypatch):
 
     monkeypatch.setattr(cli_main, 'PROJECT_ROOT', clone)
     monkeypatch.setattr(update_receipt, '_code_identity', lambda **_: {'commit': base})
-    monkeypatch.setattr(cli_main, '_run_pre_update_backup', lambda *_: 'release-snapshot')
+    monkeypatch.setattr("hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"})
     monkeypatch.setattr(cli_main, '_pause_windows_gateways_for_update', lambda: None)
     resumed = []
     monkeypatch.setattr(cli_main, '_resume_windows_gateways_after_update', lambda state: resumed.append(state))
@@ -79,7 +79,7 @@ def update_tree(tmp_path, monkeypatch):
 
     def capture(request):
         requests.append(deepcopy(request))
-        return {'exit_code': 0, 'receipt': None}
+        return {'exit_code': 0, 'receipt': None, 'verified_backup': 'fixture'}
 
     monkeypatch.setattr(update_cmd, 'run_completion', capture)
     args = SimpleNamespace(branch=None, channel='stable', yes=True, force=True, force_venv=True,
@@ -185,11 +185,16 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
             assert ('absent' if case == 'check-missing' else 'update') in output.lower()
             if case == 'check-upstream':
                 assert git(t.clone, 'rev-parse', 'upstream/main') == t.newer
+        elif case == 'fork-no-upstream':
+            assert not t.requests
+            assert 'official repo not checked' in capsys.readouterr().out
+            assert git(t.clone, 'remote') == 'origin'
+            assert git(t.clone, 'rev-parse', 'HEAD') == t.base
         else:
             request, = t.requests
             assert request['assume_yes'] is True
             assert request['gateway_mode'] is True
-            expected = t.base if case == 'fork-no-upstream' else t.wanted if case == 'explicit' else t.newer
+            expected = t.wanted if case == 'explicit' else t.newer
             assert git(t.clone, 'rev-parse', 'HEAD') == expected
             assert request['source'] == str(t.clone)
             if case.startswith(('fork-upstream', 'fork-late')):
@@ -203,9 +208,6 @@ def test_branch_update_uses_real_refs_and_completion_request(update_tree, monkey
                 if case.startswith('fork-late'):
                     assert local.read_bytes() == local_work
                     assert not git(t.clone, 'stash', 'list')
-            if case == 'fork-no-upstream':
-                assert 'official repo not checked' in request['completion_message']
-                assert git(t.clone, 'remote') == 'origin'
 
 
 @pytest.mark.parametrize('server', ['sha', 'fetch-refused', 'at-release', 'ahead-release', 'explicit-branch'])
@@ -251,17 +253,17 @@ def test_stable_git_uses_remote_identity_without_moving_local_tags(update_tree, 
         assert t.requests == []
     else:
         cli_main.cmd_update(t.args)
-        request, = t.requests
         plan, = t.plans
-        assert request['source'] == str(t.clone.resolve())
-        assert request['branch'] == (t.args.branch or 'main')
-        assert request['plan'] == plan.to_dict()
-        assert request['receipt']['plan'] == plan.to_dict()
-        assert request['snapshot_id'] == 'release-snapshot'
         if server == 'at-release':
-            assert request['completion_message'] == '✓ Already up to date!'
-            assert request['plan']['expected_sha'] == expected
+            assert not t.requests
+            assert plan.expected_sha == expected
         else:
+            request, = t.requests
+            assert request['source'] == str(t.clone.resolve())
+            assert request['branch'] == (t.args.branch or 'main')
+            assert request['plan'] == plan.to_dict()
+            assert request['receipt']['plan'] == plan.to_dict()
+            assert request['backup']['id'] == 'fixture'
             assert request['expected_sha'] == expected
         assert git(t.clone, 'rev-parse', 'HEAD') == expected
         content = 'unreleased-main\n' if server == 'explicit-branch' else 'release\n'
@@ -381,7 +383,7 @@ def test_stable_zip_consumes_the_same_commit_through_the_real_swap(update_tree, 
             assert request['expected_sha'] == t.wanted
             assert request['plan'] == plan.to_dict()
             assert request['receipt']['plan'] == plan.to_dict()
-            assert request['snapshot_id'] == 'release-snapshot'
+            assert request['backup']['id'] == 'fixture'
             assert (t.clone / 'content.txt').read_text(encoding='utf-8-sig') == 'release\n'
             assert [url for url in urls if '/archive/' in url] == [
                 f'https://github.com/NousResearch/hermes-agent/archive/{t.wanted}.zip']

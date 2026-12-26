@@ -278,6 +278,7 @@ _REFUSED_RESUME_COMPLETION = textwrap.dedent('''
     (Path(request["home"]) / ".update_exit_code").write_text("0")
     Path(sys.argv[2]).write_text(json.dumps({
         "schema": 1, "update_id": receipt["update_id"], "exit_code": 0, "receipt": receipt,
+        "verified_backup": request["backup"]["id"],
         "windows_resume": dict(request["windows_resume"], resume_needed=True)}))
 ''')
 
@@ -296,13 +297,11 @@ _ZIP_PARENT = textwrap.dedent('''
     os.environ["PROBE_RECEIPTS"] = str(receipts)
     # Machine boundaries only: the host's process inventory, backups, terminal/hangup handling,
     # the Windows service manager, and the ZIP download + swap (a no-.git install).
-    def no_inventory():
-        raise RuntimeError("the host's runtime inventory is not part of this probe")
-    update_inventory.collect_runtime_inventory = no_inventory
+    update_inventory.collect_runtime_inventory = update_inventory.UpdatePlan
     hermes_main._update_preflight_handled = lambda args: False
     hermes_main._install_hangup_protection = lambda **kwargs: None
     hermes_main._finalize_update_output = lambda state: None
-    hermes_main._run_pre_update_backup = lambda args: None
+    update_cmd._commit.source_backup = lambda: {"id": "fixture"}
     token = {"resume_needed": True, "profiles": {}, "unmapped": [], "services": ["HermesGatewayProbe"],
              "service_profiles": {"HermesGatewayProbe": "probe"}}
     hermes_main._pause_windows_gateways_for_update = lambda: token
@@ -314,7 +313,7 @@ _ZIP_PARENT = textwrap.dedent('''
     hermes_main._resume_windows_gateways_after_update = scm
     update_cmd._prepare_git_command = lambda **_: (True, None, False)
     def via_zip(args, *, had_desktop_app_before_update, target_sha=None, completion_request=None, **kwargs):
-        completion_request["expected_sha"] = target_sha
+        completion_request["expected_sha"] = target_sha or "a" * 40
         completion_request["apply_mode"] = "zip"
         update_cmd._complete_source_update(completion_request)
     update_cmd._update_via_zip = via_zip

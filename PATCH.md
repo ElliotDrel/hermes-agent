@@ -20,7 +20,7 @@ cannot bypass the gate. Preparation alone leaves the active home untouched.
 uncapped SQLite integrity and prior rows, including IDs. `update_cmd.py` and
 `update_cmd_commit.py` capture once before the first Git or ZIP move, or before
 an outstanding repair. An unchanged checkout without a pending repair skips
-capture.
+capture. A pending channel retirement still requires verification.
 `update_pin_stage.py` checks before rename and verifies from the promoted
 interpreter. `update_completion.py` and `update_cmd_fleet_verify.py` wait for
 verification before reporting success. The maintenance and configuration paths
@@ -29,16 +29,19 @@ leave recovery to the operator. Review discrepancies privately beside the ZIP.
 The full writer's exclusions still apply. Review skipped directories in the
 private `verification.txt` alongside the ZIP. Linked data, missing active `state.db`,
 unverified gateway identity or unexplained changes stop rollout. New rows,
-tables, columns and files can coexist with the saved data. Compare the underlying
-messages rather than generated FTS tables. Allow runtime epoch increases,
-known FTS markers, a schema stamp advancing to the current version, config
-version upgrades preserving all earlier settings, and verified replacements
-of pristine bundled skills. Gateway discovery files and logs are regenerated.
-Other changes to prior data need review. The fresh process checks the live PID
-and checkout SHA after restart. POSIX gateways can resume during maintenance,
-so the final comparison runs after startup. A process killed during restart
-cannot certify completion. Holder and metadata checks cannot lock out an independent
-writer after the final check. Windows requires Python 3.13+ for private directories.
+tables, columns and files can coexist with the saved data. Compare messages
+by ID and skip derived search tables. Run session migrations with the promoted
+interpreter before restarting any gateway. Check the specific v33 delegate
+tag, generated FTS markers, retired config keys and pristine bundled updates.
+Treat updater output, receipts and pause records as transient. Shutdown markers,
+ticker files, user skills and job data remain protected during comparison.
+
+A failed comparison leaves the fleet paused. The existing pause record names
+the unverified backup so orphan recovery cannot bypass review. This can require
+manual intervention after an interrupted update. Gateway restart waits through
+builds and verification. The live PID and exact revision are checked separately
+after launch. ZIP installs obtain their commit from the downloaded archive.
+Holder and metadata checks cannot lock out an independent writer after the final check. Windows requires Python 3.13+ for private directories.
 
 Before first deployment, stop all writers and independently verify a full
 manual backup. The previous updater cannot create this recovery point.

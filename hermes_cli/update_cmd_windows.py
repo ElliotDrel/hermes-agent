@@ -1597,6 +1597,8 @@ def _resume_windows_gateways_after_update(token: dict | None) -> None:
     from hermes_cli.update_cmd import _m
     if not token or not token.get("resume_needed"):
         return
+    if token.get("unverified_backup"):
+        raise RuntimeError(f"Gateway restart blocked pending review of private backup {token['unverified_backup']}.")
     # The foreground call sites register this same function via atexit as a safety net for
     # process death before they get a chance to run it themselves (#115563). Once execution
     # actually reaches here — foreground or the atexit fallback itself — ownership is taken:

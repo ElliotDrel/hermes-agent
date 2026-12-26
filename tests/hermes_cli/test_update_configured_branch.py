@@ -57,10 +57,11 @@ def install(tmp_path, monkeypatch):
     opts = update_cmd._UpdateOptions(pre_update_version=None, gw_input_fn=None,
         assume_yes=True, keep_stash=False, switch_branch=False, discard_local_changes=False)
     monkeypatch.setattr(update_cmd, "_resolve_update_options", lambda *_: opts)
-    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: None)
+    from hermes_cli.update_inventory import UpdatePlan
+    monkeypatch.setattr(update_cmd, "_begin_update_receipt_and_plan", lambda *_: UpdatePlan())
     monkeypatch.setattr(update_cmd, "_prepare_git_command", lambda **_: (False, ["git"], False))
     monkeypatch.setattr(update_cmd, "_complete_source_update", lambda request: None)
-    monkeypatch.setattr(main, "_run_pre_update_backup", lambda *_: None)
+    monkeypatch.setattr("hermes_cli.update_protection.archive.capture", lambda: {"id": "fixture"})
     touched = []
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: touched.append("pause"))
     monkeypatch.setattr(main, "_resume_windows_gateways_after_update", lambda *a, **k: touched.append("resume"))

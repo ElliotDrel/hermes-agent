@@ -83,10 +83,15 @@ def _volatile(name: str) -> bool:
     parts = Path(name).parts
     if parts[0] == "profiles":
         parts = parts[2:]
-    return bool(parts) and (parts[0] == "logs" or parts in {
-        ("channel_directory.json",), ("gateway_state.json",), ("gateway.lock",), ("processes.json",),
-        ("state", "gateway.lifecycle.json"), (".gateway-planned-stop.json",),
-    })
+    # The updater writes its own progress during capture. Gateway state, cron and
+    # shutdown markers remain covered until writers have been explicitly released.
+    from hermes_cli.update_pause_record import record_path
+    return parts[:2] == ("logs", "update_receipts") or parts in {
+        (".update_output.txt",), (".update_exit_code",), (".update_prompt.json",), (".update_response",),
+        (".update_pending.json",), (".update_pending.claimed.json",), (".hermes-update-in-progress",),
+        ("fleet_restart_pending",), ("logs", "agent.log"), ("logs", "errors.log"),
+        ("logs", "hermes.log"), ("logs", "update.log"),
+    } or (len(parts) == 1 and name == record_path().name)
 
 
 def _fingerprint(files: dict[str, Path]) -> dict:
@@ -150,7 +155,17 @@ def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
     before = yaml.safe_load(zf.read(name).decode("utf-8-sig"))
     after = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     version = after.pop("_config_version", None)
-    if version != DEFAULT_CONFIG["_config_version"] or before.pop("_config_version", 0) >= version:
+    prior = before.pop("_config_version", 0)
+    if version != DEFAULT_CONFIG["_config_version"] or prior > version:
+        return False
+    # Migration 50 is stamp-independent. Only the four retired scanner keys may disappear.
+    from hermes_cli.config_migrations import _RETIRED_TIRITH_KEYS
+    security = before.get("security")
+    if isinstance(security, dict) and isinstance(after.get("security"), dict):
+        for key in _RETIRED_TIRITH_KEYS:
+            if key not in after["security"]:
+                security.pop(key, None)
+    if prior == version and before.keys() != after.keys():
         return False
     return all(key in after and yaml.safe_dump(value) == yaml.safe_dump(after[key])
                for key, value in before.items())
@@ -254,8 +269,15 @@ def _wait_gateway(home: Path, sha: str, timeout: float = 15) -> None:
         time.sleep(0.2)
 
 
-def verify_after(saved: dict[str, str], sha: str, gateways: list[str] | None = None) -> None:
-    """Staged activation restarts the active home. Source updates supply the prior fleet."""
+def verify_gateways(sha: str, runtimes: list[dict]) -> None:
+    homes = dict(update_receipt._profile_homes())
+    for row in runtimes:
+        if row["kind"] == "gateway" and row.get("pid"):
+            _wait_gateway(homes[row["profile"]], sha)
+
+
+def verify_data(saved: dict[str, str]) -> None:
+    """Verify migration results while the entire fleet is still paused."""
     directory = None
     try:
         root = get_default_hermes_root().resolve(strict=True)
@@ -270,16 +292,22 @@ def verify_after(saved: dict[str, str], sha: str, gateways: list[str] | None = N
         if is_reparse_point(archive) or _digest(archive) != saved["sha256"]:
             raise ValueError("Archive changed")
         files = _inventory(root, archive)
+        _require_idle(files)
+        for _, home in update_receipt._profile_homes():
+            db = home / "state.db"
+            if db in files.values():
+                from hermes_cli.update_protection.records import migrate_state
+                token = set_hermes_home_override(home)
+                try:
+                    migrate_state(db)
+                finally:
+                    reset_hermes_home_override(token)
+        files = _inventory(root, archive)
         before = json.loads(saved["bundled"])
         current = _bundled(root, promoted=True)
         updated = tuple(key for key in before.keys() & current.keys() if before[key] != current[key])
         _compare(archive, files, exact=False, updated=updated)
-        homes = dict(update_receipt._profile_homes())
-        if gateways is None:
-            _wait_gateway(Path(saved["home"]), sha)
-        else:
-            for profile in gateways:
-                _wait_gateway(homes[profile], sha)
+        _require_idle(files)
     except (Exception, SystemExit) as exc:
         raise _failure(directory, "post_update_integrity", exc) from None
     update_receipt.record_step("post_update_integrity", True, saved["id"])

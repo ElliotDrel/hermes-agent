@@ -371,7 +371,7 @@ def _archive_commit(zip_path: str) -> Optional[str]:
     import zipfile
     with zipfile.ZipFile(zip_path) as zf:
         comment = zf.comment.decode("ascii", "replace").strip()
-    return comment if re.fullmatch(r"[0-9a-f]{40}", comment) else None
+    return comment if re.fullmatch(r"[0-9a-f]{40}", comment) and comment.strip("0") else None
 
 
 def _extracted_root(tmp_dir: str, branch: str) -> str:
@@ -649,7 +649,9 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
             or any(part in (".", "..") for part in repository.split("/"))):
         raise ValueError("ZIP update requires a GitHub owner/repository")
     installed = _download_and_swap_zip(branch, f"https://github.com/{repository}/archive/{ref}.zip", target_sha)
-    completion_request["expected_sha"] = installed or target_sha
+    if not installed or not re.fullmatch(r"[0-9a-f]{40}", installed):
+        raise ValueError("Cannot attest the installed ZIP commit")
+    completion_request["expected_sha"] = installed
     completion_request["apply_mode"] = "zip"
     _complete_source_update(completion_request)
     return True

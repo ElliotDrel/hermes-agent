@@ -20,6 +20,23 @@ def _tables(db: sqlite3.Connection, schema: str) -> set[str]:
             if kind == "table" and not name.startswith("sqlite_")}
 
 
+def migrate_state(path: Path) -> None:
+    """Run the gateway's own schema migration before any gateway can write session data."""
+    from hermes_state_common import SCHEMA_VERSION
+
+    with closing(connect_tracked(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if not {"schema_version", "sessions"} <= _tables(db, "main"):
+            return
+        version, = db.execute("SELECT version FROM schema_version").fetchone()
+    if version > SCHEMA_VERSION:
+        raise ValueError("Newer session schema")
+    from hermes_state import SessionDB
+    SessionDB(db_path=path).close()
+    with closing(connect_tracked(path.as_uri() + "?mode=ro", uri=True)) as db:
+        if db.execute("SELECT version FROM schema_version").fetchall() != [(SCHEMA_VERSION,)]:
+            raise ValueError("Session migration incomplete")
+
+
 def _check_table(db: sqlite3.Connection, table: str, *, exact: bool, state: bool) -> None:
     name = _quote(table)
     fields = list(db.execute(f"PRAGMA saved.table_info({name})"))
@@ -40,9 +57,19 @@ def _check_table(db: sqlite3.Connection, table: str, *, exact: bool, state: bool
         for col in columns)
     where = ""
     if state and not exact:
-        if table == "runtime_epoch" and columns == ['"singleton"', '"epoch"', '"instance_id"']:
-            predicate = ("n.singleton=o.singleton AND n.singleton=1 AND "
-                         f"(({predicate}) OR (n.epoch>o.epoch AND length(n.instance_id)>0))")
+        if table == "sessions" and '"model_config"' in columns and "schema_version" in _tables(db, "saved"):
+            # v33 adds exactly one delegate field to previously untagged subagent rows.
+            old = db.execute("SELECT version FROM saved.schema_version").fetchone()[0]
+            new = db.execute("SELECT version FROM main.schema_version").fetchone()[0]
+            if old < 33 <= new:
+                expected = """CASE WHEN o.source='subagent' AND o.parent_session_id IS NOT NULL
+                    AND json_valid(coalesce(o.model_config,'{}'))
+                    AND json_extract(coalesce(o.model_config,'{}'),'$._delegate_from') IS NULL
+                    AND NOT EXISTS (SELECT 1 FROM saved.sessions p WHERE p.id=o.parent_session_id
+                                    AND p.source='subagent' AND p.end_reason='compression')
+                    THEN json_set(coalesce(o.model_config,'{}'),'$._delegate_from',o.parent_session_id)
+                    ELSE o.model_config END"""
+                predicate = predicate.replace('o."model_config"', f"({expected})")
         elif table == "schema_version" and columns == ["rowid", '"version"']:
             from hermes_state_common import SCHEMA_VERSION
             predicate = f"n.rowid=o.rowid AND (n.version=o.version OR (n.version={SCHEMA_VERSION} AND n.version>o.version))"

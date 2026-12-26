@@ -19,21 +19,21 @@ user `/restart` validates and captures the candidate, enters the existing native
 restart drain, and uses the existing Windows watcher to run activation from the
 candidate interpreter after the old gateway exits. Activation refuses live venv
 holders and changed/dirty revisions. It takes a [verified full backup](../getting-started/updating.md#full-pre-update-backup---backup)
-after the drain and checks ownership again. The promoted interpreter compares saved data
-after gateway readiness and revision checks. A discrepancy stops rollout and preserves both generations.
+after the drain and checks ownership again. The promoted interpreter runs session migrations and compares saved data before launch.
+A discrepancy leaves the gateway stopped and preserves both generations.
 Activation renames whole source+environment trees,
 retains the previous install and probes the promoted candidate. Because PM keys
 dependency state by checkout path, the candidate's PM generation and launchers
 cannot be built at its staging path and moved: activation commits them at the final
 path, in the promoted candidate's fresh interpreter, with the same explicit sync
 `hermes update` runs (`pm.sync_venv`, then superseded-generation collection and
-launcher publication). That sync is the last step before launch and commits nothing
+launcher publication). That sync commits nothing
 when it fails, so promotion/probe/sync failures roll the trees back and attempt a
 native recovery start. Plugin dependencies are resolved by
 PM from the profile's discovered plugins; a conflict fails the sync, never
 disables a plugin.
 
-After a successful sync the marker is consumed and native `gateway start` runs. A
+After a successful sync the marker is consumed. Native `gateway start` waits for data verification. A
 fresh promoted interpreter polls stable process-table readiness plus matching live
 PID/exact `code_sha`, including delayed status writes. Native Windows start/stop can
 return zero after printed failure: exit status alone is not readiness or proof of
