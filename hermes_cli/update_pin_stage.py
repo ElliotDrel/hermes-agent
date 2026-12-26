@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from os.path import lexists
 from pathlib import Path
 import re
 import subprocess
@@ -184,15 +185,51 @@ def _held_activation(root: Path) -> dict | None:
     return data if data and "unverified_backup" in data else None
 
 
+def _retained_checkout(root: Path, data: dict) -> Path:
+    """Only the clean original clone can stand in for a missing root or back a rollback."""
+    from hermes_dir_acl import is_reparse_point
+
+    previous = root.parent / f".{root.name}.previous-{data['token']}"
+    if (is_reparse_point(previous) or is_reparse_point(previous / ".git")
+            or not (previous / ".git").is_dir()
+            or _git(previous, "rev-parse", "HEAD") != data["previous_sha"]
+            or _git(previous, "status", "--porcelain", "--untracked-files=all")):
+        raise ValueError("Retained previous installation is missing or changed. Keep gateways stopped for review.")
+    return previous
+
+
+def _record_installation(root: Path, data: dict, previous: Path) -> None:
+    from utils import atomic_json_write
+
+    data.update(previous=str(previous), installed=True)
+    data.pop("cutover", None)
+    atomic_json_write(_marker(root), data, fsync_dir=True)
+
+
 def _retry_activation(root: Path, data: dict, token: str) -> dict:
     from hermes_cli.update_protection.archive import load_recovery, RECOVERY_HELP
 
     _require_owner(root)
     _clean(root)
-    if token != data["token"] or not data.get("installed") or _git(root, "rev-parse", "HEAD") != data["sha"]:
+    publishing = data.get("cutover") == "swapping" and "installed" not in data
+    if (token != data["token"] or lexists(data["candidate"])
+            or (not publishing and data.get("installed") is not True)
+            or _git(root, "rev-parse", "HEAD") != data["sha"]):
         raise ValueError(RECOVERY_HELP)
-    saved = load_recovery(data, root, data["sha"])
-    return {**data, "backup": saved["backup"], "previous": str(root.parent / f".{root.name}.previous-{token}")}
+    previous = _retained_checkout(root, data)
+    saved = load_recovery(data, root, data["sha"], untouched=publishing)
+    if publishing:
+        # Both renames landed. There is no proof PM finished. Replay publication
+        # in place and on failure keep both trees and the verification hold.
+        from gateway.status import get_running_pid
+        from hermes_cli.update_cmd_windows import _detect_venv_python_processes
+
+        if get_running_pid() or _detect_venv_python_processes(project_root=root):
+            raise GatewayStillRunning("Close gateway and environment holders before retrying activation.")
+        probe(root)
+        run_complete_install(root, previous, data.get("features"))
+        _record_installation(root, data, previous)
+    return {**data, "backup": saved["backup"], "previous": str(previous)}
 
 
 def restart_candidate(root: Path) -> dict | None:
@@ -217,8 +254,10 @@ def restart_candidate(root: Path) -> dict | None:
 
 
 def activation_command(root: Path, data: dict) -> list[str]:
-    """The explicit activation command, run from the candidate's own interpreter."""
-    return [str(candidate_python(root if data.get("installed") else Path(data["candidate"]))), "-I", "-m", MODULE,
+    """Use the candidate interpreter at its current location, including a mid-publication retry."""
+    candidate = Path(data["candidate"])
+    promoted = data.get("installed") or (data.get("cutover") == "swapping" and not lexists(candidate))
+    return [str(candidate_python(root if promoted else candidate)), "-I", "-m", MODULE,
             "--root", str(root), "--activate-stage", data["token"]]
 
 
@@ -244,10 +283,19 @@ def _validate(root: Path, data: dict) -> None:
 def activate(root: Path, token: str) -> dict:
     _refuse_elevated()
     root = root.resolve()
-    _require_owner(root)
     data = load_pending(root, token)
     if data is None:
         raise ValueError("No staged candidate.")
+    from hermes_cli.update_protection.archive import capture, load_recovery, save_recovery
+    if not lexists(root) and data.get("cutover") == "swapping" and not data.get("installed"):
+        # Interrupted between the two renames. Return only the proved code tree
+        # to the vacant name. Never extract home data or replace an existing root.
+        previous = _retained_checkout(root, data)
+        _require_owner(previous)
+        _validate(previous, data)
+        load_recovery(data, root, data["sha"], idle=False)
+        rename_with_retry(previous, root)
+    _require_owner(root)
     _validate(root, data)
     from gateway.status import get_running_pid
     if get_running_pid():
@@ -257,21 +305,23 @@ def activate(root: Path, token: str) -> dict:
         raise ValueError("The installed environment still has live holders; close them and retry. Never use --force-venv.")
     candidate = Path(data["candidate"])
     previous = root.parent / f".{root.name}.previous-{token}"
-    if previous.exists():
+    if lexists(previous):
         raise ValueError(f"Retained previous installation already exists: {previous}")
     from utils import atomic_json_write
-    from hermes_cli.update_protection.archive import capture, load_recovery, save_recovery
-    if "unverified_backup" in data:
-        saved = load_recovery(data, root, data["sha"], untouched=True)["backup"]
-    else:
-        saved = capture(checkout=root)
-    # A full archive can take minutes. Recheck both generations and ownership before renaming.
-    _require_owner(root)
-    _validate(root, data)
-    if get_running_pid() or _detect_venv_python_processes(project_root=root):
-        raise GatewayStillRunning("A gateway or environment holder appeared during the backup.")
-    if "unverified_backup" not in data:
-        data.update(unverified_backup=saved["id"], recovery_digest=save_recovery(saved, root, data["sha"]))
+    from hermes_cli.update_pause_record import _mutex
+    with _mutex():
+        if "unverified_backup" in data:
+            saved = load_recovery(data, root, data["sha"], untouched=True)["backup"]
+        else:
+            saved = capture(checkout=root)
+        # A full archive can take minutes. Recheck both generations and ownership before renaming.
+        _require_owner(root)
+        _validate(root, data)
+        if get_running_pid() or _detect_venv_python_processes(project_root=root):
+            raise GatewayStillRunning("A gateway or environment holder appeared during the backup.")
+        if "unverified_backup" not in data:
+            data.update(unverified_backup=saved["id"], recovery_digest=save_recovery(saved, root, data["sha"]))
+        data["cutover"] = "swapping"
         atomic_json_write(_marker(root), data, fsync_dir=True)
 
     def release_rollback() -> None:
@@ -279,6 +329,7 @@ def activate(root: Path, token: str) -> dict:
         _validate(root, data)
         data.pop("unverified_backup")
         data.pop("recovery_digest")
+        data.pop("cutover")
         atomic_json_write(_marker(root), data, fsync_dir=True)
 
     # Leave the current directory outside BOTH rename targets on Windows.
@@ -307,9 +358,7 @@ def activate(root: Path, token: str) -> dict:
             _restore_pm_state(root, candidate)
         release_rollback()
         raise
-    data["previous"] = str(previous)
-    data["installed"] = True
-    atomic_json_write(_marker(root), data, fsync_dir=True)
+    _record_installation(root, data, previous)
     return {**data, "backup": saved}
 
 

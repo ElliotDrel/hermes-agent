@@ -5019,12 +5019,7 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     """Run the process lifecycle; the runner facade remains the public entrypoint."""
     from hermes_cli.update_pause_record import guard_gateway_start
 
-    try:
-        guard_gateway_start()
-    except SystemExit as exc:
-        # The process teardown handlers consume SystemExit and keep only its exit code.
-        print(exc, file=sys.stderr)
-        raise SystemExit(1) from None
+    guard_gateway_start()
     from gateway.run_bootstrap import start_gateway as bootstrap
     return await bootstrap(config, replace, verbosity, force, idle_exit)
 

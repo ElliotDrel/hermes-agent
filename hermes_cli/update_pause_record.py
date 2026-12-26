@@ -717,8 +717,11 @@ def guard_gateway_start(command: list[str] | None = None) -> None:
         if verb not in (None, "run", "start", "restart") or {"-h", "--help"}.intersection(command):
             return
     try:
-        if not pending_verification() and "unverified_backup" not in (_pending_data(install_root()) or {}):
-            return
+        # Capture holds this same lock until its durable record is visible, even
+        # for a staged activation or a checkout that had no running gateways.
+        with _mutex(wait_s=0.25):
+            if not pending_verification() and "unverified_backup" not in (_pending_data(install_root()) or {}):
+                return
     except RecordBusy:
         reason = "The update verification record is busy. Wait for the active process to finish."
     except (RecordUnknown, RetiredUnknown):
@@ -730,7 +733,9 @@ def guard_gateway_start(command: list[str] | None = None) -> None:
     else:
         reason = ("Review verification.txt beside the private home.zip and retry the original update "
                   "or activation.")
-    raise SystemExit(f"Gateway start blocked pending update verification. Keep gateways stopped. {reason}")
+    print(f"Gateway start blocked pending update verification. Keep gateways stopped. {reason}", file=sys.stderr)
+    # EX_CONFIG parks supervised gateways. gateway.restart imports config before PM is available here.
+    raise SystemExit(getattr(os, "EX_CONFIG", 78))
 
 
 def retire_redundant(path: Path | None = None) -> None:

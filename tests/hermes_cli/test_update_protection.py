@@ -1,8 +1,10 @@
 """Synthetic homes only. Never build, promote, launch or operate a real gateway."""
 
 from argparse import ArgumentParser, Namespace
-from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, redirect_stderr
 from contextvars import ContextVar
+from io import StringIO
 import json
 from pathlib import Path
 from zipfile import ZipFile
@@ -47,6 +49,24 @@ def home(tmp_path, monkeypatch):
 
 def _zip(home, saved):
     return home.parent / ".hermes-update-backups" / saved["id"] / "home.zip"
+
+
+def _assert_parked(command=None, reason="Gateway start blocked"):
+    from gateway.restart import GATEWAY_FATAL_CONFIG_EXIT_CODE
+    from hermes_cli.update_pause_record import guard_gateway_start
+
+    stderr = StringIO()
+    with redirect_stderr(stderr), pytest.raises(SystemExit) as failure:
+        guard_gateway_start(command)
+    assert failure.value.code == GATEWAY_FATAL_CONFIG_EXIT_CODE
+    assert reason in stderr.getvalue()
+    return stderr.getvalue()
+
+
+def _check_concurrent_start():
+    # The pause mutex is reentrant within the updater thread.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(_assert_parked, ["gateway", "run"], "busy").result()
 
 
 def test_verified_full_archive_preserves_previous_and_accepts_additions(home, monkeypatch):
@@ -137,7 +157,7 @@ def test_staged_backup_failure_precedes_rename(home, monkeypatch):
     monkeypatch.setattr(status, "get_running_pid", lambda: None)
     monkeypatch.setattr(update_cmd_windows, "_detect_venv_python_processes", lambda **kw: [])
     monkeypatch.setattr(staged, "rename_with_retry", lambda *args: pytest.fail("renamed without a backup"))
-    monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", lambda *args, **kw: None)
+    monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", lambda *args, **kw: _check_concurrent_start())
     with pytest.raises(OSError, match="pre_update_backup"):
         staged.activate(root, "token")
 
@@ -152,7 +172,11 @@ def test_regular_backup_follows_pause_and_blocks_checkout(home, monkeypatch):
     monkeypatch.setattr(commit, "load_post_move_modules", lambda: None)
     monkeypatch.setattr(commit, "disarm_commit_obligations", lambda: None)
     monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: events.append("pause"))
-    monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", lambda *a, **kw: events.append("backup"))
+    def write(*args, **kwargs):
+        _check_concurrent_start()
+        events.append("backup")
+
+    monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", write)
     refused = commit.arm_commit_point([], home.parent, "abc", pre="old", target="abc", stash=None)
     assert "pre_update_backup" in refused
     assert events == ["pause", "backup"]
@@ -181,6 +205,7 @@ def test_current_checkout_only_backs_up_for_pending_repair(home, monkeypatch, pe
 
 
 def test_orphan_recovery_cannot_resume_unverified_backup(home, monkeypatch):
+    import atexit
     from hermes_cli import update_cmd_commit as commit, update_cmd_posix_pause, update_cmd_windows, update_pause_record
 
     writes = []
@@ -195,14 +220,18 @@ def test_orphan_recovery_cannot_resume_unverified_backup(home, monkeypatch):
     held, = writes
     assert held["unverified_backup"] == commit.source_backup()["id"]
     adopted = update_pause_record.merge_into(None, held)
+    unregistered = []
+    monkeypatch.setattr(atexit, "unregister", unregistered.append)
     with pytest.raises(RuntimeError, match="restart blocked"):
         update_cmd_windows._resume_windows_gateways_after_update(adopted)
+    assert unregistered == [update_cmd_windows._resume_windows_gateways_after_update]
     with pytest.raises(OSError, match="verification incomplete"):
         commit.bind_pause(adopted)
 
 
 @pytest.mark.parametrize("case", [
-    "target", "original", "changed", "wrong", "tampered", "unsafe", "linked", "profile", "loss", "zip", "zip_old"])
+    "target", "original", "changed", "wrong", "tampered", "unsafe", "linked", "profile", "loss", "zip", "zip_old",
+    "zip_build"])
 def test_interrupted_update_reuses_only_the_held_archive(home, monkeypatch, case):
     from hermes_cli import gitlock, update_cmd as cmd, update_pause_record as pause, update_proxy_env, update_stage
 
@@ -225,6 +254,9 @@ def test_interrupted_update_reuses_only_the_held_archive(home, monkeypatch, case
         from hermes_cli import source_stamp, version_info
         monkeypatch.setattr(version_info, "_resolve_stamp_file", lambda: checkout / "install-stamp.json")
         source_stamp.write_source_stamp(checkout, archive_commit=target if case == "zip" else original)
+        if case == "zip_build":
+            monkeypatch.setattr(version_info, "_stamp_version_info",
+                                lambda: Namespace(source="commit-build", commit=target))
     cmd._commit.ensure_backup(checkout, target, mode=mode)
     saved = cmd._commit.source_backup()
     path = _zip(home, saved)
@@ -247,7 +279,11 @@ def test_interrupted_update_reuses_only_the_held_archive(home, monkeypatch, case
     elif case == "loss":
         (home / "auth.json").unlink()
 
-    monkeypatch.setattr(cmd, "_m", lambda: Namespace(PROJECT_ROOT=checkout, _resolve_update_branch=lambda args: "live"))
+    monkeypatch.setattr(cmd, "_m", lambda: Namespace(
+        PROJECT_ROOT=checkout, _resolve_update_branch=lambda args: "live",
+        _desktop_packaged_executable=lambda directory: None,
+        _desktop_dist_exists=lambda directory: False,
+        _installed_desktop_apps=lambda: [checkout / "Hermes.app"] if case == "target" else []))
     monkeypatch.setattr(update_proxy_env, "prefer_dotenv_proxy_env", lambda: None)
     monkeypatch.setattr(cmd, "git_operation_in_progress", lambda root: None)
     monkeypatch.setattr(gitlock, "release_dead_fetch_locks", lambda root: [])
@@ -259,10 +295,12 @@ def test_interrupted_update_reuses_only_the_held_archive(home, monkeypatch, case
     monkeypatch.setattr(cmd, "_pause_gateways_for_update", lambda *a: pytest.fail("second fleet stop"))
     monkeypatch.setattr(cmd, "_prepare_git_command", lambda **kw: pytest.fail("new checkout"))
     monkeypatch.setattr(archive, "capture", lambda: pytest.fail("re-baselined"))
-    monkeypatch.setattr(cmd, "_source_completion_request", lambda *a: {"plan": {}})
+    monkeypatch.setattr(cmd, "_source_completion_request",
+                        lambda opts, plan, snapshot, token, desktop, gateway: {"plan": {}, "desktop": desktop})
     completed = []
 
     def complete(request):
+        assert request["desktop"] == (case == "target")
         assert request["apply_mode"] == mode
         assert request["expected_sha"] == head
         assert cmd._commit.source_backup() == saved
@@ -278,8 +316,7 @@ def test_interrupted_update_reuses_only_the_held_archive(home, monkeypatch, case
             cmd._cmd_update_impl(Namespace(), False)
         assert not completed
         assert pause.read()["token"]["unverified_backup"] == saved["id"]
-        with pytest.raises(SystemExit, match="Gateway start blocked"):
-            pause.guard_gateway_start(["gateway", "run"])
+        _assert_parked(["gateway", "run"])
         if case == "tampered":
             assert "Archive changed" in path.with_name("verification.txt").read_text()
     assert path.exists()
@@ -572,7 +609,8 @@ def test_staged_verification_precedes_launch(home, monkeypatch, loss):
         assert events == ["verify", "launch", "identity", "success"]
 
 
-@pytest.mark.parametrize("case", ["before", "after", "wrong", "loss", "before_loss", "incomplete"])
+@pytest.mark.parametrize("case", ["before", "after", "wrong", "loss", "before_loss", "incomplete",
+                                   "previous_missing", "previous_changed", "previous_dirty", "publishing_loss"])
 def test_staged_retry_uses_original_evidence(home, monkeypatch, case):
     from gateway import status
     from hermes_cli import update_cmd_windows, update_lock, update_receipt
@@ -583,11 +621,17 @@ def test_staged_retry_uses_original_evidence(home, monkeypatch, case):
     candidate = root.parent / f".active.candidate-{token}"
     if case.startswith("before"):
         candidate.mkdir()
+    previous = root.parent / f".active.previous-{token}"
+    if not candidate.exists() and case != "previous_missing":
+        (previous / ".git").mkdir(parents=True)
     saved = archive.capture()
     data = {"schema": 1, "token": token, "root": str(root), "home": saved["home"],
             "sha": "a" * 40, "previous_sha": "b" * 40, "candidate": str(candidate),
             "unverified_backup": saved["id"], "recovery_digest": archive.save_recovery(saved, root, "a" * 40),
             "installed": not candidate.exists() and case != "incomplete"}
+    if case == "publishing_loss":
+        data.pop("installed")
+        data["cutover"] = "swapping"
     marker = staged.pending_path(root)
     marker.write_text(json.dumps(data))
     events = []
@@ -595,7 +639,15 @@ def test_staged_retry_uses_original_evidence(home, monkeypatch, case):
     monkeypatch.setattr(staged, "_require_owner", lambda root: None)
     monkeypatch.setattr(staged, "_clean", lambda root: None)
     monkeypatch.setattr(staged, "_validate", lambda *a: None)
-    monkeypatch.setattr(staged, "_git", lambda *a: "c" * 40 if case == "wrong" else data["sha"])
+
+    def git(tree, verb, *args):
+        if tree == previous:
+            if verb == "status":
+                return " M local.py" if case == "previous_dirty" else ""
+            return "c" * 40 if case == "previous_changed" else data["previous_sha"]
+        return "c" * 40 if case == "wrong" else data["sha"]
+
+    monkeypatch.setattr(staged, "_git", git)
     monkeypatch.setattr(staged, "candidate_python", lambda root: "synthetic")
     monkeypatch.setattr(staged, "clean_env", lambda: {})
     monkeypatch.setattr(staged, "recover_gateway", lambda *a, **kw: pytest.fail("unverified recovery"))
@@ -628,14 +680,13 @@ def test_staged_retry_uses_original_evidence(home, monkeypatch, case):
         expected = ["rename", "rename", "publish"] if case == "before" else []
         assert events == [*expected, "verify", "launch", "identity", "success"]
     else:
-        with pytest.raises((OSError, ValueError), match="verification incomplete|post_update_integrity"):
+        with pytest.raises((OSError, ValueError), match="verification incomplete|post_update_integrity|Retained previous"):
             staged.run_stage_command(args, root)
         assert events == (["verify", "failed"] if case == "loss" else ["failed"])
         assert marker.exists()
         from hermes_cli import update_pause_record as pause
         monkeypatch.setattr(pause, "install_root", lambda: root)
-        with pytest.raises(SystemExit, match="Gateway start blocked"):
-            pause.guard_gateway_start(["gateway", "run"])
+        _assert_parked(["gateway", "run"])
     assert _zip(home, saved).exists()
 
 
@@ -653,8 +704,7 @@ def test_gateway_boot_honors_active_and_orphan_holds(home, monkeypatch, owner_li
     token = {"pause_id": "test", "unverified_backup": "held"}
     pause.write(token)
     for args in (None, command, ["gateway"], ["gateway", "-p", "other", "run"], ["gateway", "start"]):
-        with pytest.raises(SystemExit, match="busy" if owner_live else "verification.txt"):
-            pause.guard_gateway_start(args)
+        _assert_parked(args, "busy" if owner_live else "verification.txt")
     pause.guard_gateway_start(["gateway", "status"])
     assert pause.read()["token"] == token
     pause.discharge(token)
@@ -675,15 +725,12 @@ def test_gateway_guard_handles_parser_flags_and_private_failures(home, monkeypat
     for tail in ([], ["run"], ["run", "--quiet"], ["start"], ["restart"]):
         command = ["gateway", "--accept-hooks", *tail]
         assert parser.parse_args(command).accept_hooks
-        with pytest.raises(SystemExit, match="pause record") as failure:
-            pause.guard_gateway_start(command)
-        assert str(home) not in str(failure.value)
+        assert str(home) not in _assert_parked(command, "pause record")
     pause.guard_gateway_start(["gateway", "--accept-hooks", "status"])
     pause.guard_gateway_start(["gateway", "run", "--help"])
     pause.record_path().unlink()
     staged.pending_path(root).write_text("broken")
-    with pytest.raises(SystemExit, match="activation marker"):
-        pause.guard_gateway_start()
+    _assert_parked(reason="activation marker")
 
 
 @pytest.mark.platforms("windows")
@@ -767,7 +814,7 @@ def test_user_bin_accepts_only_owned_replacements(home, monkeypatch):
         archive.verify_data(saved)
 
 
-@pytest.mark.parametrize("failure", ["rename", "publish", "resync"])
+@pytest.mark.parametrize("failure", ["rename", "publish", "resync", "interrupted", "promoted"])
 def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch, failure):
     from gateway import status
     from hermes_cli import update_cmd_windows, update_lock, update_pause_record as pause, update_receipt
@@ -775,6 +822,7 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
     root = home.parent / "active"
     root.mkdir()
     token = "2" * 32
+    (root / ".git").mkdir()
     candidate = root.parent / f".active.candidate-{token}"
     candidate.mkdir()
     (root / "generation").write_text("old")
@@ -805,6 +853,8 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
         if failure == "rename" and src == candidate:
             raise OSError("promotion failed")
         src.rename(dst)
+        if (failure == "interrupted" and src == root) or (failure == "promoted" and src == candidate):
+            raise KeyboardInterrupt
 
     def publish(*args):
         if failure == "publish":
@@ -823,11 +873,10 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
 
     def run(command, **kwargs):
         if "input" in kwargs:
-            with pytest.raises(SystemExit, match="Gateway start blocked"):
-                pause.guard_gateway_start(["gateway", "run"])
+            _assert_parked(["gateway", "run"])
             saved = json.loads(kwargs["input"])
             with ZipFile(_zip(home, saved)) as zf:
-                assert zf.read("auth.json") == b"new data"
+                assert zf.read("auth.json") == (home / "auth.json").read_bytes()
             archive.verify_data(saved)
             events.append("verified")
         elif "-m" in command:
@@ -841,6 +890,35 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
     monkeypatch.setattr(staged, "recover_gateway", recover)
     monkeypatch.setattr(staged, "subprocess", Namespace(run=run, CalledProcessError=staged.subprocess.CalledProcessError))
     args = Namespace(stage=None, activate_stage=token)
+    if failure in {"interrupted", "promoted"}:
+        with pytest.raises(KeyboardInterrupt):
+            staged.run_stage_command(args, root)
+        promoted = failure == "promoted"
+        assert root.exists() == promoted and not events
+        _assert_parked()
+        first, = home.parent.glob(".hermes-update-backups/*/home.zip")
+        before = first.read_bytes()
+        monkeypatch.setattr(staged, "candidate_python", lambda tree: tree / "python.exe")
+        command = staged.activation_command(root, staged.load_pending(root, token))
+        assert Path(command[0]).parent == (root if promoted else candidate)
+        monkeypatch.setattr(staged, "_git", lambda tree, verb, *args:
+                            ("a" if tree == root else "b") * 40 if verb == "rev-parse" else "")
+        monkeypatch.setattr(archive, "capture", lambda **kw: pytest.fail("re-baselined"))
+        if promoted:
+            monkeypatch.setattr(staged, "rename_with_retry", lambda *a: pytest.fail("repeated swap"))
+            failure = "publish"
+            with pytest.raises(OSError, match="publication failed"):
+                staged.run_stage_command(args, root)
+            assert not events and not staged.load_pending(root, token).get("installed")
+            _assert_parked()
+        failure = None
+        monkeypatch.setattr(staged, "run_complete_install", lambda *a: events.append("published"))
+        staged.run_stage_command(args, root)
+        assert events == ["published", "verified", "new"]
+        assert (root / "generation").read_text() == "new"
+        assert (root.parent / f".active.previous-{token}" / "generation").read_text() == "old"
+        assert first.read_bytes() == before
+        return
     if failure == "resync":
         steps = []
         monkeypatch.setattr(update_receipt, "record_step", lambda *args: steps.append(args))
@@ -849,8 +927,7 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
         assert ("pm_state_restore", False, str(error.value)) in steps
         assert str(candidate) not in str(steps) and "hermes update" not in str(error.value)
         assert not events and staged.load_pending(root, token)["unverified_backup"]
-        with pytest.raises(SystemExit, match="Gateway start blocked"):
-            pause.guard_gateway_start()
+        _assert_parked()
         return
     with pytest.raises(OSError, match="failed"):
         staged.run_stage_command(args, root)

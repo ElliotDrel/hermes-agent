@@ -82,7 +82,7 @@ def resume_interrupted(root: Path) -> tuple[dict, dict] | None:
     if data["mode"] == "zip":
         # ZIP swaps can retain an old .git. Only the archive stamp attests the promoted code.
         stamp = version_info._stamp_version_info()
-        if not stamp or stamp.source != "commit-build" or stamp.commit != data["target"]:
+        if not stamp or stamp.source != "zip" or stamp.commit != data["target"]:
             raise OSError(RECOVERY_HELP)
     elif head != data["target"]:
         # A kill before git moved (or an interrupted pull restored by upstream).
@@ -107,20 +107,21 @@ def resume_interrupted(root: Path) -> tuple[dict, dict] | None:
 def ensure_backup(root: Path, target: str, *, mode: str = "git") -> None:
     """The first checkout move (or pending repair) owns this run's only recovery point."""
     global _source_backup
-    if _source_backup is None:
-        from hermes_cli.update_cmd_posix_pause import pause_at_commit_point
-        from hermes_cli.update_protection.archive import capture
-        if refused := pause_at_commit_point():
-            raise OSError(refused)
-        _source_backup = capture(checkout=root)
-    if _pause_token is not None and _pause_token.get("backup_target") != target:
-        from hermes_cli.update_pause_record import stamp_tree, write
-        from hermes_cli.update_protection.archive import save_recovery
+    from hermes_cli.update_cmd_posix_pause import pause_at_commit_point
+    from hermes_cli.update_pause_record import _mutex, stamp_tree, write
+    from hermes_cli.update_protection.archive import capture, save_recovery
 
-        digest = save_recovery(_source_backup, root, target, mode=mode)
-        stamp_tree(_pause_token, root)
-        _pause_token.update(unverified_backup=_source_backup["id"], recovery_digest=digest, backup_target=target)
-        write(_pause_token)
+    if _source_backup is None and (refused := pause_at_commit_point()):
+        raise OSError(refused)
+    # Keep startup fenced from the first inventory through publication of the durable hold.
+    with _mutex():
+        if _source_backup is None:
+            _source_backup = capture(checkout=root)
+        if _pause_token is not None and _pause_token.get("backup_target") != target:
+            digest = save_recovery(_source_backup, root, target, mode=mode)
+            stamp_tree(_pause_token, root)
+            _pause_token.update(unverified_backup=_source_backup["id"], recovery_digest=digest, backup_target=target)
+            write(_pause_token)
 
 
 def source_backup() -> dict[str, str]:
