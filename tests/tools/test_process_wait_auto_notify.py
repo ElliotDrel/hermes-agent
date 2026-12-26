@@ -32,6 +32,23 @@ def test_second_unchanged_wait_enables_notify_and_tells_model_to_stop(sleeper):
     assert "Do NOT call process_manage wait or poll" in second["timeout_note"]
 
 
+@pytest.mark.parametrize("owner, delivered", [("sa-child", False), ("parent", True)])
+def test_armed_wait_guidance_matches_delivery(monkeypatch, owner, delivered):
+    from tools.registry import registry
+
+    session = pr.ProcessSession(id=f"proc_wait_{owner}", command="build", task_id=owner, notify_on_complete=True)
+    monkeypatch.setitem(pr.process_registry._running, session.id, session)
+    monkeypatch.setenv("TERMINAL_TIMEOUT", "1")
+    result = json.loads(registry.dispatch("process_manage", {
+        "action": "wait", "session_id": session.id, "timeout": 30,
+    }, task_id=owner))
+    note = result["timeout_note"].lower()
+    assert "clamped" in note and "still running" in note
+    assert ("you will be notified" in note) is delivered
+    assert ("wait again" in note) is not delivered
+    assert session.notify_on_complete
+
+
 def test_opt_out_keeps_plain_polling(sleeper, tmp_path, monkeypatch):
     """The opt-out is read from the EFFECTIVE config, so an admin-managed value counts too."""
     _home, session = sleeper

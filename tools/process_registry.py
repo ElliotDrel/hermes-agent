@@ -598,9 +598,8 @@ class ProcessSession:
     _watch_strike_candidate: bool = field(default=False, repr=False)
     _watch_consecutive_strikes: int = field(default=0, repr=False)
     _completion_event: threading.Event = field(default_factory=threading.Event, repr=False)
-    # Set by the _move_to_finished call that moved the session out of _running; only that call
-    # publishes the completion, so a duplicate finisher must not release waiters early.
     _finish_claimed: bool = field(default=False, repr=False)
+    _receipt_lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     # The last stop of ``systemd_unit`` failed, so its descendants may still be alive; bulk
     # cleanup retries the stop even after the session finished.
     _scope_stop_pending: bool = field(default=False, repr=False)
@@ -1535,12 +1534,12 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         return recorded
 
     def _move_to_finished(self, session: ProcessSession) -> bool:
-        """Move a session from running to finished.
-        Idempotent: kill_process() and the reader thread can both call this; only
-        the FIRST move enqueues the completion notification, so no duplicates.
-        Returns True when this call is the one that persisted the session."""
+        """Only the first finisher persists the result and releases waiters after publication."""
         with self._lock:
             was_running = session.id in self._running
+            # Read under the lock: arm_completion_notice flips the flag under it, so a spawn that
+            # races this exit either lands before it (published here) or after (published there).
+            publish = was_running and session.notify_on_complete
             if was_running:
                 session._finish_claimed = True
                 session.exited_at = time.time()
@@ -1550,17 +1549,10 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 self._running.pop(session.id)
             self._finished[session.id] = session
         self._release_job_group(session)
-        # Release the retained Popen/PTY handles now: otherwise every
-        # finished-but-unpruned session keeps its stdout pipe (or PTY master)
-        # FD open until FINISHED_TTL_SECONDS elapses, and heavy background
-        # churn can exhaust the gateway's FD limit. On the reader-thread path
-        # the pipe is already at EOF; on the kill/reconcile paths the reader
-        # may still be draining — its next read raises on the closed stream
-        # and the loop exits, dropping at most the unread tail of a process
-        # that was just killed. poll()/wait()/read_log() serve from the
-        # buffered ``output_buffer``, never from the pipe.
+        # Publishing closes the handles early: holding them until TTL pruning can exhaust the gateway's FDs. Finished
+        # sessions read ``output_buffer``; a POSIX pipe reader still reading (kill, reconcile) may drop its unread tail.
         try:
-            self._publish_finished(session, was_running)
+            self._publish_finished(session, publish)
         finally:
             # The owner releases waiters only after its notice is queued (or its publish
             # failed, so a waiter never parks forever). A duplicate leaves the event to it.
@@ -1568,28 +1560,39 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                 session._completion_event.set()
         return was_running
 
-    def _publish_finished(self, session: ProcessSession, was_running: bool) -> None:
+    def arm_completion_notice(self, session: ProcessSession) -> None:
+        """Arm exactly one notice even when the process finished before the caller could arm it."""
+        with self._lock:
+            if session.notify_on_complete:
+                return
+            session.notify_on_complete = True
+            exited_first = session._finish_claimed
+        if exited_first:
+            save_completed_result(session)
+            self._queue_completion(session)
+
+    def _publish_finished(self, session: ProcessSession, publish_completion: bool) -> None:
         self._release_finished_handles(session)
         self._write_checkpoint()
-        if was_running and session.notify_on_complete:
-            notification = {
-                "type": "completion",
-                "session_id": session.id,
-                "session_key": session.session_key,
-                "task_id": session.task_id,
-                "owner_task_id": session.owner_task_id,
-                **producer_fields(session.sandbox_key),
-                "command": session.command,
-                **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
-                **self._exit_fields(session),
-                # A consumer that relays the output (a bot DM's reply) must know it is not whole.
-                **_completion_output(session),
-                # Stable producer identity across checkpoint recovery (unlike a
-                # consumer-observed completion timestamp).
-                "started_at": session.started_at,
-            }
-            _redact_process_result(notification)
-            self.completion_queue.put(notification)
+        if publish_completion and session.notify_on_complete:
+            self._queue_completion(session)
+
+    def _queue_completion(self, session: ProcessSession) -> None:
+        notification = {
+            "type": "completion", "session_id": session.id, "session_key": session.session_key,
+            "task_id": session.task_id, "owner_task_id": session.owner_task_id,
+            **producer_fields(session.sandbox_key),
+            "command": session.command,
+            **({"handoff_note": session.handoff_note} if session.handoff_note else {}),
+            **self._exit_fields(session),
+            # A consumer that relays the output (a bot DM's reply) must know it is not whole.
+            **_completion_output(session),
+            # Stable producer identity across checkpoint recovery (unlike a
+            # consumer-observed completion timestamp).
+            "started_at": session.started_at,
+        }
+        _redact_process_result(notification)
+        self.completion_queue.put(notification)
 
     @staticmethod
     def _exit_fields(session: ProcessSession) -> dict:
@@ -1600,14 +1603,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
         }
 
     def _release_finished_handles(self, session: ProcessSession):
-        """Close a finished session's OS handles (Popen pipes / PTY master).
-
-        Best-effort and idempotent: the session may have no local Popen (env
-        backends, detached recovery), or the handles may already be closed by
-        the reader loop / kill path. Closing a Popen's stream objects does not
-        kill anything — the child has already exited — it only releases the
-        parent's pipe FDs, which is exactly the retained-resource leak.
-        """
+        """Close retained handles before eviction. Finished sessions serve buffered output."""
         proc = session.process
         if proc is not None:
             for stream in (proc.stdout, proc.stderr, proc.stdin):
@@ -2085,7 +2081,7 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
                     "status": "interrupted", "command": session.command, "output": _output_tail(session, 1000),
                     "process_running": True,
                     "note": ("User sent a new message -- wait released; the process is still "
-                             "running and you will be notified on exit. Respond to the user now.")}
+                             "running. Respond to the user now.")}
             if result is not None:
                 if timeout_note:
                     result["timeout_note"] = timeout_note
@@ -2102,11 +2098,9 @@ class ProcessRegistry(ProcessTerminationMixin, ProcessCheckpointMixin, ProcessOu
             f"Wait window of {effective_timeout}s elapsed — the process is still running. This is not an error.")
         if session.started_at:
             base_note += f" Uptime: {int(time.time() - session.started_at)}s."
-        base_note += (
-            " notify_on_complete is set: you will be notified on exit — do more work instead of waiting again."
-            if session.notify_on_complete else
-            " Poll again later or use terminal(background=true, "
-            "notify_on_complete=true) next time for automatic notification.")
+        # Only the caller-facing policy knows whether an exit message can reach this turn.
+        if not session.notify_on_complete:
+            base_note += " Poll again later or wait again for the result."
         result["timeout_note"] = f"{timeout_note}. {base_note}" if timeout_note else base_note
         return result
 

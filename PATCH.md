@@ -1118,6 +1118,12 @@ running command. Unsupported sessions get poll/wait guidance. Child suppression
 leaves the watcher armed for handoff. Remove this receipt adaptation when
 upstream covers launch, timeout promotion and yield (see upstream PR #141731).
 
+For fast exits, the registry claims notification publication under its lock.
+Arming after exit queues the missed completion and updates the retained result.
+Wait guidance checks caller eligibility and ownership before promising delivery.
+Drop these backports when the fork includes upstream 4c4dd17cf72 and 26792e46ce9
+(launch and retained results) and abb9d7a5449 (wait guidance).
+
 ## HERMES-FORK-029: Preserve root-union tool fields
 
 Before removing unsupported root `anyOf`/`oneOf`, project inline branch fields

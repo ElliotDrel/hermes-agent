@@ -119,9 +119,7 @@ def _caller_receives_completion(session) -> bool:
 def _claim_notify_if_running(registry, session) -> bool:
     """Set ``notify_on_complete`` unless the exit already won; False means it did.
 
-    ``_move_to_finished`` claims the finish under ``registry._lock`` and reads the flag afterwards to
-    decide whether to queue the completion, so flipping it under the same lock while the session is
-    still in ``_running`` guarantees the exit publication sees it."""
+    Claim under the same lock that snapshots the notification flag at exit."""
     with registry._lock:
         if session._finish_claimed or session.id not in registry._running:
             return False
@@ -149,6 +147,14 @@ def _promote(registry, session) -> None:
     logger.info("process %s: repeated wait/poll with no new output; auto-enabled notify_on_complete", session.id)
 
 
+def _add_wait_guidance(session, result: dict) -> None:
+    """A notification flag is not proof that the waiting agent receives the exit."""
+    advice = (" You will be notified on exit — do other work instead of waiting again."
+              if _can_deliver_completion() and _caller_receives_completion(session)
+              else " No automatic update here; wait again if you need the result.")
+    result["timeout_note"] = result.get("timeout_note", "") + advice
+
+
 def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
     """Post-process one ``process_manage`` session action result (see module docstring)."""
     if not isinstance(result, dict) or not _enabled():
@@ -168,6 +174,8 @@ def apply_wait_poll_policy(action: str, session_id: str, result: dict) -> dict:
         if action not in ("wait", "poll") or result.get("status") != "interrupted":
             _forget(session.id)
         return result
+    if action == "wait" and session.notify_on_complete:
+        _add_wait_guidance(session, result)
     if session.exited or _count_unchanged(session) < _PROMOTE_AFTER or not _can_deliver_completion():
         return result
     if not _caller_receives_completion(session):

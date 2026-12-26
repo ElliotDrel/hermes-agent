@@ -220,9 +220,9 @@ def spawn_background_process(
             logger.warning("background proc %s: %s", proc_session.id, conflict_note)
             result_data["watch_patterns_ignored"] = conflict_note
         if notify_on_complete:
-            proc_session.notify_on_complete = True
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
+            process_registry.arm_completion_notice(proc_session)
             surface = _record_completion_receipt(proc_session, result_data)
             if proc_session.watcher_platform:
                 _register_completion_watcher(process_registry, proc_session, session_key)
