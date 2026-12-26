@@ -3,6 +3,9 @@
 Base: official stable v0.23.2, `ae2a81ccc00e9b7c06301523e5bb09608397149c`.
 `main` stays exact official stable; `live` adds the intents below. Preserve these behaviors when rebasing.
 
+**Fork maintenance.** Keep the fork policy in the root [AGENTS.md](AGENTS.md#fork-maintenance).
+Drop this patch when the fork no longer needs separate maintenance rules.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 Rule: the launcher (`<home>\gateway-service\<task>.vbs`, run by the Scheduled Task and chained by the
