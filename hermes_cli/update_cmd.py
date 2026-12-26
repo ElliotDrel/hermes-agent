@@ -106,7 +106,6 @@ from hermes_cli.update_cmd_git import (
     _prune_orphan_rescue_refs, _push_synced_fork, _should_skip_upstream_prompt, _sync_fork_with_upstream,
     _sync_with_upstream_if_needed, UpstreamTargetBroken)
 from hermes_cli.update_cmd_maint import (
-    _PRE_UPDATE_SNAPSHOT_KEEP, _PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
     _checkout_version, _ensure_acp_launcher, _ensure_fhs_path_guard, _finish_dashboard_update_cleanup,
     _format_time_ago, _post_update_sqlite_runtime_status, _print_bundled_skills_sync_report,
     _print_curator_first_run_notice, _print_curator_recent_run_notice,
@@ -114,8 +113,7 @@ from hermes_cli.update_cmd_maint import (
     _prepare_updated_checkout,
     _print_verified_update_completion, _purge_stale_hermes_modules, _read_project_version,
     _reload_process_scan_modules, _reload_updated_runtime_modules,
-    _resolve_pre_update_backup_mode, _restore_state_db_from_snapshot,
-    _run_post_update_maintenance, _run_pre_update_backup,
+    _restore_state_db_from_snapshot, _run_post_update_maintenance,
     _sweep_bytecode_after_update,
     _update_complete_message, _verify_and_restore_one_state_db,
     _verify_and_restore_state_dbs_post_update)
@@ -233,33 +231,6 @@ def _record_update_skip(step: str, reason: str) -> None:
     with suppress(Exception):
         from hermes_cli.update_receipt import record_skip
         record_skip(step, reason)
-
-
-def _record_pre_update_backup_outcome(args, snapshot_id) -> None:
-    """Record the pre-update backup as a skip when it was disabled, else as a step.
-
-    ``snapshot_id`` is None both when the backup was deliberately turned off (config
-    ``updates.pre_update_backup: off``/``false``, or ``--no-backup``) and when a requested backup
-    produced nothing. Recording both as ``ok=false, "disabled or failed"`` made an opt-out
-    indistinguishable from a real failure in the receipt, so a disabled safety net read as a
-    broken one (#94944 is the shipped-opt-out case). A deliberate opt-out is a SKIP WITH its
-    reason; only a requested-but-empty backup is a failed step.
-    """
-    if snapshot_id:
-        _record_update_step("pre_update_backup", True, f"snapshot={snapshot_id}")
-        return
-    if _resolve_pre_update_backup_mode(args) == "off":
-        reason = ("disabled by --no-backup" if getattr(args, "no_backup", False)
-                  else "disabled by updates.pre_update_backup (mode: off)")
-        _record_update_skip("pre_update_backup", reason)
-        return
-    _record_update_step("pre_update_backup", False, "no snapshot captured")
-
-
-def _record_snapshot_stage(args, snapshot_id) -> None:
-    skipped = not snapshot_id and _resolve_pre_update_backup_mode(args) == "off"
-    _completion_receipt.record_stage("snapshot", "success" if snapshot_id else "skipped" if skipped else "failed")
-
 
 
 def _git_run(git_cmd, args, cwd=None, *, check=False, network=False):
@@ -749,6 +720,9 @@ def _complete_source_update(request: dict | None) -> None:
         stop_for_relaunch(incomplete=True)
     if unrestored:
         request["completion_message"] = unrestored
+    request["backup"] = _commit.source_backup()
+    # Only the fresh interpreter can verify the migrated home. A lost child leaves restart owed.
+    _settle_windows_resume(request)
     from copy import deepcopy
     _completion_receipt.record_stage(
         "apply", "skipped" if request.get("completion_message") else "success", mode=request.get("apply_mode", "git"))
@@ -759,7 +733,8 @@ def _complete_source_update(request: dict | None) -> None:
         request["receipt"] = deepcopy(current.data)
     # A head capture that came back empty must not arm an SHA-less record: it names no code the
     # fleet can be proven current on, so the warning could never clear (#125952).
-    _write_fleet_restart_pending_marker(expected_sha=request.get("expected_sha") or _current_checkout_sha() or "")
+    request["expected_sha"] = request.get("expected_sha") or _current_checkout_sha() or ""
+    _write_fleet_restart_pending_marker(expected_sha=request["expected_sha"])
     # Pre-swap module (imported with run_completion above): never the replacement tree's.
     from hermes_cli.update_completion import settle_lost_completion
     lost = False
@@ -792,16 +767,12 @@ def _complete_source_update(request: dict | None) -> None:
         resumed = dict(result["windows_resume"])
         token.clear()
         token.update(resumed)
-        _settle_windows_resume(request)
-    elif token and token.get("resume_needed") and not result["exit_code"]:
-        # Dependencies owed (A6) or a lost completion: no child resumed paused gateways; this process can.
-        try:
-            _m()._resume_windows_gateways_after_update(token)
-        except Exception as exc:  # health: allow BLE001 -- the code is committed (C3)
-            from hermes_cli.update_receipt import owe_followup
-
-            owe_followup(request["receipt"]["update_id"], "windows_resume", f"Windows gateway recovery failed: {exc}")
-        _settle_windows_resume(request)
+    if request.get("backup") and result.get("verified_backup") != request["backup"]["id"]:
+        from hermes_cli.update_protection.archive import RECOVERY_HELP
+        message = f"{RECOVERY_HELP} Backup ID: {request['backup']['id']}"
+        _completion_receipt.owe_followup(request["receipt"]["update_id"], "post_update_integrity", message)
+        print(message)
+        raise SystemExit(result["exit_code"] or 1)
     if result["exit_code"]:
         raise SystemExit(result["exit_code"])
     if lost:
@@ -1722,13 +1693,24 @@ def _finish_already_up_to_date(
         else:
             print(f"  ✓ Checkout was parked on '{current_branch}' (fully merged) — switched back to {branch}.")
 
-    if completion_request is not None:
-        # Same code, same host obligation: an SHA-less arm would REPLACE the standing record
-        # (and its restarted proof), so a sibling profile's no-op update re-kills the multiplexer.
-        completion_request["expected_sha"] = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or ""
-        completion_request["completion_message"] = held_message or (
-            "✓ Already up to date!" if _plan.upstream_checked
-            else "✓ Up to date with your fork (official repo not checked).")
+    if completion_request is None:
+        stop_for_relaunch(incomplete=True)
+    completion_request["expected_sha"] = _capture_head_sha(git_cmd, _m().PROJECT_ROOT) or ""
+    completion_request["completion_message"] = held_message or (
+        "✓ Already up to date!" if _plan.upstream_checked
+        else "✓ Up to date with your fork (official repo not checked).")
+    # No checkout change and no previously owed repair means no maintenance or backup.
+    if not _commit.past_commit_point():
+        from hermes_cli.venv_sync import completion_pending_path
+        if not (completion_request.get("channel_retirement") or completion_pending_path(_m().PROJECT_ROOT).exists()
+                or _pending_fleet_restart_needed()):
+            _resume_paused_gateways_at_exit(_windows_gateway_resume, completion_request)
+            print(completion_request["completion_message"])
+            _completion_receipt.record_stage("snapshot", "skipped")
+            if completion_request.get("gateway_mode"):
+                _write_gateway_update_exit_code(True)
+            return
+        _commit.ensure_backup(_m().PROJECT_ROOT, completion_request["expected_sha"])
     _complete_source_update(completion_request)
 
 
@@ -1812,19 +1794,11 @@ def _cmd_update_impl(args, gateway_mode: bool):
 
     _pre_update_plan = _begin_update_receipt_and_plan(args)
 
-    # Backup before any git/file mutation; the snapshot id (None if disabled/failed) feeds
-    # the post-update cron-jobs safety net. A deliberate opt-out is recorded as a skip with its
-    # reason, not as a failed step (see _record_pre_update_backup_outcome).
-    pre_update_snapshot_id = _m()._run_pre_update_backup(args)
-    _record_pre_update_backup_outcome(args, pre_update_snapshot_id)
-    _record_snapshot_stage(args, pre_update_snapshot_id)
     from hermes_cli.update_stage import publish_stage
-    publish_stage("Downloading updates")  # a failed backup never stops the update
+    publish_stage("Downloading updates")
+    if _pre_update_plan is None:
+        raise OSError("Cannot establish the gateway inventory for this update.")
 
-    _windows_gateway_resume = _pause_gateways_for_update(opts)
-    if _windows_gateway_resume:
-        import atexit as _atexit
-        _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)
     desktop_dir = _m().PROJECT_ROOT / "apps" / "desktop"
     # An installed Hermes.app only this update refreshes counts even with no release/ build
     # beside it: without one it was never rebuilt, so it never got newer (#52339).
@@ -1833,10 +1807,28 @@ def _cmd_update_impl(args, gateway_mode: bool):
         or _m()._desktop_dist_exists(desktop_dir)
         or bool(_m()._installed_desktop_apps()))
 
+    if recovery := _commit.resume_interrupted(_m().PROJECT_ROOT):
+        token, saved = recovery
+        request = _source_completion_request(
+            opts, _pre_update_plan, None, token, had_desktop_app_before_update, gateway_mode)
+        request["expected_sha"] = saved["target"]
+        request["apply_mode"] = saved["mode"]
+        request["branch"] = _m()._resolve_update_branch(args)
+        request["plan"]["runtimes"] = saved["runtimes"]
+        print(f"Resuming verification of private backup {saved['backup']['id']} on {saved['target']}.")
+        return _complete_source_update(request)
+
+    _windows_gateway_resume = _pause_gateways_for_update(opts)
+    if _windows_gateway_resume is None:
+        _windows_gateway_resume = {}  # Carry verification debt even when no gateways were running.
+    _commit.bind_pause(_windows_gateway_resume)
+    if _windows_gateway_resume:
+        import atexit as _atexit
+        _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)
     use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
 
     completion_request = _source_completion_request(
-        opts, _pre_update_plan, pre_update_snapshot_id, _windows_gateway_resume,
+        opts, _pre_update_plan, None, _windows_gateway_resume,
         had_desktop_app_before_update, gateway_mode)
     branch = _m()._resolve_update_branch(args)
     completion_request["branch"] = branch

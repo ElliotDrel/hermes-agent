@@ -1,4 +1,4 @@
-"""Post-update maintenance for ``hermes update``: pre-update backup snapshot, state-db verify/restore, curator/FTS notices, FHS path guard, completion summary.
+"""Post-update maintenance for ``hermes update``: curator/FTS notices, FHS path guard, completion summary.
 
 Split out of ``update_cmd.py``, which re-imports every name so ``hermes_cli.update_cmd.<name>``
 still resolves/monkeypatches. Origin helpers are imported lazily per function (no cycle;
@@ -12,7 +12,6 @@ import subprocess
 import sys
 import time as _time
 from pathlib import Path
-from typing import Optional
 
 from hermes_cli.update_cmd_common import _best_effort
 from datetime import UTC
@@ -26,12 +25,6 @@ def _prepare_updated_checkout(project_root: Path, *, desktop: bool) -> None:
     from hermes_cli._old_updater import stop_for_relaunch
     stop_for_relaunch(incomplete=True)
 
-
-_PRE_UPDATE_SNAPSHOT_KEEP = 1
-
-# Per-file cap for the quick snapshot (larger files skipped with a warning): it protects
-# small hard-to-regenerate state, not a multi-GB state.db (24 GB cost ~60s + 24 GB/update).
-_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE = 1 << 30  # 1 GiB
 
 #: Reinstalling through the official installer swaps in a Python whose SQLite is safe; the
 #: one-liner differs per OS (mirrors ``uninstall._REINSTALL_HINT``). windows -> command
@@ -615,191 +608,9 @@ def _ensure_acp_launcher() -> None:
     _launchers.expose_cli(_m().PROJECT_ROOT)
 
 
-_BACKUP_MODE_ALIASES = {
-    "off": "off", "false": "off", "none": "off", "disabled": "off",
-    "full": "full", "zip": "full", "true": "full",
-    "quick": "quick",
-}
-
-
-def _resolve_pre_update_backup_mode(args) -> str:
-    """Backup mode ``off``/``quick``/``full``. CLI flags win (``--no-backup`` beats ``--backup``);
-    config accepts mode strings plus legacy booleans (true→full, false→off, which also disables
-    the quick snapshot). Default ``quick``."""
-    if getattr(args, "no_backup", False):
-        return "off"
-    if getattr(args, "backup", False):
-        return "full"
-
-    try:
-        raw = _load_updates_cfg().get("pre_update_backup", "quick")
-    except Exception as exc:
-        logger.debug("Could not load config for pre-update backup: %s", exc)
-        raw = "quick"
-
-    if raw is True:
-        return "full"
-    if raw is False:
-        return "off"
-    mode = _BACKUP_MODE_ALIASES.get(str(raw).strip().lower())
-    if mode is None:
-        logger.warning("Unknown updates.pre_update_backup value %r — using 'quick'", raw)
-        return "quick"
-    return mode
-
-
-def _verify_state_db_after_snapshot(snapshot_id: str) -> None:
-    """Verify live state.db after the snapshot: a concurrent process (antivirus, killed
-    gateway, Windows filter driver) can corrupt it and we'd otherwise exit 0 silently."""
-    from hermes_cli.backup import _quick_snapshot_root, verify_sqlite_integrity
-    from hermes_cli.config import get_hermes_home
-    _src_path = get_hermes_home() / "state.db"
-    if not _src_path.exists():
-        return
-    _integrity = verify_sqlite_integrity(
-        _src_path, check_header=True, run_pragma=True, max_bytes=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
-    )
-    if _integrity.get("valid"):
-        return
-    print(f"  ⚠ state.db integrity check FAILED after snapshot: {_integrity.get('message', 'unknown error')}")
-    _snap_state = _quick_snapshot_root(get_hermes_home()) / snapshot_id / "state.db"
-    if not _snap_state.exists():
-        print("  ⚠ Snapshot does not contain state.db (was skipped or too large).")
-    elif verify_sqlite_integrity(_snap_state, check_header=True, run_pragma=True).get("valid"):
-        print("  ✓ Snapshot copy is valid — continuing update.")
-        print("    If state.db is lost after update it will be auto-restored.")
-    else:
-        print("  ✗ Snapshot copy ALSO failed integrity — the source was already corrupted before the backup.")
-    print()
-
-
-def _run_quick_snapshots() -> Optional[str]:
-    """Quick snapshot of the root home plus every sibling profile; returns the root snapshot id."""
-    from hermes_cli.update_cmd import _record_update_step
-    from hermes_cli.backup import create_quick_snapshot
-    snapshot_id = create_quick_snapshot(
-        label="pre-update", keep=_PRE_UPDATE_SNAPSHOT_KEEP, max_file_size=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
-    )
-    if snapshot_id:
-        _verify_state_db_after_snapshot(snapshot_id)
-        print(f"◆ Pre-update snapshot: {snapshot_id}")
-
-    # The code swap + fleet restart touch EVERY profile, so each gets the same snapshot
-    # under its own state-snapshots/. Best-effort per profile.
-    with _best_effort('Sibling profile snapshots failed: %s'):
-        from hermes_cli.backup import create_pre_update_snapshots_all_profiles
-        _sibling_snaps = create_pre_update_snapshots_all_profiles(
-            keep=_PRE_UPDATE_SNAPSHOT_KEEP, max_file_size=_PRE_UPDATE_SNAPSHOT_MAX_FILE_SIZE,
-        )
-        if _sibling_snaps:
-            print("◆ Sibling profile snapshot(s): " + ", ".join(sorted(_sibling_snaps)))
-            _record_update_step(
-                "sibling_profile_snapshots",
-                True,
-                ", ".join(f"{k}={v}" for k, v in sorted(_sibling_snaps.items())),
-            )
-            import hermes_cli.update_cmd_config as _cfg
-            # The reader lives in update_cmd_config; write ITS module global, not ours.
-            _cfg._LAST_SIBLING_SNAPSHOTS = _sibling_snaps
-    return snapshot_id
-
-
-def _run_full_backup() -> None:
-    """Zip HERMES_HOME under ``backups/`` (restorable via ``hermes import``). Never raises."""
-    try:
-        from hermes_cli.backup import create_pre_update_backup
-    except Exception as exc:
-        print(f"⚠ Pre-update backup: could not load backup module ({exc}); continuing update.")
-        print()
-        return
-
-    try:
-        _keep = _load_updates_cfg().get("backup_keep", 5)
-    except Exception:
-        _keep = 5
-
-    print("◆ Creating pre-update backup...")
-    t0 = _time.monotonic()
-    try:
-        out_path = create_pre_update_backup(keep=int(_keep))
-    except Exception as exc:  # defensive — helper already swallows, but just in case
-        print(f"  ⚠ Backup failed: {exc}")
-        print("  Continuing with update.")
-        print()
-        return
-    elapsed = _time.monotonic() - t0
-
-    if out_path is None:
-        print("  ⚠ Backup skipped (no files found or write failed); continuing update.")
-        print()
-        return
-
-    try:
-        size_bytes = out_path.stat().st_size
-    except OSError:
-        size_bytes = 0
-
-    from hermes_cli.sizefmt import format_bytes
-    # display_hermes_home so the user sees ~/.hermes/...
-    try:
-        from hermes_constants import get_hermes_home, display_hermes_home
-        display_path = f"{display_hermes_home()}/{out_path.relative_to(get_hermes_home())}"
-    except Exception:
-        display_path = str(out_path)
-
-    print(f"  Saved:    {display_path} ({format_bytes(size_bytes)}, {elapsed:.1f}s)")
-    print(f"  Restore:  hermes import {out_path}")
-    print("  Disable:  set updates.pre_update_backup: quick (or off) in config.yaml")
-    print()
-
-
-def _run_pre_update_backup(args) -> Optional[str]:
-    """Run the pre-update backup; return the quick-snapshot id (None when off/failed). Never raises.
-
-    ``off`` — nothing. ``quick`` (default) — snapshot of critical small files under
-    ``state-snapshots/``, files over 1 GiB skipped so a bloated state.db can't stall the update.
-    ``full`` — quick snapshot PLUS a zip of HERMES_HOME under ``backups/`` (``hermes import``).
-
-    Explicit user opt-out is honored fully. See #34600.
-    """
-    mode = _resolve_pre_update_backup_mode(args)
-
-    if mode == "off":
-        if getattr(args, "no_backup", False):
-            print("◆ Pre-update backup: skipped (--no-backup)")
-            print()
-        # Config-level off is silent: the user opted out.
-        return None
-
-    snapshot_id = None
-    try:
-        snapshot_id = _run_quick_snapshots()
-    except Exception as exc:
-        logger.warning("Pre-update snapshot failed: %s", exc)
-        snapshot_detail = f" ({exc})"
-    else:
-        snapshot_detail = ""
-    if not snapshot_id:
-        # Best-effort by design (8ed599dc054: a broken backup never blocks the update), but a
-        # swallowed failure is how a user discovers post-hoc that the receipt says
-        # ``ok: false`` and nothing was there to restore (#114592). Say it on stdout, once,
-        # before any code moves.
-        print(f"  ⚠ Pre-update snapshot FAILED — no recovery point was saved{snapshot_detail}.")
-        print("  Continuing with update (set updates.pre_update_backup: off to silence this).")
-        print()
-
-    if mode != "full":
-        if snapshot_id:
-            print()
-        return snapshot_id
-
-    _run_full_backup()
-    return snapshot_id
-
-
 def _sweep_bytecode_after_update(branch: str) -> None:
     """Clear stale ``__pycache__`` (else gateway restart ImportErrors on names absent from old
-    bytecode), re-stamp the fingerprint, refresh the bootstrap cache scripts.
+    bytecode) and re-stamp the fingerprint.
 
     Never fails the committed update: a failed sweep is a ``bytecode_sweep`` follow-up and the
     fingerprint stays un-stamped, so the launch-time sweep (fingerprint mismatch) retries it.
@@ -819,6 +630,11 @@ def _sweep_bytecode_after_update(branch: str) -> None:
         _m()._record_bytecode_fingerprint()
     except Exception as exc:  # health: allow BLE001 -- owed to the next launch's fingerprint sweep
         record_followup("bytecode_sweep", str(exc) or type(exc).__name__)
+
+
+def _refresh_bootstrap_after_verification(branch: str) -> None:
+    from hermes_cli.update_cmd import _m
+    from hermes_cli.update_receipt import record_followup
     try:
         _m()._refresh_bootstrap_cache_scripts(branch)
     except Exception as exc:  # health: allow BLE001 -- refreshed again by the next update
@@ -1020,10 +836,6 @@ def _run_post_update_maintenance(
         ensure_tcc_anchor()
     except Exception:
         logger.debug("macOS TCC anchor refresh skipped", exc_info=True)
-
-    # state.db integrity guard for root home AND every profile; restore from own snapshot.
-    with _best_effort('Post-update state.db integrity check failed: %s'):
-        _verify_and_restore_state_dbs_post_update()
 
     # Both shallow history and missing tags can hide the release identity.
     # Refresh them before the completion line and install stamp read it.

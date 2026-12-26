@@ -223,24 +223,39 @@ def _backup_operation_lock(hermes_home: Path, timeout_seconds: float = 0.25):
         handle.close()
 
 
-def _collect_memory_provider_external_paths() -> list[Path]:
+def _collect_memory_provider_external_paths(*, strict: bool = False) -> list[Path]:
     """Existing paths the active memory provider declares via ``backup_paths()``; ``[]`` on any
     provider failure (backup must never fail because of a flaky plugin)."""
     try:
         from plugins.memory import _get_active_memory_provider, load_memory_provider
-        active = _get_active_memory_provider()
-        provider = load_memory_provider(active) if active else None
+        if strict:
+            # The normal loader can seed SOUL.md during inventory, changing the home.
+            from hermes_cli.config_effective import load_user_config_effective
+            active = (load_user_config_effective(fail_closed=True).get("memory") or {}).get("provider")
+        else:
+            active = _get_active_memory_provider()
+        provider = load_memory_provider(active, register_skills=False if strict else None) if active else None
     except Exception:
+        if strict:
+            raise
         return []
     if provider is None:
+        if strict and active:
+            raise ValueError("Cannot inspect the configured memory provider")
         return []
     try:
         declared = provider.backup_paths() or []
     except Exception as exc:
+        if strict:
+            raise
         logger.warning("backup_paths() failed for memory provider %r: %s", active, exc)
         return []
     out: dict[Path, Path] = {}  # resolved -> first declared spelling
     for raw in declared:
+        if strict:
+            path = Path(raw).expanduser()
+            out.setdefault(path.resolve(strict=True), path)
+            continue
         try:
             p = Path(raw).expanduser()
         except Exception:
@@ -308,7 +323,8 @@ def _should_exclude(rel_path: Path) -> bool:
     return name in _EXCLUDED_NAMES or name.startswith(_EXCLUDED_PREFIXES) or name.endswith(_EXCLUDED_SUFFIXES)
 
 
-def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None):
+def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional[set] = None,
+                       *, strict: bool = False):
     """Yield ``(abs_path, rel_path)`` for every file a full backup should hold.
 
     The one owner of the walk policy (directory pruning so os.walk never descends a multi-GB
@@ -316,7 +332,11 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
     shared by ``hermes backup`` and the pre-update path so they can never drift.
     """
     reclaim_backup_staging(hermes_root / _PRE_UPDATE_BACKUPS_DIR)
-    for dirpath, dirnames, filenames in os.walk(hermes_root, followlinks=False):
+    def walk_error(error: OSError) -> None:
+        raise error
+
+    for dirpath, dirnames, filenames in os.walk(
+            hermes_root, followlinks=False, onerror=walk_error if strict else None):
         rel_dir = Path(dirpath).relative_to(hermes_root)
         is_root = rel_dir == Path(".")
         kept = [
@@ -325,6 +345,8 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
             and not _in_excluded_root_dir(rel_dir / d)]
         if skipped_dirs is not None:
             skipped_dirs.update(str(rel_dir / d) for d in set(dirnames) - set(kept))
+        if strict and any(_is_link_path(Path(dirpath) / name) for name in kept):
+            raise OSError("Cannot certify coverage of a linked directory")
         # No walk may follow a junction.
         dirnames[:] = prune_backup_staging(
             Path(dirpath), [name for name in kept if not _is_link_path(Path(dirpath) / name)])
@@ -335,6 +357,8 @@ def _iter_backup_files(hermes_root: Path, out_path: Path, skipped_dirs: Optional
             # copy data from outside HERMES_HOME; never archive the output zip into itself.
             if _should_exclude(rel):
                 continue
+            if strict and _is_link_path(fpath):
+                raise OSError("Cannot certify coverage of a linked file")
             if _is_non_regular_path(fpath):
                 continue
             with suppress(OSError, ValueError):
@@ -487,7 +511,8 @@ def _zip_sqlite_snapshot(zf: zipfile.ZipFile, abs_path: Path, rel_path: Path, ou
 
 def _write_zip_entries(
     zf: zipfile.ZipFile, files_to_add: list[tuple[Path, Path]], out_path: Path,
-    *, on_db_failure, on_error, on_progress, track_bytes: bool) -> int:
+    *, on_db_failure, on_error, on_progress, track_bytes: bool,
+    sqlite_suffixes: tuple[str, ...] = (".db",)) -> int:
     """Add every ``(abs_path, rel_path)`` to *zf*, WAL-safe for ``*.db``; return bytes archived.
 
     ``on_db_failure(rel_path)`` runs when a SQLite snapshot fails (may raise to abort);
@@ -497,7 +522,7 @@ def _write_zip_entries(
     total_bytes = 0
     for i, (abs_path, rel_path) in enumerate(files_to_add, 1):
         try:
-            if abs_path.suffix == ".db":
+            if abs_path.suffix in sqlite_suffixes:
                 size = _zip_sqlite_snapshot(zf, abs_path, rel_path, out_path)
                 if size is None:
                     on_db_failure(rel_path)
@@ -2013,11 +2038,14 @@ def _write_full_zip_backup(out_path: Path, hermes_root: Path, extra: list[tuple[
         return None
 
 
-def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list[tuple[Path, Path]]) -> Optional[Path]:
+def _write_full_zip_backup_locked(
+    out_path: Path, hermes_root: Path, extra: list[tuple[Path, Path]], *,
+    inventory: list[tuple[Path, Path]] | None = None, sqlite_suffixes: tuple[str, ...] = (".db",),
+) -> Optional[Path]:
     scan_started = time.monotonic()
     logger.info("automatic backup phase=scan status=started")
     try:
-        files_to_add = list(_iter_backup_files(hermes_root, out_path)) + extra
+        files_to_add = inventory if inventory is not None else list(_iter_backup_files(hermes_root, out_path)) + extra
     except OSError as exc:
         logger.warning("Full-zip backup: walk failed: %s", exc)
         return None
@@ -2060,6 +2088,7 @@ def _write_full_zip_backup_locked(out_path: Path, hermes_root: Path, extra: list
                 archive_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
             _write_zip_entries(
                 zf, files_to_add, out_path, on_db_failure=_db_failure, track_bytes=False,
+                sqlite_suffixes=sqlite_suffixes,
                 on_error=lambda rel, exc: errors.append(f"{rel}: {exc}"),
                 on_progress=lambda i: logger.info(
                     "automatic backup phase=archive status=progress completed=%d total=%d", i, len(files_to_add)))

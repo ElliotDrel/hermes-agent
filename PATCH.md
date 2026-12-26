@@ -82,6 +82,74 @@ Remove when upstream preserves exit reasons, Windows boot correlation and
 runtime readiness together. Upstream `64e8f5bdde0` covers loop and shutdown
 watchdogs. Check `startup_liveness_watchdog` separately before removal.
 
+## Verified backups for source updates and staged activation
+
+A quick snapshot could omit a large transcript store. An incomplete backup could
+also leave an update running without a usable recovery point. Require one full
+ZIP of the root, profiles and declared local memory data after the gateway pause
+or activation drain. Keep every archive in a new private directory under the OS
+account's `.hermes-update-backups`, outside Git. Legacy backup settings and flags
+cannot bypass the gate. Preparation alone leaves the active home untouched.
+
+`hermes_cli/backup.py` supplies the full writer and SQLite copies.
+`hermes_cli/update_protection/` checks the archive inventory, file contents,
+uncapped SQLite integrity and prior rows, including IDs. `update_cmd.py` and
+`update_cmd_commit.py` capture once before the first Git or ZIP move, or before
+an outstanding repair. An unchanged checkout without a pending repair skips
+capture. A pending channel retirement still requires verification.
+`update_pin_stage.py` checks before rename and verifies from the promoted
+interpreter. `update_completion.py` and `update_cmd_fleet_verify.py` wait for
+verification before reporting success. The maintenance and configuration paths
+leave recovery to the operator. Review discrepancies privately beside the ZIP.
+
+The full writer's exclusions still apply. Review skipped directories in the
+private `verification.txt` alongside the ZIP. Linked data, missing active `state.db`,
+unverified gateway identity or unexplained changes stop rollout. New rows,
+tables, columns and files can coexist with the saved data. Compare messages
+by ID and skip derived search tables. Run session migrations with the promoted
+interpreter before restarting any gateway. Check the specific v33 delegate
+tag, generated FTS markers and NULL message UID backfill. Replay the existing
+config-only migration registry on a private copy. Accept moved bundled packages
+only when the original and replacement both match their recorded origins.
+Treat updater output, receipts, pause records, the plugin check timestamp and
+numbered Hermes log rotations as transient. Shutdown markers,
+ticker files, user skills and job data remain protected during comparison.
+
+A failed comparison leaves the fleet paused. The pause or staged marker binds
+a private recovery record to the original archive, profile, checkout and target.
+Review `verification.txt` privately and reconcile any discrepancy. Retry the same
+command to complete verification without fetching a new revision or replacing
+the ZIP. A source retry on the unchanged original baseline settles only that
+checkout. A staged retry after promotion requires proof of completed publication.
+Unrelated commands leave the verification hold alone. Gateway startup checks
+the pause and staged markers before launch preparation, including logon tasks.
+The shared gateway entry repeats the check for legacy callers.
+A verified staged rollback releases the hold before restarting the old gateway.
+The next attempt captures the new state and keeps the previous archive.
+If dependency rollback fails, keep gateways stopped and reconcile PM state
+with the restored tree before retrying the original `--activate-stage` command.
+Refresh the gateway launch files and bootstrap cache only after the data check.
+For shared `bin` commands, require ownership by this checkout before and after
+publication. Archive retired Windows launchers too. Only post-update comparison
+allows removal or replacement of root `bin/hermes.exe[.<pid>].deleteme` and
+`bin/hermes-acp.exe[.<pid>].deleteme` copies. Other files in that directory
+remain protected.
+The live PID and exact revision are checked separately
+after launch. The main-only ZIP fallback stamps the archive commit after the
+swap and carries it through maintenance. A missing or mismatched stamp requires
+manual review before recovery.
+Holder and metadata checks cannot lock out an independent writer after the final check. Windows requires Python 3.13+ for private directories.
+
+Before first deployment, stop all writers and independently verify a full
+manual backup. The previous updater cannot create this recovery point.
+Rehearse on an isolated copy first, including migration, restart, file changes,
+exclusions, storage permissions, Git ancestry and database holders.
+
+Focused check: `scripts/run_tests.sh -j 1 tests/hermes_cli/test_update_protection.py`
+uses synthetic profiles and databases. Real upgrades, restart, service ownership,
+multi-gigabyte stores and full recovery remain unverified. Remove this patch when
+upstream covers both cutovers with equivalent verified retention and comparison.
+
 ## HERMES-FORK-038: The Windows launcher restarts a gateway its watchdog ended
 
 [`d48b231df0`](https://github.com/ElliotDrel/hermes-agent/commit/d48b231df0dc544fc88e03e95a39903914854d78) · [`44dc780852`](https://github.com/ElliotDrel/hermes-agent/commit/44dc78085281a618b6758a0784894ff349b4f644) · [Regression check](tests/hermes_cli/test_gateway_windows_crash_relaunch.py)

@@ -371,7 +371,7 @@ def _archive_commit(zip_path: str) -> Optional[str]:
     import zipfile
     with zipfile.ZipFile(zip_path) as zf:
         comment = zf.comment.decode("ascii", "replace").strip()
-    return comment if re.fullmatch(r"[0-9a-f]{40}", comment) else None
+    return comment if re.fullmatch(r"[0-9a-f]{40}", comment) and comment.strip("0") else None
 
 
 def _extracted_root(tmp_dir: str, branch: str) -> str:
@@ -525,7 +525,7 @@ def _journaled_stage_and_swap(extracted: str, entries: list[str], root: Path, ta
         if broken := _commit.tree_syntax_error(Path(extracted), _UPDATE_CRITICAL_FILES):
             raise SyntaxError(f"{broken[0]}: {broken[1]}")
         # The commit point: tail + fleet restart owed before the first live rename.
-        _commit.arm_commit_obligations(root, target_sha or "")
+        _commit.arm_commit_obligations(root, target_sha or "", mode="zip")
         for entry in journal_entries:
             entry[3] = zip_entry_identity(root / entry[0])
         write_zip_swap_journal(root, "swapping", journal_entries, gen)
@@ -648,8 +648,13 @@ def _update_via_zip(args, *, had_desktop_app_before_update: bool = False,
     if (not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository)
             or any(part in (".", "..") for part in repository.split("/"))):
         raise ValueError("ZIP update requires a GitHub owner/repository")
+    from hermes_cli.source_stamp import write_source_stamp
     installed = _download_and_swap_zip(branch, f"https://github.com/{repository}/archive/{ref}.zip", target_sha)
-    completion_request["expected_sha"] = installed or target_sha
+    if not installed or not re.fullmatch(r"[0-9a-f]{40}", installed):
+        raise ValueError("Cannot attest the installed ZIP commit")
+    # The swap has committed. Publish its identity before a dependency failure can interrupt completion.
+    write_source_stamp(_m().PROJECT_ROOT, archive_commit=installed)
+    completion_request["expected_sha"] = installed
     completion_request["apply_mode"] = "zip"
     _complete_source_update(completion_request)
     return True

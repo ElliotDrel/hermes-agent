@@ -30,7 +30,7 @@ class VersionInfo:
     distance: int | None
     commit: str | None
     branch: str | None
-    source: Literal["build", "commit-build", "ci", "docker", "fallback", "git", "local", "nix", "unknown"]
+    source: Literal["build", "commit-build", "ci", "docker", "fallback", "git", "local", "nix", "unknown", "zip"]
     dirty: bool = False
     commit_date: int | None = None
     distribution: Literal["docker", "nix", "desktop-app"] | None = None
@@ -178,8 +178,8 @@ def _stamp_version_info() -> VersionInfo | None:
     # ``source`` describes build provenance, while ``distribution`` identifies
     # the package form users installed. Keep both facts intact for support.
     source = (
-        cast(Literal["build", "commit-build", "ci", "docker", "fallback", "git", "local", "nix", "unknown"], stamp_source)
-        if stamp_source in {"commit-build", "ci", "docker", "fallback", "git", "local", "nix"}
+        cast(Literal["build", "commit-build", "ci", "docker", "fallback", "git", "local", "nix", "unknown", "zip"], stamp_source)
+        if stamp_source in {"commit-build", "ci", "docker", "fallback", "git", "local", "nix", "zip"}
         else "build"
     )
     distribution = data.get("distribution")

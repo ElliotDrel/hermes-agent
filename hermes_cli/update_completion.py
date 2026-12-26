@@ -216,7 +216,7 @@ def _publish_gateway_success(request: dict) -> None:
     process cannot import): an unwritable home must not turn the committed run into an error
     before its result is written (review P1). The watcher then falls back to its own timeout.
     """
-    if not request.get("gateway_mode"):
+    if not request.get("gateway_mode") or request.get("backup"):
         return
     try:
         # Temp + rename (stdlib, like _write_json): the gateway watcher polls this file and reads
@@ -276,7 +276,10 @@ def settle_lost_completion(request: dict, reason: str) -> dict:
         parked = not _record_owed_user_action(request)
         if parked:
             print(_owed_user_action(request))  # the completion child that prints it may never have run
-        update_receipt.finalize_pending_update_receipt(1 if parked else 0, "completion owed after the code was updated")
+        if request.get("backup"):
+            update_receipt.record_user_action("post_update_integrity", "Completion lost. Verify data before rollout.")
+        update_receipt.finalize_pending_update_receipt(1 if parked or request.get("backup") else 0,
+                                                       "completion owed after the code was updated")
         receipt = _read_terminal_receipt(request)
     outcome = (receipt or {}).get("outcome")
     code = 130 if outcome == "interrupted" else 1 if outcome == "partial" else 0
@@ -311,7 +314,10 @@ def _settle_after_commit(request: dict, result_path: Path, step: str, reason: st
                                        if step == "dependencies" else "the next launch or `hermes update` retries it")
         if not _record_owed_user_action(request):
             print(_owed_user_action(request))  # the completion child that would print it never ran
-        update_receipt.finalize_pending_update_receipt(0, f"{step} owed after the code was updated")
+        if request.get("backup"):
+            update_receipt.record_user_action("post_update_integrity", "Completion lost. Verify data before rollout.")
+        update_receipt.finalize_pending_update_receipt(int(bool(request.get("backup"))),
+                                                       f"{step} owed after the code was updated")
         receipt = _read_terminal_receipt(request)
     code = 0 if receipt is not None and receipt.get("outcome") == "success" else 1
     if code == 0:
@@ -411,13 +417,15 @@ def _complete_selected(request: dict) -> bool:
     # verification still needs the real verdict so it never auto-migrates the gateway topology
     # on a runtime that can corrupt sessions. Unknown (the tail raised) is not proven safe.
     runtime_safe = False
-    prepared: list[bool] = []
+    prepared = False
 
     def prepare_gateways() -> None:
-        prepared.append(True)
+        nonlocal prepared
+        prepared = True
         refresh_launch_files()
         _resume_paused_before_build(request)
 
+    archive_commit = request.get("expected_sha") if request.get("apply_mode") == "zip" else None
     try:
         runtime_safe = complete_source_checkout(
             root, desktop=request["desktop"], assume_yes=request["assume_yes"],
@@ -425,14 +433,37 @@ def _complete_selected(request: dict) -> bool:
             pre_update_version=request["pre_update_version"],
             completion_message=request.get("completion_message"),
             announce=None if request.get("completion_message") else "\n✓ Code updated!",
-            followups=followups, after_dependencies=prepare_gateways)
+            followups=followups, after_dependencies=None if request.get("backup") else prepare_gateways,
+            archive_commit=archive_commit)
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- e.g. the shared update lock refused the tail
         reason = str(exc) or type(exc).__name__
         # The tail's steps catch their own failures, so a raise here means the build never ran.
         _report_desktop_build_owed(request, None, "the source-update tail did not run")
         record_followup("completion", reason)
         followups.append(("completion", reason))
-    if not prepared:  # the tail ended before its dependency step
+    if saved := request.get("backup"):
+        from hermes_cli.update_protection.archive import verify_data
+        if any(step in {"maintenance", "completion", "config_migration", "profile_sync"} for step, _ in followups):
+            raise OSError("Maintenance incomplete before verification")
+        if request.get("apply_mode") == "zip" and not archive_commit:
+            raise ValueError("Missing ZIP commit identity")
+        verify_data(saved)
+        token = request.get("windows_resume")
+        if token and token.get("unverified_backup"):
+            from hermes_cli.update_pause_record import discharge, write
+            if token["unverified_backup"] != saved["id"]:
+                raise ValueError("Pause record names a different backup")
+            del token["unverified_backup"]
+            token.pop("recovery_digest", None)
+            token.pop("backup_target", None)
+            if token.get("resume_needed") or token.get("resume_deferred"):
+                write(token)
+            else:
+                discharge(token)
+        request["data_verified"] = True
+        from hermes_cli.update_cmd_maint import _refresh_bootstrap_after_verification
+        _refresh_bootstrap_after_verification(request["branch"])
+    if not prepared:
         prepare_gateways()
     tail_owed = any(step in TAIL_FOLLOWUPS for step, _ in followups)
     record_build_stage(followups)
@@ -442,7 +473,7 @@ def _complete_selected(request: dict) -> bool:
     # systemctl's KillMode=mixed fallback can kill this whole cgroup. Publish the
     # gateway watcher's status BEFORE that operation: the code is committed, so it is 0 unless
     # the user's own changes are still parked.
-    if request["gateway_mode"]:
+    if request["gateway_mode"] and not request.get("backup"):
         update_cmd._write_gateway_update_exit_code(complete)
     if request.get("no_gateway_restart", False):
         record_skip("gateway_restart", "--no-gateway-restart: deferred, marker kept")
@@ -469,15 +500,12 @@ def _complete_selected(request: dict) -> bool:
     update_cmd._resume_windows_gateways_and_merge_outcome(restart, request["windows_resume"], request["gateway_mode"])
     update_cmd._verify_fleet_after_update(
         restart, _pre_update_plan=plan, _windows_gateway_resume=request["windows_resume"],
-        update_complete=bool(runtime_safe) and complete)
+        update_complete=bool(runtime_safe) and complete, defer_receipt=bool(request.get("backup")))
     return complete
 
 
 def _resume_paused_before_build(request: dict) -> None:
-    """Restart the gateways the POSIX pause stopped: the dependencies are prepared, the launchers
-    published and the launch files rewritten; the product builds (minutes) have not started. A
-    gateway needs nothing later to boot. A failure stays owed: the post-build resume retries it
-    and records the outcome.
+    """Resume POSIX gateways after verification, or after dependencies for a historical caller.
 
     POSIX only: the fleet restart skips what this restarted (``already_restarted``). A Windows set
     keeps resuming after the fleet restart, which would otherwise drain it a second time."""
@@ -520,6 +548,7 @@ def _finish(request: dict, result_path: Path) -> int:
     _resume_receipt(request["receipt"])
     accept_worker_receipt(request.get("pm_receipt"), request["receipt"]["update_id"])
     update_receipt.record_stage("deps", "success")  # only a completed PM preparation reaches --prepared
+    request.pop("data_verified", None)
     code, reason = 0, "source update completion"
     try:
         if not _complete_selected(request):
@@ -541,26 +570,46 @@ def _finish(request: dict, result_path: Path) -> int:
         refusal = custody.refusal_notice() if code and custody is not None else None
         if refusal:  # m2: what stopped it, whatever error the refusal turned into downstream
             print(refusal)
-        # The new interpreter owns recovery too. The original parent's atexit
-        # token is updated from the response; it acts only if this process dies.
-        try:
-            from hermes_cli.update_cmd import _resume_windows_gateways_after_update
-            _resume_windows_gateways_after_update(request["windows_resume"])
-        except Exception as exc:
-            update_receipt.owe_followup(request["receipt"]["update_id"], "windows_resume",
-                                        f"Windows gateway recovery failed: {exc}")
+        saved = request.get("backup")
+        verified = None
+        if not saved or request.get("data_verified"):
+            try:
+                from hermes_cli.update_cmd import _resume_windows_gateways_after_update
+                _resume_windows_gateways_after_update(request["windows_resume"])
+            except Exception as exc:
+                update_receipt.owe_followup(request["receipt"]["update_id"], "windows_resume",
+                                            f"Windows gateway recovery failed: {exc}")
+            if saved:
+                try:
+                    from hermes_cli.update_protection.archive import verify_gateways
+                    runtimes = request["plan"]["runtimes"]
+                    if request.get("no_gateway_restart"):
+                        # A deferred fleet stays on its old code. Still check gateways paused for the swap.
+                        paused = (request.get("windows_resume") or {}).get("identities") or {}
+                        runtimes = [row for row in runtimes if str(row.get("pid")) in paused]
+                    if runtimes:
+                        verify_gateways(request["expected_sha"], runtimes)
+                    verified = saved["id"]
+                except (Exception, SystemExit):
+                    reason = "Gateway identity unverified. Check the restarted fleet before proceeding."
+        else:
+            reason = "Data verification incomplete. Keep gateways stopped and review the private backup."
+        if saved and not verified:
+            code = code or 1
+            update_receipt.record_user_action("post_update_integrity", reason)
+            print(reason)
         update_receipt.finalize_pending_update_receipt(code, reason)
         terminal_receipt = _read_terminal_receipt(request)
-        if terminal_receipt and terminal_receipt.get("outcome") == "success":
+        if terminal_receipt and terminal_receipt.get("outcome") == "success" and (not saved or verified):
             code = 0  # an interrupt that landed after verification closed the run (review regression 3)
-        if code and request["gateway_mode"]:
+        if request["gateway_mode"] and (code or request.get("backup")):
             from hermes_cli.update_cmd import _write_gateway_update_exit_code
-            _write_gateway_update_exit_code(False)
+            _write_gateway_update_exit_code(not code and verified is not None)
         if not terminal_receipt:
             code = code or 1  # the parent settles a lost result (settle_lost_completion)
         _write_json(result_path, {
             "schema": 1, "update_id": request["receipt"]["update_id"], "exit_code": code,
-            "receipt": terminal_receipt, "windows_resume": request["windows_resume"],
+            "receipt": terminal_receipt, "windows_resume": request["windows_resume"], "verified_backup": verified,
         })
     return code
 
