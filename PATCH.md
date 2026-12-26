@@ -597,6 +597,14 @@ and records its outcome. A failed replay or clean shutdown clears waiting marks.
 The queue remains in memory. A crash can leave reactions behind and recovery
 still depends on enabled backfill, scan coverage and claim limits. Gate duration
 and durable FIFO ordering are unchanged.
+Discord still registers the scan with startup restore and keeps the configured
+30-second wait. Replies remain recorded while a scan runs, but cannot advance
+history cursors until the scan finishes without fetch errors or hitting either
+limit. A failed or cancelled scan therefore leaves the next scan's window intact.
+The global candidate budget excludes confirmed replies and Hermes's own posts.
+A full history page still blocks cursor movement because it can hide older input.
+Remove this guard when upstream preserves coverage across incomplete scans.
+See `tests/gateway/test_discord_missed_message_backfill.py`.
 Touchpoints: gateway/platforms/base.py, gateway/run_inbound.py, gateway/run_startup.py
 and plugins/platforms/discord/adapter_reactions.py. Tests in
 tests/gateway/test_discord_receipt_reactions.py cover parked and late-flushed
@@ -842,6 +850,49 @@ environmental): 1270 passed, 28 failed. All 28 fail identically on ae2a81ccc0
 (feishu 24, serial-reader 2, attachment-receipts 1, session_authority 1). The tui server file
 times out at the runner's 300s here; its 16 triggering-note/history tests pass (24 base-failing
 tests there are pre-existing). No live Discord, push, staging or restart.
+
+## HERMES-FORK-040: Retry the saved queue when primary Discord reconnects
+
+When the primary Discord adapter reconnects, the gateway calls `recover_after_late_connection`
+just as it does for Relay. A message saved before the disconnect can now start without
+waiting for a gateway restart.
+
+This only recovers messages already in the durable queue. Text still in memory and messages
+with unfinished attachment downloads can still be lost. Reconnecting a secondary profile's
+own Discord adapter does not trigger this retry.
+
+The owner approved this narrower scope on 2026-12-25. The reconnect condition lives in
+`gateway/run_adapters.py`. The recovery description and log message in
+`gateway/session_native_recovery_routes.py` apply to both platforms.
+`tests/gateway/test_discord_reconnect_recovery.py` checks that one saved message runs once
+after reconnect with the missed-message scan disabled. To roll back, revert the full change from PR #46.
+Remove this fork change when upstream retries saved native admissions on primary Discord reconnect.
+
+### Confirmed Discord admission failures
+
+With missed-message recovery enabled, a finished connector or storage failure
+triggers a read of the owning native store. Only a verified absence can request a
+resend online or mark the affected IDs for history recovery offline. If preparation
+fails or is cancelled on a first scan, the adapter releases the in-memory claim
+so the next scan can process that input. After handoff, a lost receipt or cancelled
+waiter leaves the original claim in place. Saved work stays in the native FIFO.
+
+The existing Discord ledger stores the route and connector fingerprint in a
+nullable `retry_route` column. The scan looks up missing IDs within the configured
+window even behind a newer reply or a full history page. Current access checks,
+route checks, conversation controls and attempt limits still apply. Completing
+an older input cannot rewind the cursor. Ledger retention remains 30 days.
+
+Live messages reserve receipt order before checking the ledger. A known miss is
+`retrying` only during preparation. Cancellation or adapter replacement releases
+that reservation without resetting the attempt count. Handoff ends this protection
+before native writes can begin. A stop blocks a waiting retry. When a photo group
+is refused and its resend notice fails, the group IDs become known misses.
+
+Recovery needs a readable ledger and accessible Discord history. This does not
+cover a hard crash before a failure is recorded, or reconstruct an unsaved batch
+as a single turn. Remove the fork change when upstream handles verified misses
+and competing live/history claims. See `tests/gateway/test_discord_reconnect_admissions.py`.
 
 ## HERMES-FORK-021: Scoped Discord session messages
 

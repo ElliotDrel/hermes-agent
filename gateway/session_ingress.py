@@ -1,6 +1,7 @@
 """Trusted messaging admission and the existing TurnRunner invocation boundary."""
 import asyncio
 import logging
+import sqlite3
 from contextvars import ContextVar
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
@@ -41,6 +42,21 @@ ALREADY_ADMITTED_REPLY = ('⚠️ Hermes already received a different message un
                           'version was not saved. Send it again as a new message to continue.')
 
 
+async def _failed_native_admission(authority, event, failed):
+    """A cancelled waiter can still have a shielded write in flight. Only check finished errors."""
+    from hermes_state_runtime import native_input_absent
+
+    db = authority.db
+    try:
+        absent = await asyncio.to_thread(native_input_absent, db, epoch=authority.epoch,
+                                         message_ids=event.message_ids())
+    except Exception:
+        logger.warning('Could not verify failed admission', exc_info=True)
+        absent = False
+    _clear_waiting(authority, event)
+    return await failed(event, absent=absent and db is authority.db)
+
+
 async def admit_message(authority, event):
     from gateway.session_authority import messaging_admission
     accepted, committed = busy_acceptance.get(), busy_commit.get()
@@ -51,7 +67,13 @@ async def admit_message(authority, event):
         receipt = await authority.admit_native(event)
         if committed is not None and not committed.done():
             committed.set_result(None)  # the row is durable (any status): a barrier may go on
-    except RuntimeStoreError as exc:
+    except (RuntimeStoreError, sqlite3.Error, OSError) as exc:
+        failed = getattr(event, '_on_admission_failure', None)
+        if (failed and event.message_id and not event.edit_revision
+                and (not isinstance(exc, RuntimeStoreError) or exc.reason == 'not_found')):
+            return await _failed_native_admission(authority, event, failed)
+        if not isinstance(exc, RuntimeStoreError):
+            raise
         if exc.reason != 'admission_conflict':  # a re-sent id's earlier admission still owns its marks
             _clear_waiting(authority, event)
         if exc.reason == 'stale_generation' and exc.field == 'route':

@@ -1187,6 +1187,7 @@ from plugins.platforms.discord.adapter_thread_titles import DiscordThreadTitlesM
 from plugins.platforms.discord.adapter_drafts import is_discord_draft_message
 from plugins.platforms.discord.adapter_voice_info import DiscordVoiceInfoMixin
 from plugins.platforms.discord.adapter_reactions import DiscordReactionsMixin
+from plugins.platforms.discord.recovery import RetryClaim
 from plugins.platforms.discord.adapter_vault_code import DiscordVaultCodeMixin, build_vault_code_view
 
 
@@ -1297,6 +1298,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         # connection, which is not silence.
         self._last_dispatched_event_monotonic: Optional[float] = None
         self._missed_message_backfill_task: Optional[asyncio.Task] = None
+        self._recovery_scan_status = "idle"
         from hermes_constants import get_hermes_home
         from plugins.platforms.discord.recovery import DiscordRecoveryStore
         self._discord_recovery_store = DiscordRecoveryStore(get_hermes_home())
@@ -2440,6 +2442,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         task = self._missed_message_backfill_task
         if task is not None and not task.done():
             return task
+        # Block cursor writes even if cancelled before the coroutine starts.
+        self._recovery_scan_status = "running"
         task = asyncio.create_task(self._run_missed_message_backfill())
         self._missed_message_backfill_task = task
         runner = getattr(self, "gateway_runner", None)
@@ -2494,22 +2498,23 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     getattr(message, "id", "unknown"),
                     getattr(getattr(message, "channel", None), "id", "unknown"),
                 )
-                self._record_recovery_attempt(message, status="queued")
                 try:
                     admitted = await self._dispatch_recovered_message(message)
                     if admitted:
                         counts["dispatched"] += 1
                 except asyncio.CancelledError:
-                    self._dedup.discard(message_id)
                     self._record_recovery_attempt(message, status="cancelled")
                     raise
                 except Exception as exc:
-                    self._dedup.discard(message_id)
                     self._record_recovery_attempt(message, status="failed", error=str(exc))
                     raise
                 if counts["dispatched"] >= max_dispatches:
                     break
-            await self._finish_recovery_scan(scan_id, "success", counts)
+            if counts["dispatched"] >= max_dispatches or counts["scanned"] >= self._missed_message_backfill_limit():
+                self._recovery_scan_status = "partial"
+            status = "partial" if self._recovery_scan_status == "partial" else "success"
+            await self._finish_recovery_scan(scan_id, status, counts)
+            self._recovery_scan_status = status
             logger.info(
                 "[%s] Missed-message backfill complete: scanned=%d missed=%d dispatched=%d",
                 self.name, counts["scanned"], counts["missed"], counts["dispatched"],
@@ -2546,9 +2551,10 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 and not self._self_is_explicitly_mentioned(message)
             ):
                 return False
-        admitted, role_authorized = self._discord_message_admission(message, claim=False)
+        admitted, role_authorized = self._discord_message_admission(message, claim=True)
         if not admitted:
             return False
+        self._record_recovery_attempt(message, status="queued")
         return await self._handle_message(message, role_authorized=role_authorized, recovered=True)
 
     async def _iter_missed_message_backfill_candidates(self, channel_ids: set[str]):
@@ -2574,6 +2580,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                     try:
                         channel = await self._client.fetch_channel(int(channel_id))
                     except Exception as exc:
+                        self._recovery_scan_status = "partial"
                         logger.debug("[%s] Cannot fetch backfill channel %s: %s", self.name, channel_id, exc)
                         continue
                 candidate_channels.append(channel)
@@ -2620,14 +2627,35 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         history = getattr(channel, "history", None)
         if callable(history):
             try:
+                # A known miss can predate both the reply cursor and the newest page.
+                gaps = []
+                if isinstance(after, dt.datetime):
+                    floor = (int(after.timestamp() * 1000) - 1420070400000) << 22
+                    gaps = await asyncio.to_thread(
+                        self._discord_recovery_store.missing, channel_key, floor, limit,
+                        self._missed_message_backfill_max_attempts())
+                    for mid in gaps:
+                        async for item in history(limit=1, after=discord.Object(id=mid - 1), oldest_first=True):
+                            if item.id == mid and item.created_at > after:
+                                yield item
                 # Fetch the latest N then restore order; oldest_first=True could starve newer work forever.
                 history_iter = history(limit=limit, after=channel_after, oldest_first=False)
                 messages = []
                 async for message in history_iter:  # type: ignore[attr-defined]
                     messages.append(message)
+                # A full page may hide older input even if every visible reply is complete.
+                if len(messages) >= limit:
+                    self._recovery_scan_status = "partial"
+                answered = await asyncio.to_thread(
+                    self._discord_recovery_store.completed, [str(m.id) for m in messages])
+                bot_id = getattr(getattr(self._client, "user", None), "id", None)
                 for message in reversed(messages):
-                    yield message
+                    if message.id in gaps or str(message.id) in answered:
+                        continue
+                    if bot_id is None or getattr(message.author, "id", None) != bot_id:
+                        yield message
             except Exception as exc:
+                self._recovery_scan_status = "partial"
                 logger.debug("[%s] Cannot read history for %s: %s", self.name, channel_key, exc)
         child_threads = list(getattr(channel, "threads", []) or [])
         archived_threads = getattr(channel, "archived_threads", None)
@@ -2636,6 +2664,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 async for thread in archived_threads(limit=limit):
                     child_threads.append(thread)
             except Exception as exc:
+                self._recovery_scan_status = "partial"
                 logger.debug("[%s] Cannot list archived threads for %s: %s", self.name, channel_key, exc)
         for thread in child_threads:
             thread_key = str(getattr(thread, "id", ""))
@@ -2669,6 +2698,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 ON CONFLICT(channel_id) DO UPDATE SET
                     last_message_id=excluded.last_message_id,
                     updated_at=excluded.updated_at
+                WHERE CAST(excluded.last_message_id AS INTEGER) > CAST(last_message_id AS INTEGER)
                 """,
                 (channel_id, message_id, now),
             )
@@ -2806,7 +2836,6 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
     def _record_recovery_attempt(self, message: Any, *, status: str, error: Optional[str] = None) -> None:
         if not self._missed_message_backfill_enabled():
             return
-        self._record_discord_message_seen(message, status=status)
         message_id = str(getattr(message, "id", "") or "")
         if not message_id:
             return
@@ -2819,8 +2848,9 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             conn.execute(
                 """
                 UPDATE discord_messages
-                   SET status=?, attempts=attempts+?, last_attempt_at=?, last_error=?, updated_at=?
-                 WHERE message_id=?
+                   SET status=CASE WHEN status='missing' THEN status ELSE ? END,
+                       attempts=attempts+?, last_attempt_at=?, last_error=?, updated_at=?
+                 WHERE message_id=? AND status NOT IN ('responded', 'resend', 'uncertain', 'stopped', 'retrying')
                 """,
                 (status, dispatched, now, error, now, message_id),
             )
@@ -2847,6 +2877,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             emoji_ack=CASE WHEN excluded.status='processing' THEN excluded.emoji_ack ELSE discord_messages.emoji_ack END,
             replied=CASE WHEN excluded.status='responded' THEN 1 ELSE discord_messages.replied END,
             updated_at=excluded.updated_at
+        WHERE discord_messages.status NOT IN ('missing', 'resend', 'uncertain', 'stopped')
     """
 
     def _write_event_claims(self, event: MessageEvent, status: str, *, emoji_ack: bool = False) -> None:
@@ -2875,6 +2906,33 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             for mid in ids
         ]
         self._with_discord_recovery_db(lambda conn: conn.executemany(self._CLAIM_SQL, rows))
+
+    def _retry_route(self, key: str) -> str:
+        runner = self.gateway_runner
+        connector = runner._adapter_credential_fingerprint(self) if runner else None
+        return json.dumps([key, connector])
+
+    def stop_pending_retries(self, key: str) -> None:
+        if self._missed_message_backfill_enabled():
+            self._discord_recovery_store.stop_retries(self._retry_route(key))
+
+    async def on_native_admission_failure(self, event: MessageEvent, *, absent: bool) -> Optional[str]:
+        """A healthy connection offers a resend. Offline, only proven misses may use history."""
+        runner = self.gateway_runner
+        offline = (self._disconnecting or not self._client or not self._client.is_ready()
+                   or runner._draining or runner._intake_adapter_for(event.source) is not self)
+        status = ("missing" if offline else "resend") if absent else "uncertain"
+        ids = event.message_ids()
+        route = self._retry_route(self._event_session_key(event))
+        channel = str(event.raw_message.channel.id)
+        saved = await asyncio.to_thread(self._discord_recovery_store.failed_admission, ids, channel, route, status)
+        if saved and status == "missing":
+            for mid in ids:
+                self._dedup.discard(mid)
+            return None
+        if saved and status == "resend":
+            return "Hermes could not save this message. Please send it again."
+        return "Hermes could not confirm delivery. Please check with the operator."
 
     def _record_discord_processing_start(self, event: MessageEvent, *, emoji_ack: bool) -> None:
         self._write_event_claims(event, "processing", emoji_ack=emoji_ack)
@@ -2942,7 +3000,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 ),
             )
         self._with_discord_recovery_db(_op)
-        if completed:
+        # Keep recording replies, but never move past a channel the scan may have missed.
+        if completed and self._recovery_scan_status in {"idle", "success"}:
             def _channel_for_message(conn):
                 row = conn.execute(
                     "SELECT COALESCE(thread_id, channel_id) FROM discord_messages "
@@ -2955,16 +3014,7 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._advance_discord_recovery_cursor(channel_id, reply_to)
 
     def _discord_message_is_persistently_complete(self, message_id: str) -> bool:
-        if not message_id:
-            return False
-
-        def _op(conn):
-            row = conn.execute("SELECT status, replied, outage_response FROM discord_messages WHERE message_id=?", (message_id,)).fetchone()
-            if not row:
-                return False
-            status, replied, outage = row
-            return status == "responded" and bool(replied) and not bool(outage)
-        return bool(self._with_discord_recovery_db(_op, default=False))
+        return bool(message_id and self._discord_recovery_store.completed([message_id]))
 
     def _discord_message_has_active_claim(self, message_id: str) -> bool:
         if not message_id:
@@ -6194,15 +6244,24 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
     ) -> bool:
         """``_handle_message_dispatch``; a receipt mark it leaves on a message it never dispatched is cleared."""
         handed_over = asyncio.get_running_loop().create_future()
+        retry = RetryClaim(str(message.id))
         try:
             return await self._guard_receipt(message, lambda: self._handle_message_dispatch(
-                message, role_authorized, handed_over, recovered=recovered))
+                message, role_authorized, handed_over, retry, recovered=recovered))
+        except (asyncio.CancelledError, Exception):
+            # First-time history inputs have no ledger reservation to release below.
+            if recovered and not retry.handed_off and retry.started is None:
+                self._dedup.discard(retry.mid)
+            raise
         finally:
             if not handed_over.done():
                 handed_over.set_result(None)
+            if retry.started and await asyncio.to_thread(self._discord_recovery_store.finish_retry, retry, "missing"):
+                self._dedup.discard(retry.mid)
 
     async def _handle_message_dispatch(
-        self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Future, *, recovered: bool = False,
+        self, message: DiscordMessage, role_authorized: bool, handed_over: asyncio.Future, retry: RetryClaim,
+        *, recovered: bool = False,
     ) -> bool:
         """Handle one Discord message and report whether it reached dispatch."""
         if is_discord_draft_message(getattr(message, "content", "")):
@@ -6369,8 +6428,12 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 self._semantic_thread_initial_name(effective_channel) if is_thread else None
             ),
         )
-        media = await self._prepare_in_order(
-            message, source, all_attachments, handed_over, live=msg_type != MessageType.COMMAND and not recovered)
+        recoverable = msg_type != MessageType.COMMAND and self._missed_message_backfill_enabled()
+        allowed, media = await self._prepare_in_order(
+            message, source, all_attachments, handed_over, live=msg_type != MessageType.COMMAND and not recovered,
+            retry=retry if recoverable else None)
+        if not allowed:
+            return False
         if media is None:
             # Reject membership synchronously before the notice can block a later group.
             handed_over.set_result(None)
@@ -6420,24 +6483,29 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
         )
         if is_automated_message(message) and self._is_bot_tag_debounce_continuation(message):
             event._bot_tag_debounce = True  # type: ignore[attr-defined]
+        if recoverable:
+            event._on_admission_failure = self.on_native_admission_failure
         if not self._bind_receipt(message, event):
             return False  # its reserved batch was dropped while attachments prepared
 
         # Track participation so follow-ups in this thread don't need @mention.
         if thread_id:
             await self._threads.mark_async(thread_id)
+        if retry.started and not await asyncio.to_thread(self._discord_recovery_store.finish_retry, retry, "queued"):
+            return False
         self._receipt_dispatched(message)  # from here the event's own drop paths clear its mark
         # Only live plain text is batched: recovery candidates are complete; coalescing would replay IDs.
         if (not recovered and msg_type == MessageType.TEXT and self._text_batch_delay_seconds > 0
                 and self._source_session_key(source) not in self._active_sessions
                 and str(message.id) not in self.__dict__.get('_shared_burst_receipts', {})):
             self._enqueue_text_event(event)
+            retry.handoff()
             return True
-        await self._start_after_text(event, handed_over)
+        await self._start_after_text(event, handed_over, retry)
         # The base records the gateway's admission verdict; recovery counts only accepted messages.
         return event._gateway_accepted is True
 
-    async def _prepare_in_order(self, message, source, attachments, handed_over, *, live):
+    async def _prepare_in_order(self, message, source, attachments, handed_over, *, live, retry):
         """Overlap downloads. The reservation, not the sender, determines the refusal group."""
         photos = sum((att.content_type or "").startswith("image/") for att in attachments)
         earlier = None
@@ -6447,10 +6515,22 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             if earlier is not None and earlier.done():
                 earlier = None
             self._acknowledge_receipt(message, source, photo=bool(photos))
-        media = await self._prepare_attachments(attachments, photos)
+        allowed = True
+        if retry is not None:
+            route = self._retry_route(self._source_session_key(source))
+            claim = asyncio.create_task(asyncio.to_thread(self._discord_recovery_store.claim_retry, retry, route, not live))
+            try:
+                allowed = await asyncio.shield(claim)
+            except asyncio.CancelledError:
+                # A second cancellation cannot stop SQLite. Wait for its token before cleanup.
+                while not claim.done():
+                    with suppress(asyncio.CancelledError):
+                        await asyncio.shield(claim)
+                raise
+        media = await self._prepare_attachments(attachments, photos) if allowed else None
         if earlier is not None:
             await asyncio.shield(earlier)
-        return media
+        return allowed, media
 
     async def _prepare_attachments(self, attachments, photos):
         if not photos:
@@ -6483,15 +6563,22 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
             await asyncio.to_thread(self._write_event_claims, refused, "responded")
         else:
             logger.warning("[Discord] Could not deliver photo resend request for message %s", mid)
+            if self._missed_message_backfill_enabled():
+                route = self._retry_route(self._source_session_key(source))
+                if await asyncio.to_thread(
+                        self._discord_recovery_store.failed_admission, ids, str(message.channel.id), route, "missing"):
+                    for refused_id in ids:
+                        self._dedup.discard(refused_id)
         return False
 
-    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Future) -> None:
+    async def _start_after_text(self, event: MessageEvent, handed_over: asyncio.Future, retry: RetryClaim) -> None:
         """Hand *event* over behind text sent before it that still waits in its batch."""
         if event.message_type != MessageType.COMMAND and (key := self._text_batch_key(event)) in self._pending_text_batches:
             flush = asyncio.create_task(self._flush_text_batch_now(key))
             self._background_tasks.add(flush)
             flush.add_done_callback(self._background_tasks.discard)
             await asyncio.sleep(0)  # it takes its place now; in a busy chat it ends only with this event's batch
+        retry.handoff()  # from here only verified native failures can reopen this input
         handed_over.set_result(None)  # its waiter resumes after the synchronous claim in handle_message
         await self.handle_message(event)
 
