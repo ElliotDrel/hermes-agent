@@ -112,22 +112,136 @@ def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -
     ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
     (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through."""
     root = params_schema if root_schema is None else root_schema
-    params_schema = resolve_local_schema_ref(params_schema, root)
-    props = params_schema.get("properties") if isinstance(params_schema, dict) else None
-    if not isinstance(props, dict) or not isinstance(args, dict):
+    if root_schema is None and isinstance(params_schema, dict):
+        # The model only sees nested alternatives. Keep the original document for refs.
+        params_schema = {k: v for k, v in params_schema.items() if k not in _UNION_KEYS}
+    return _unrename_args(params_schema, args, root)
+
+
+def _branch_contradicts(schema: Any, value: Any) -> bool:
+    """Reject a rename candidate using simple native-value evidence, not coercion.
+    Unchecked constraints/refs remain possible candidates; this is not validation."""
+    if schema is False:
+        return True
+    if not isinstance(schema, dict):
+        return False
+    if value is None and schema.get("nullable") is True:
+        return False  # The normalized non-null survivor cannot contradict its null arm.
+    kind = {dict: "object", list: "array", type(None): "null"}.get(
+        type(value), _CONST_PRIMITIVE_TYPES.get(type(value)))
+    value_types = {kind}
+    if kind == "integer":
+        value_types.add("number")
+    elif kind == "number" and value.is_integer():
+        value_types.add("integer")
+    declared = schema.get("type")
+    types = declared if isinstance(declared, list) else [declared]
+    if declared is not None and not (value is None and schema.get("nullable") is True) \
+            and all(isinstance(t, str) and t in _BARE_TYPE_NAMES for t in types) \
+            and not value_types.intersection(types):
+        return True
+    if "const" in schema and (value != schema["const"] or
+                             isinstance(value, bool) != isinstance(schema["const"], bool)):
+        return True
+    if isinstance(schema.get("enum"), list) and not any(
+            value == item and isinstance(value, bool) == isinstance(item, bool)
+            for item in schema["enum"]):
+        return True
+    if isinstance(value, dict):
+        required = schema.get("required")
+        if isinstance(required, list) and any(k not in value for k in required):
+            return True
+        props = schema.get("properties")
+        if isinstance(props, dict):
+            if schema.get("additionalProperties") is False and value.keys() - props.keys():
+                return True
+            return any(_branch_contradicts(props[k], v) for k, v in value.items() if k in props)
+    return False
+
+
+def _unrename_args(schema: Any, args: Any, root: Any) -> Any:
+    """Follow nested branch-local maps only when possible candidates agree per key."""
+    schema = resolve_local_schema_ref(schema, root)
+    if not isinstance(schema, dict):
         return args
+    if isinstance(args, list):
+        items = resolve_local_schema_ref(schema.get("items", {}), root)
+        if not isinstance(items, dict):
+            return args
+        items = dict(items)
+        # Select array-compatible arms before descent; their item maps still
+        # require per-key agreement, and enclosing items retain ownership.
+        for key in _UNION_KEYS:
+            variants = schema.get(key)
+            if isinstance(variants, list) and key not in items:
+                variants = [resolve_local_schema_ref(branch, root) for branch in variants]
+                candidates = [branch.get("items", {}) if isinstance(branch, dict) else branch
+                              for branch in variants if not _branch_contradicts(
+                                  _normalize_schema_node(branch, "<unrename>"), args)]
+                if candidates:
+                    items[key] = candidates
+        return [_unrename_args(items, item, root) for item in args]
+    if not isinstance(args, dict):
+        return args
+    return dict(_unrename_object_entries(schema, args, root).values())
+
+
+def _unrename_object_entries(schema: Any, args: dict, root: Any) -> dict:
+    """Track each supplied key separately so one ambiguous rename cannot veto siblings."""
+    entries = {key: (key, value) for key, value in args.items()}
+    schema = resolve_local_schema_ref(schema, root)
+    if not isinstance(schema, dict):
+        return entries
+    props = schema.get("properties")
+    props = props if isinstance(props, dict) else {}
     reverse = {v: k for k, v in _rename_property_keys(props, "<unrename>").items()}
-    out = {}
-    for key, value in args.items():
+    exposed_owned = set(props) | set(reverse)
+    for key in _UNION_KEYS:
+        variants = schema.get(key)
+        if not isinstance(variants, list):
+            continue
+        current = dict(entries.values())
+        candidates = []
+        for branch in variants:
+            branch = resolve_local_schema_ref(branch, root)
+            evidence = _normalize_schema_node(branch, "<unrename>")
+            # Ignore enclosing-only keys and colliding branch spellings in
+            # branch evidence. Shared wire names still supply discriminator evidence.
+            branch_args = current
+            if isinstance(evidence, dict) and exposed_owned:
+                evidence = dict(evidence)
+                branch_props = evidence.get("properties")
+                branch_props = branch_props if isinstance(branch_props, dict) else {}
+                raw_props = branch.get("properties", {}) if isinstance(branch, dict) else {}
+                raw_props = raw_props if isinstance(raw_props, dict) else {}
+                branch_reverse = {v: k for k, v in _rename_property_keys(raw_props, "<unrename>").items()}
+                ignored = {k for k in exposed_owned if k not in branch_props or
+                           branch_reverse.get(k, k) != reverse.get(k, k)}
+                evidence["properties"] = {k: v for k, v in branch_props.items() if k not in ignored}
+                if isinstance(evidence.get("required"), list):
+                    evidence["required"] = [k for k in evidence["required"] if k not in ignored]
+                branch_args = {k: v for k, v in current.items() if k not in ignored}
+            if not _branch_contradicts(evidence, branch_args):
+                candidates.append(_unrename_object_entries(branch, current, root))
+        if candidates:
+            for supplied, (name, value) in list(entries.items()):
+                if supplied in exposed_owned:
+                    continue
+                agreed = candidates[0][name]
+                name_agrees = all(candidate[name][0] == agreed[0] for candidate in candidates[1:])
+                taken = {n for s, (n, _) in entries.items() if s != supplied}
+                if name_agrees and (agreed[0] == name or
+                                    agreed[0] not in taken | exposed_owned):
+                    value_agrees = all(candidate[name][1] == agreed[1] for candidate in candidates[1:])
+                    entries[supplied] = (agreed[0], agreed[1] if value_agrees else value)
+    taken = {name for name, value in entries.values()}
+    for supplied, (key, value) in list(entries.items()):
         orig = reverse.get(key, key)
-        sub = resolve_local_schema_ref(props[orig], root) if isinstance(props.get(orig), dict) else {}
-        if isinstance(value, dict) and sub:
-            value = unrename_tool_args(sub, value, root)
-        elif isinstance(value, list) and isinstance(sub.get("items"), dict):
-            value = [unrename_tool_args(sub["items"], item, root) if isinstance(item, dict) else item
-                     for item in value]
-        out[orig] = value
-    return out
+        # Preserve both supplied keys on collision, but still repair unrelated siblings.
+        if orig != key and orig in taken:
+            orig = key
+        entries[supplied] = (orig, _unrename_args(props.get(orig), value, root))
+    return entries
 
 
 def sanitize_tool_schemas(tools: list[dict]) -> list[dict]:
@@ -292,6 +406,11 @@ def _normalize_type_array(value: list, out: dict) -> None:
         out["anyOf"] = [{"type": t} for t in non_null]
     if has_null:
         out.setdefault("nullable", True)
+
+
+def _normalize_schema_node(node: Any, path: str) -> Any:
+    """Match the model's property names and nullable hints when checking branch evidence."""
+    return _strip_ref_siblings(strip_nullable_unions(_sanitize_node(node, path)))
 
 
 def _sanitize_node(node: Any, path: str) -> Any:

@@ -165,11 +165,24 @@ completions as durable FIFO `internal_notification` turns after the current turn
 accepted tradeoff is that a completion no longer steers a parent mid-turn. Reconsider
 only if that delay is observed to hurt real work.
 
-## 029: Preserve root-union tool fields
+## 029: Root-union field projection
 
-Hermes used to project fields from root `anyOf` and `oneOf` branches and reverse
-renamed keys during dispatch. [WHOOP #28](https://github.com/ElliotDrel/whoop-mcp/pull/28)
-publishes all five `whoop_feedback` fields on one object and validates the two
-forms on the server. No other audited MCP schema needed that projection.
-Deploy the flat WHOOP schema before switching Hermes to stock handling.
-Older root unions can lose branch-only fields. General MCP compatibility stays upstream.
+Stock Hermes strips root `anyOf` and `oneOf` alternatives, hiding fields declared
+only in those branches. WHOOP was the only audited server that needed projection.
+[WHOOP #28](https://github.com/ElliotDrel/whoop-mcp/pull/28) merged with a flat
+`whoop_feedback` schema and server-side validation. Deployment is still pending.
+
+**Removal gate.** Hold [Hermes #49](https://github.com/ElliotDrel/hermes-agent/pull/49)
+and activation until all of these checks pass.
+
+1. Deploy WHOOP #28 and refresh discovery. Verify raw `tools/list` lists `title`,
+   `description`, `call_id`, `confirm` and `draft_id` directly under
+   `whoop_feedback.inputSchema.properties`. Patched `tool_describe` can hide an old server.
+2. In a fresh Hermes session without projection, verify the same five fields.
+   With publication stubbed, verify a complete draft and explicit confirmation of
+   its saved draft succeed, and mixed or incomplete forms fail before handling.
+3. Verify all four affected Google Docs tools accept a structured `target`, such
+   as `{"target":{"textToFind":"example"}}`. Stringified targets lose automatic
+   repair. Callers must send an object. Hold if another required root union appears.
+
+Dispatch safeguards remain tracked in [PATCH.md](PATCH.md#tool-argument-dispatch).

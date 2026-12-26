@@ -1097,11 +1097,21 @@ completion_delivery, completion_session_boundary, completion_ownership_proof,
 terminal_child_notification_state, terminal_watcher_arming, subagent_process_handoff);
 the old gateway/agent runtime_notification_bridge suite does not exist on v0.23.2.
 
-Parent integrated concurrent live schema/progress fixes, then independently
-verified 356 passing tests across those 12 files plus
-root_union_schema_visibility and composed_progress_lifecycle (exit 0,
+Parent integrated concurrent live schema/progress fixes (intent 029 remains schema;
+this intent is 030), then independently verified 356 passing tests across those 12
+files plus root_union_schema_visibility and composed_progress_lifecycle (exit 0,
 294.8s). Independent review found foreground timeout promotion still promised a
 notification while child policy suppressed delivery. The effective registered
 terminal dispatch now verifies both explicit-background and foreground-promotion
 receipts. Fixed the existing promotion-note consumer, then reran three terminal/
 handoff suites: 12 passed, 0 failed, exit 0, 22.6s. No live transport evidence claimed.
+
+## Tool argument dispatch
+
+After [029 projection retirement](PATCH-ARCHIVE.md#029-root-union-field-projection),
+keep the existing dispatch safeguards in `tools/arg_coercion.py` and
+`tools/schema_sanitizer.py`. Skip boolean property schemas, preserve valid
+JSON-looking strings and restore wire keys through root references and nested
+`anyOf` or `oneOf` branches, including array items. Leave ambiguous aliases alone.
+Drop each safeguard when stable passes the corresponding dispatch contract in
+`tests/tools/test_schema_dispatch.py`.
