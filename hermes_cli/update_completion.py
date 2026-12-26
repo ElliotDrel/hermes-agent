@@ -582,7 +582,13 @@ def _finish(request: dict, result_path: Path) -> int:
             if saved:
                 try:
                     from hermes_cli.update_protection.archive import verify_gateways
-                    verify_gateways(request["expected_sha"], request["plan"]["runtimes"])
+                    runtimes = request["plan"]["runtimes"]
+                    if request.get("no_gateway_restart"):
+                        # A deferred fleet stays on its old code. Still check gateways paused for the swap.
+                        paused = (request.get("windows_resume") or {}).get("identities") or {}
+                        runtimes = [row for row in runtimes if str(row.get("pid")) in paused]
+                    if runtimes:
+                        verify_gateways(request["expected_sha"], runtimes)
                     verified = saved["id"]
                 except (Exception, SystemExit):
                     reason = "Gateway identity unverified. Check the restarted fleet before proceeding."

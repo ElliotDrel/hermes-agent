@@ -481,10 +481,11 @@ def _verify_fleet_after_update(restart, *, _pre_update_plan, _windows_gateway_re
         # the follow-up above.
         restart.record_receipt()
     with _best_effort('Update receipt finalize failed: %s'):
-        from hermes_cli.update_receipt import finalize_update_receipt, record_fact
+        from hermes_cli.update_receipt import finalize_update_receipt, persist_running_receipt, record_fact
         if defer_receipt:
-            # The completion child still owes the data comparison after restart and migration.
+            # Identity verification can still be interrupted before finalization.
             record_fact("fleet", _fleet_snapshot)
+            persist_running_receipt()
         else:
             _receipt_path = finalize_update_receipt("success", fleet=_fleet_snapshot)
             if _receipt_path is not None:

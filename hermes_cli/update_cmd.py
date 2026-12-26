@@ -1799,9 +1799,18 @@ def _cmd_update_impl(args, gateway_mode: bool):
     if _pre_update_plan is None:
         raise OSError("Cannot establish the gateway inventory for this update.")
 
+    desktop_dir = _m().PROJECT_ROOT / "apps" / "desktop"
+    # An installed Hermes.app only this update refreshes counts even with no release/ build
+    # beside it: without one it was never rebuilt, so it never got newer (#52339).
+    had_desktop_app_before_update = (
+        _m()._desktop_packaged_executable(desktop_dir) is not None
+        or _m()._desktop_dist_exists(desktop_dir)
+        or bool(_m()._installed_desktop_apps()))
+
     if recovery := _commit.resume_interrupted(_m().PROJECT_ROOT):
         token, saved = recovery
-        request = _source_completion_request(opts, _pre_update_plan, None, token, False, gateway_mode)
+        request = _source_completion_request(
+            opts, _pre_update_plan, None, token, had_desktop_app_before_update, gateway_mode)
         request["expected_sha"] = saved["target"]
         request["apply_mode"] = saved["mode"]
         request["branch"] = _m()._resolve_update_branch(args)
@@ -1816,14 +1825,6 @@ def _cmd_update_impl(args, gateway_mode: bool):
     if _windows_gateway_resume:
         import atexit as _atexit
         _atexit.register(_m()._resume_windows_gateways_after_update, _windows_gateway_resume)
-    desktop_dir = _m().PROJECT_ROOT / "apps" / "desktop"
-    # An installed Hermes.app only this update refreshes counts even with no release/ build
-    # beside it: without one it was never rebuilt, so it never got newer (#52339).
-    had_desktop_app_before_update = (
-        _m()._desktop_packaged_executable(desktop_dir) is not None
-        or _m()._desktop_dist_exists(desktop_dir)
-        or bool(_m()._installed_desktop_apps()))
-
     use_zip_update, git_cmd, is_fork = _prepare_git_command(checkout_move=_moves_for(_windows_gateway_resume))
 
     completion_request = _source_completion_request(

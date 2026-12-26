@@ -28,7 +28,7 @@ def write_source_stamp(root: Path, *, adopted: bool = False, archive_commit: str
             raise ValueError("Missing ZIP commit identity")
         from hermes_cli.version_info import VersionInfo
         # A preserved .git directory can describe the old checkout after a ZIP swap.
-        info = VersionInfo("unknown", f"git.{archive_commit[:7]}", None, archive_commit, None, "commit-build")
+        info = VersionInfo("unknown", f"git.{archive_commit[:7]}", None, archive_commit, None, "zip")
     else:
         info = _git_version_info(root, include_untracked=True)
     if info.commit is None:
@@ -43,7 +43,7 @@ def write_source_stamp(root: Path, *, adopted: bool = False, archive_commit: str
         "branch": info.branch,
         "builtAt": datetime.now(UTC).isoformat(),
         "dirty": info.dirty,
-        "source": "commit-build" if archive_commit else "git",
+        "source": info.source,
         "distribution": None,
         "updateMechanism": "self",
         "baseVersion": info.base_version,

@@ -142,7 +142,7 @@ def _complete_locked(
         from hermes_cli.source_stamp import write_source_stamp
 
         try:
-            if archive_commit:
+            if archive_commit is not None:
                 write_source_stamp(root, archive_commit=archive_commit)
             else:
                 write_source_stamp(root)
