@@ -357,15 +357,18 @@ exercised.
 ## HERMES-FORK-005: Discord visual-only response metadata
 
 A bounded transform_gateway_response hook receives the completed agent's live
-model/provider, compressor.last_total_tokens and threshold_tokens.
+model/provider, compressor.last_total_tokens, threshold_tokens and response_time.
+Each reply uses its own progress clock and the stock latency formatter. Timing
+starts at turn setup, or at the inherited progress message's start when pre-turn
+compression ran. A queued follow-up gets a fresh clock even if it reuses the message.
 Only Discord final send/edit and queued responses consume its display string.
 SQLite/JSON, model-facing messages, post-turn observers and cache prefixes keep the
 original answer. Self-authored Discord reply previews and anchored backfill strip
 recognized trailing metadata from input copies; earlier stored history is untouched.
-The workspace formatter performs no route DB reads, network model metadata or
-subscription-quota refresh. Percent is labeled "of compaction trigger" and uses the
-effective runtime threshold, including small-context floors/caps, not the nominal
-window or configured raw cap. Missing telemetry is not fabricated.
+The formatter reads cached quota without making requests. The displayed percentage
+uses the effective compaction trigger, including runtime floors and caps.
+Retire when stock Discord delivery preserves these fields, cached quota and
+history isolation for both streamed and queued replies.
 Touchpoints: `gateway/response_metadata.py` (new: `transform_discord_response`,
 `prepare_delivery_response`, `delivery_text`, footer strip); `gateway/run_turn.py`
 (completion path after persistence, queued first-response lane, streamed-edit
