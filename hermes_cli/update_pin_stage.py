@@ -217,7 +217,9 @@ def _retry_activation(root: Path, data: dict, token: str) -> dict:
             or _git(root, "rev-parse", "HEAD") != data["sha"]):
         raise ValueError(RECOVERY_HELP)
     previous = _retained_checkout(root, data)
-    saved = load_recovery(data, root, data["sha"], untouched=publishing)
+    # Publication may already have replaced launchers. Verify the archive and idle
+    # state now, then compare all data with launcher ownership checks before startup.
+    saved = load_recovery(data, root, data["sha"])
     if publishing:
         # Both renames landed. There is no proof PM finished. Replay publication
         # in place and on failure keep both trees and the verification hold.

@@ -891,6 +891,12 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
     monkeypatch.setattr(staged, "subprocess", Namespace(run=run, CalledProcessError=staged.subprocess.CalledProcessError))
     args = Namespace(stage=None, activate_stage=token)
     if failure in {"interrupted", "promoted"}:
+        if failure == "promoted":
+            from hermes_cli import _launchers
+            monkeypatch.setattr(_launchers, "_load_script_maker", lambda: None)
+            monkeypatch.setattr(_launchers, "_store_script_maker", lambda python: None)
+            (home / "bin").mkdir()
+            _launchers.mint_launcher("hermes", root, home / "bin", root / "old" / "python.exe", None)
         with pytest.raises(KeyboardInterrupt):
             staged.run_stage_command(args, root)
         promoted = failure == "promoted"
@@ -905,6 +911,8 @@ def test_staged_rollback_releases_hold_only_after_restoration(home, monkeypatch,
                             ("a" if tree == root else "b") * 40 if verb == "rev-parse" else "")
         monkeypatch.setattr(archive, "capture", lambda **kw: pytest.fail("re-baselined"))
         if promoted:
+            # Publication rewrote an owned launcher before the marker was committed.
+            _launchers.mint_launcher("hermes", root, home / "bin", root / "new" / "python.exe", None)
             monkeypatch.setattr(staged, "rename_with_retry", lambda *a: pytest.fail("repeated swap"))
             failure = "publish"
             with pytest.raises(OSError, match="publication failed"):
