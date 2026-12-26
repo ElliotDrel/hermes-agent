@@ -1118,8 +1118,12 @@ Drop these backports when the fork includes upstream 4c4dd17cf72 and 26792e46ce9
 (launch and retained results) and abb9d7a5449 (wait guidance).
 
 Keep the remaining adaptations until upstream gates launch, yield and repeated
-polls on the same delivery capability, serializes watch promotion with exit,
-and gives one wait instruction even when automatic promotion is disabled.
+polls on the same delivery capability, restores armed watchers after restart,
+serializes watch promotion with exit, and gives one wait instruction even when
+automatic promotion is disabled. Finite turns without a consumer stay unarmed.
+Quiet CLI can drain explicit notices within its bounded linger, so it keeps
+those notices without promising a later turn. Refresh the running checkpoint
+after arming to retain the notification flag and watcher route.
 
 ## HERMES-FORK-029: Preserve root-union tool fields
 

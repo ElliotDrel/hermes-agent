@@ -19,6 +19,8 @@ import logging
 import threading
 
 from gateway import session_context
+from gateway.session_finite import finite_turn_required
+from hermes_cli.quiet_single_query import quiet_completion_drain
 from tools.environments.sandbox_scope import hosted_scope
 
 logger = logging.getLogger(__name__)
@@ -74,9 +76,17 @@ def _count_unchanged(session) -> int:
     return count
 
 
-def supports_process_notifications() -> bool:
-    """Hosted processes are invisible to the gateway watcher and unscoped queue drains."""
-    return session_context.async_delivery_supported() and hosted_scope() is None
+def supports_process_notifications(*, require_later_turn: bool = False) -> bool:
+    """Check for a consumer before arming. Only a persistent consumer justifies stopping polls."""
+    if not session_context.async_delivery_supported() or hosted_scope() is not None:
+        return False
+    finite = finite_turn_required()
+    if finite is not None:
+        return not finite  # An admitted turn overrides the daemon's inherited CLI marker.
+    if session_context.get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1":
+        # Quiet CLI drains explicit notices within a bounded linger, with no guarantee after it.
+        return not require_later_turn and quiet_completion_drain.get()
+    return True
 
 
 def _can_deliver_completion() -> bool:
@@ -85,11 +95,7 @@ def _can_deliver_completion() -> bool:
     Finite turns (non-interactive ``hermes chat -q`` / ``-z``, as ``delegate_task`` decides inline execution) end
     the run when the turn ends, so a promised notice would never arrive."""
     from agent.delegation_context import is_delegated_child_context
-    from gateway.session_finite import finite_turn_required
-    finite = finite_turn_required()
-    if finite is True or (finite is None and session_context.get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1"):
-        return False
-    if not supports_process_notifications() or is_delegated_child_context():
+    if not supports_process_notifications(require_later_turn=True) or is_delegated_child_context():
         return False
     # ``off`` drains the completion but never starts the agent turn (CLI, TUI and gateway alike). The
     # gateway also honours the HERMES_BACKGROUND_NOTIFICATIONS override; either one saying off is off.

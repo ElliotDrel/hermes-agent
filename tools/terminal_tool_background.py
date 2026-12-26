@@ -259,6 +259,9 @@ def _arm_completion(process_registry, session, session_key, receipt: dict) -> bo
     process_registry.arm_completion_notice(session)
     if session.watcher_platform:
         _register_completion_watcher(process_registry, session, session_key)
+    if not session.exited:
+        # Startup checkpointed before the notification flag and watcher route were known.
+        process_registry._write_checkpoint()
     receipt["notify_on_complete"] = session.notify_on_complete
     surface = should_surface_notification({"owner_task_id": session.owner_task_id, "task_id": session.task_id})
     if is_delegated_child_context():
