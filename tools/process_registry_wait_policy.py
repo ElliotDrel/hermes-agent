@@ -20,7 +20,6 @@ import threading
 
 from gateway import session_context
 from gateway.session_finite import finite_turn_required
-from hermes_cli.quiet_single_query import quiet_completion_drain
 from tools.environments.sandbox_scope import hosted_scope
 
 logger = logging.getLogger(__name__)
@@ -81,12 +80,12 @@ def supports_process_notifications(*, require_later_turn: bool = False) -> bool:
     if not session_context.async_delivery_supported() or hosted_scope() is not None:
         return False
     finite = finite_turn_required()
-    if finite is not None:
-        return not finite  # An admitted turn overrides the daemon's inherited CLI marker.
-    if session_context.get_session_env("HERMES_SINGLE_QUERY_SESSION") == "1":
-        # Quiet CLI drains explicit notices within a bounded linger, with no guarantee after it.
-        return not require_later_turn and quiet_completion_drain.get()
-    return True
+    if finite is True:
+        # The gateway saves a late completion on the closed local session without waking the CLI.
+        return (not require_later_turn and session_context.get_session_env("HERMES_SESSION_PLATFORM") == "local"
+                and bool(session_context.bound_session_key()))
+    # An admitted interactive turn overrides the daemon's inherited CLI marker.
+    return finite is False or session_context.get_session_env("HERMES_SINGLE_QUERY_SESSION") != "1"
 
 
 def _can_deliver_completion() -> bool:

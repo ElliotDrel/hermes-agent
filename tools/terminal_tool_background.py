@@ -12,6 +12,7 @@ from typing import Any, List, Optional
 
 from agent.delegation_context import is_delegated_child_context
 from gateway.session_context import get_session_env
+from gateway.session_finite import finite_turn_required
 from tools.process_registry_notifications import should_surface_notification
 from tools.process_registry_wait_policy import supports_process_notifications
 
@@ -59,10 +60,8 @@ _AUTO_BACKGROUND_NOTE = (
 )
 
 _ASYNC_UNSUPPORTED_NOTE = (
-    'notify_on_complete / watch_patterns are not available in this session — it cannot receive '
-    'an async completion after the turn ends (a one-shot runner such as `hermes -z`, a /bg '
-    'background task, a cron job, a Kanban worker, a hosted agent, or a stateless HTTP endpoint). The process is running in the '
-    "background; retrieve its result with process_manage(action='poll') or process_manage(action='wait')."
+    "This session cannot deliver the requested notification. The process is running in the "
+    "background. Retrieve its result with process_manage(action='poll') or process_manage(action='wait')."
 )
 
 # proc_session attribute -> HERMES_SESSION_* env var carrying it.
@@ -110,12 +109,10 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
 
 
 def _apply_async_support(proc_session, result_data, notify_on_complete, watch_patterns):
-    """Finite sessions (stateless HTTP, one-shot Kanban workers) can't route a
-    completion back after the turn ends: drop the flags and tell the agent to
-    poll. Otherwise stamp gateway routing. Returns (notify, watch_patterns)."""
+    """Stamp a supported route. A session note can carry an exit, not live progress."""
     if not (notify_on_complete or watch_patterns):
         return notify_on_complete, watch_patterns
-    if supports_process_notifications():
+    if supports_process_notifications(require_later_turn=not notify_on_complete):
         _stamp_gateway_routing(proc_session, get_session_env)
         return notify_on_complete, watch_patterns
     result_data["notify_on_complete"] = False
@@ -220,7 +217,9 @@ def spawn_background_process(
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
             surface = _arm_completion(process_registry, proc_session, session_key, result_data)
-            if heartbeat_seconds and surface:
+            if heartbeat_seconds and "completion_delivery" in result_data:
+                result_data["heartbeat_ignored"] = "A one-shot session saves the completion only."
+            elif heartbeat_seconds and surface:
                 # Heartbeats ride the same delivery path as the completion notice, so they are
                 # only armed where that notice can actually reach the agent.
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
@@ -264,6 +263,11 @@ def _arm_completion(process_registry, session, session_key, receipt: dict) -> bo
         process_registry._write_checkpoint()
     receipt["notify_on_complete"] = session.notify_on_complete
     surface = should_surface_notification({"owner_task_id": session.owner_task_id, "task_id": session.task_id})
+    if surface and finite_turn_required():
+        receipt["completion_delivery"] = (
+            "After the CLI exits, a late completion is saved as a session note without starting a new turn. "
+            "If you need the result now, use process_manage wait or poll before ending this turn."
+        )
     if is_delegated_child_context():
         receipt["notification_suppressed"] = not surface
         receipt["subagent_note"] = (

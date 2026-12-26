@@ -17,11 +17,7 @@ import subprocess
 import sys
 import threading
 import time
-from contextvars import ContextVar
 from typing import Any, Callable, MutableMapping
-
-# Only this one-shot runner drains owned completions into follow-up turns.
-quiet_completion_drain = ContextVar("quiet_completion_drain", default=False)
 
 # Nested A→B→C is one extra turn; this caps a runaway message_agent chain.
 _MAX_QUIET_NOTIFY_ROUNDS = 8
@@ -165,11 +161,9 @@ def bind_quiet_session_key(session_id: str):
     from tools.approval_context import reset_current_session_key, set_current_session_key
 
     token = set_current_session_key(session_id or "default")
-    drain = quiet_completion_drain.set(True)
     try:
         yield
     finally:
-        quiet_completion_drain.reset(drain)
         reset_current_session_key(token)
 
 
