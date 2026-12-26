@@ -112,7 +112,7 @@ def ensure_backup(root: Path, target: str, *, mode: str = "git") -> None:
         from hermes_cli.update_protection.archive import capture
         if refused := pause_at_commit_point():
             raise OSError(refused)
-        _source_backup = capture()
+        _source_backup = capture(checkout=root)
     if _pause_token is not None and _pause_token.get("backup_target") != target:
         from hermes_cli.update_pause_record import stamp_tree, write
         from hermes_cli.update_protection.archive import save_recovery

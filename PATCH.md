@@ -45,10 +45,17 @@ Review `verification.txt` privately and reconcile any discrepancy. Retry the sam
 command to complete verification without fetching a new revision or replacing
 the ZIP. A source retry on the unchanged original baseline settles only that
 checkout. A staged retry after promotion requires proof of completed publication.
-Unrelated commands leave the verification hold alone. Refresh the generated
-launch files and bootstrap cache only after the data check.
+Unrelated commands leave the verification hold alone. Gateway startup checks
+the pause and staged markers before launch preparation, including logon tasks.
+A verified staged rollback releases the hold before restarting the old gateway.
+The next attempt captures the new state and keeps the previous archive.
+Refresh the gateway launch files and bootstrap cache only after the data check.
+For shared `bin` commands, require ownership by this checkout before and after
+publication. Other files in that directory remain protected.
 The live PID and exact revision are checked separately
-after launch. ZIP installs obtain their commit from the downloaded archive.
+after launch. The main-only ZIP fallback stamps the archive commit after the
+swap and carries it through maintenance. A missing or mismatched stamp requires
+manual review before recovery.
 Holder and metadata checks cannot lock out an independent writer after the final check. Windows requires Python 3.13+ for private directories.
 
 Before first deployment, stop all writers and independently verify a full

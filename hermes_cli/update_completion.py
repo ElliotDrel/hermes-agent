@@ -425,6 +425,7 @@ def _complete_selected(request: dict) -> bool:
         refresh_launch_files()
         _resume_paused_before_build(request)
 
+    archive_commit = request.get("expected_sha") if request.get("apply_mode") == "zip" else None
     try:
         runtime_safe = complete_source_checkout(
             root, desktop=request["desktop"], assume_yes=request["assume_yes"],
@@ -432,7 +433,8 @@ def _complete_selected(request: dict) -> bool:
             pre_update_version=request["pre_update_version"],
             completion_message=request.get("completion_message"),
             announce=None if request.get("completion_message") else "\n✓ Code updated!",
-            followups=followups, after_dependencies=None if request.get("backup") else prepare_gateways)
+            followups=followups, after_dependencies=None if request.get("backup") else prepare_gateways,
+            archive_commit=archive_commit)
     except (Exception, SystemExit) as exc:  # health: allow BLE001 -- e.g. the shared update lock refused the tail
         reason = str(exc) or type(exc).__name__
         # The tail's steps catch their own failures, so a raise here means the build never ran.
@@ -443,11 +445,8 @@ def _complete_selected(request: dict) -> bool:
         from hermes_cli.update_protection.archive import verify_data
         if any(step in {"maintenance", "completion", "config_migration", "profile_sync"} for step, _ in followups):
             raise OSError("Maintenance incomplete before verification")
-        if request.get("apply_mode") == "zip":
-            from hermes_cli.source_stamp import write_source_stamp
-            if not request.get("expected_sha"):
-                raise ValueError("Missing ZIP commit identity")
-            write_source_stamp(root, archive_commit=request["expected_sha"])
+        if request.get("apply_mode") == "zip" and not archive_commit:
+            raise ValueError("Missing ZIP commit identity")
         verify_data(saved)
         token = request.get("windows_resume")
         if token and token.get("unverified_backup"):

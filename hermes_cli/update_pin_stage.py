@@ -24,7 +24,6 @@ from hermes_cli.update_pin_stage_recovery import (
 )
 from hermes_constants import get_hermes_home
 from hermes_platform.host import is_elevated as _is_elevated
-from utils import atomic_json_write
 
 MODULE = "hermes_cli.update_pin_stage"
 
@@ -144,11 +143,12 @@ def stage(root: Path, sha: str, branch: str = "live") -> dict:
             "root": str(root), "candidate": str(candidate), "home": str(get_hermes_home().resolve()),
             "previous_sha": _git(root, "rev-parse", "HEAD"),
             "features": features, "features_source": features_source}
+    from utils import atomic_json_write
     atomic_json_write(pending_path(root), data)
     return data
 
 
-def load_pending(root: Path, token: str | None = None) -> dict | None:
+def _pending_data(root: Path) -> dict | None:
     path = _marker(root)
     if not path.exists():
         return None
@@ -156,6 +156,13 @@ def load_pending(root: Path, token: str | None = None) -> dict | None:
     if not isinstance(data, dict) or not all(isinstance(data.get(key), str) for key in
             ("token", "sha", "root", "candidate", "home", "previous_sha")):
         raise ValueError("Malformed staged candidate marker; gateway unchanged.")
+    return data
+
+
+def load_pending(root: Path, token: str | None = None) -> dict | None:
+    data = _pending_data(root)
+    if data is None:
+        return None
     expected = root.parent / f".{root.name}.candidate-{data['token']}"
     if (data.get("schema") != 1 or data.get("root") != str(root.resolve())
             or data.get("candidate") != str(expected.resolve())
@@ -252,28 +259,41 @@ def activate(root: Path, token: str) -> dict:
     previous = root.parent / f".{root.name}.previous-{token}"
     if previous.exists():
         raise ValueError(f"Retained previous installation already exists: {previous}")
+    from utils import atomic_json_write
     from hermes_cli.update_protection.archive import capture, load_recovery, save_recovery
     if "unverified_backup" in data:
         saved = load_recovery(data, root, data["sha"], untouched=True)["backup"]
     else:
-        saved = capture()
+        saved = capture(checkout=root)
     # A full archive can take minutes. Recheck both generations and ownership before renaming.
     _require_owner(root)
     _validate(root, data)
     if get_running_pid() or _detect_venv_python_processes(project_root=root):
         raise GatewayStillRunning("A gateway or environment holder appeared during the backup.")
-    # Leave the current directory outside BOTH rename targets on Windows.
     if "unverified_backup" not in data:
         data.update(unverified_backup=saved["id"], recovery_digest=save_recovery(saved, root, data["sha"]))
         atomic_json_write(_marker(root), data, fsync_dir=True)
-    os.chdir(root.parent)
-    rename_with_retry(root, previous)
+
+    def release_rollback() -> None:
+        # Only a proved rollback may start the original gateway and invalidate this baseline.
+        _validate(root, data)
+        data.pop("unverified_backup")
+        data.pop("recovery_digest")
+        atomic_json_write(_marker(root), data, fsync_dir=True)
+
+    # Leave the current directory outside BOTH rename targets on Windows.
+    try:
+        os.chdir(root.parent)
+        rename_with_retry(root, previous)
+    except OSError:
+        release_rollback()
+        raise
     try:
         rename_with_retry(candidate, root)
     except OSError:
         rename_with_retry(previous, root)
+        release_rollback()
         raise
-    data["previous"] = str(previous)
     try:
         probe(root)
         # Dependencies are published only after the cheap relocation probe. A sync that
@@ -285,7 +305,9 @@ def activate(root: Path, token: str) -> dict:
         rename_with_retry(previous, root)
         if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == SYNC_COMMITTED_EXIT:
             _restore_pm_state(root, candidate, exc)
+        release_rollback()
         raise
+    data["previous"] = str(previous)
     data["installed"] = True
     atomic_json_write(_marker(root), data, fsync_dir=True)
     return {**data, "backup": saved}
@@ -336,7 +358,7 @@ def run_stage_command(args, root: Path) -> None:
             if held and (held.get("installed") or not Path(held["candidate"]).is_dir()):
                 data = _retry_activation(root, held, args.activate_stage)
             else:
-                promoted = held is not None
+                promoted = False
                 data = activate(root, args.activate_stage)
                 promoted = True
             record_step("activate", True, f"previous_sha={data['previous_sha']}; target_sha={data['sha']}; previous={data['previous']}")
@@ -367,7 +389,7 @@ def run_stage_command(args, root: Path) -> None:
         # its native start rather than strand the gateway after the manual drain.
         # An elevated refusal must not start the old gateway from the elevated token it refused.
         if (not args.stage and not promoted and not isinstance(exc, ElevatedSession)
-                and not ((pending := _held_activation(root)) and not Path(pending["candidate"]).is_dir())):
+                and not _held_activation(root)):
             # The watcher fires at its drain deadline even if the gateway is still exiting.
             recover_gateway(root, wait_s=GATEWAY_EXIT_WAIT_S if isinstance(exc, GatewayStillRunning) else 0.0)
         finalize_update_receipt("failed")

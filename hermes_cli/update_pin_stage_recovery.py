@@ -23,8 +23,7 @@ class GatewayStillRunning(ValueError):
 def consume_marker(path: Path, *, attempts: int = 5, delay: float = 0.2) -> bool:
     """Remove the pending marker; tolerate a missing file and a briefly locked one (Windows).
 
-    Returns False when it is still present. A leftover marker is harmless once its
-    candidate directory is gone: ``restart_candidate`` clears it explicitly.
+    A False result keeps promotion on hold until activation can verify and retire the marker.
     """
     for attempt in range(attempts):
         try:

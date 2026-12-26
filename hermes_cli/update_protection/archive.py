@@ -194,7 +194,24 @@ def _config_migration(zf: ZipFile, name: str, path: Path) -> bool:
     return preserved(expected, after)
 
 
-def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tuple[str, ...] = ()) -> None:
+def _owned_launchers(root: Path, checkout: Path) -> set[str]:
+    """Only shared commands that demonstrably launch this installation."""
+    from hermes_cli import _launchers
+
+    owned = set()
+    for name in _launchers.ENTRY_POINTS:
+        if os.name == "nt":
+            for suffix in (".exe", ".cmd"):
+                path = root / "bin" / (name + suffix)
+                if path.is_file() and _launchers._launcher_checkout(path) == checkout:
+                    owned.add(f"bin/{path.name}")
+        elif _launchers._owns_launcher(root / "bin" / name, checkout):
+            owned.add(f"bin/{name}")
+    return owned
+
+
+def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tuple[str, ...] = (),
+             launchers: frozenset[str] = frozenset()) -> None:
     with ZipFile(archive) as zf:
         names = set(zf.namelist())
         if not names or len(names) != len(zf.infolist()) or (exact and names != files.keys()):
@@ -203,7 +220,7 @@ def _compare(archive: Path, files: dict[str, Path], *, exact: bool, updated: tup
             if name.endswith(_DATABASES) and not backup.verify_sqlite_integrity(files[name], max_bytes=0)["valid"]:
                 raise ValueError(f"New database failed integrity check: {name}")
         for name in names:
-            if not exact and (_volatile(name) or (name.startswith(updated) and not name.endswith(_DATABASES))):
+            if not exact and (name in launchers or _volatile(name) or (name.startswith(updated) and not name.endswith(_DATABASES))):
                 continue
             path = files[name]
             parts = Path(name).parts
@@ -239,7 +256,7 @@ def _failure(directory: Path | None, phase: str, error: BaseException) -> OSErro
     return OSError(message)
 
 
-def capture() -> dict[str, str]:
+def capture(*, checkout: Path | None = None) -> dict[str, str]:
     """Return only JSON-safe identity data for the fresh interpreter."""
     archive = None
     try:
@@ -258,6 +275,8 @@ def capture() -> dict[str, str]:
             _require_idle(files)
             before = _fingerprint(files)
             bundled = _bundled(root, promoted=False)
+            checkout = (checkout or Path(__file__).parents[2]).resolve()
+            launchers = _owned_launchers(root, checkout)
             sizes = [p.stat().st_size for p in files.values()]
             if not sizes or shutil.disk_usage(archive.parent).free < sum(sizes) + max(sizes):
                 raise OSError("Empty home or insufficient backup space")
@@ -279,7 +298,7 @@ def capture() -> dict[str, str]:
     update_receipt.record_step("pre_update_backup", True, archive.parent.name)
     print(f"Verified private backup ID: {archive.parent.name}")
     return {"home": str(active), "root": str(root), "id": archive.parent.name, "sha256": digest,
-            "bundled": json.dumps(bundled)}
+            "bundled": json.dumps(bundled), "checkout": str(checkout), "launchers": json.dumps(sorted(launchers))}
 
 
 def _private_directory(backup_id: str) -> Path:
@@ -336,8 +355,10 @@ RECOVERY_HELP = (
 
 
 def load_recovery(record: dict, checkout: Path, head: str | None, *, idle: bool = True, untouched: bool = False) -> dict:
+    directory = None
     try:
         path = _recovery_path(record["unverified_backup"], head)
+        directory = path.parent
         content = path.read_bytes()
         if hashlib.sha256(content).hexdigest() != record["recovery_digest"]:
             raise ValueError("Recovery record changed")
@@ -352,8 +373,8 @@ def load_recovery(record: dict, checkout: Path, head: str | None, *, idle: bool 
             if untouched:
                 _compare(archive, files, exact=False)
         return data
-    except (Exception, SystemExit):
-        raise OSError(RECOVERY_HELP) from None
+    except (Exception, SystemExit) as exc:
+        raise _failure(directory, "post_update_integrity", exc) from None
 
 
 def _wait_gateway(home: Path, sha: str, timeout: float = 15) -> None:
@@ -400,7 +421,12 @@ def verify_data(saved: dict[str, str]) -> None:
         updated = tuple(before[key][0] for key in before.keys() & current.keys()
                         if tuple(before[key]) != current[key]
                         and (before[key][0] == current[key][0] or not (root / before[key][0]).exists()))
-        _compare(archive, files, exact=False, updated=updated)
+        owned = _owned_launchers(root, Path(saved["checkout"])) if "launchers" in saved else set()
+        # Windows can retire a distlib executable in favor of the generated cmd fallback.
+        launchers = frozenset(name for name in json.loads(saved.get("launchers", "[]"))
+                              if name in owned or (name not in files and name.endswith(".exe")
+                                                   and name[:-4] + ".cmd" in owned))
+        _compare(archive, files, exact=False, updated=updated, launchers=launchers)
         _require_idle(files)
     except (Exception, SystemExit) as exc:
         raise _failure(directory, "post_update_integrity", exc) from None

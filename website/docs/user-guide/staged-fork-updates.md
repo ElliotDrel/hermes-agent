@@ -29,7 +29,10 @@ path, in the promoted candidate's fresh interpreter, with the same explicit sync
 `hermes update` runs (`pm.sync_venv`, then superseded-generation collection and
 launcher publication). That sync commits nothing
 when it fails, so promotion/probe/sync failures roll the trees back and attempt a
-native recovery start. Plugin dependencies are resolved by
+native recovery start. Once the original checkout and any necessary dependency
+rollback are verified, the updater clears the verification hold before that
+start. The next activation captures a fresh backup including intervening
+writes. The earlier ZIP is retained. Plugin dependencies are resolved by
 PM from the profile's discovered plugins; a conflict fails the sync, never
 disables a plugin.
 
@@ -38,7 +41,9 @@ keep both trees, the marker and the private archive intact. Review `verification
 and reconcile any discrepancies privately. Retry the same activation token from outside
 both trees using the candidate interpreter before promotion or the installed interpreter
 after promotion. A missing publication receipt or changed revision blocks the retry.
-Only successful verification releases the marker and permits native launch. A
+After promotion, a locked marker keeps the gateway stopped even if comparison
+succeeded. Retry activation once the marker can be removed. The retry checks
+the original archive again before permitting launch. A
 fresh promoted interpreter polls stable process-table readiness plus matching live
 PID/exact `code_sha`, including delayed status writes. Native Windows start/stop can
 return zero after printed failure: exit status alone is not readiness or proof of
