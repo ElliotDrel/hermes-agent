@@ -56,7 +56,11 @@ async def admit_message(authority, event):
             _clear_waiting(authority, event)
         if exc.reason == 'stale_generation' and exc.field == 'route':
             return None  # a later /stop or /new of the chat fenced it, as main cancels a queued row
-        if exc.reason == 'invalid_params' and exc.field:
+        if exc.reason == 'invalid_params' and exc.field == 'media_capture':
+            # Native capture can refuse a missing file or the combined size of an otherwise valid batch.
+            return ("Hermes couldn’t save all the attachments. Nothing in this group was processed. "
+                    "Please resend everything, including any accompanying messages, using smaller files if needed.")
+        if exc.reason == 'invalid_params':
             # Refused before commit (_validate_native): a refusal notice instead of a generic turn error.
             # The reply reaches the whole chat, so only content clauses are named; trust and provenance
             # clauses (and any new one) stay generic, and gateway.log keeps the clause (``_refuse``).

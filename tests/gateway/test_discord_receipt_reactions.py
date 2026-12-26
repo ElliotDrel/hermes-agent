@@ -103,6 +103,32 @@ IDS = list(range(2001, 2009))  # a caption image plus seven image messages
 
 
 @pytest.mark.asyncio
+async def test_idle_discord_batch_splits_only_on_conflicting_quotes(tmp_path):
+    from gateway.platforms.base import _reply_anchor_for_event
+
+    board = Board()
+    adapter = _adapter(board)
+    adapter._text_batch_delay_seconds = 0.01
+    dispatched = []
+
+    async def dispatch(event):
+        dispatched.append(event)
+
+    adapter._dispatch_text_batch = dispatch
+    for mid, target, quote in [(1, None, None), (2, 'x', 'quoted x'), (3, 'image', None), (4, 'y', 'quoted y')]:
+        event = _event(adapter, board, tmp_path, mid, f'text {mid}')
+        event.reply_to_message_id, event.reply_to_text = target, quote
+        adapter._enqueue_text_event(event)
+    await async_wait_until(lambda: len(dispatched) == 2, timeout=5, what='both Discord batches')
+    first, second = dispatched
+    assert (first.message_ids(), first.reply_to_message_id, first.reply_to_text) == (['1', '2', '3'], 'x', 'quoted x')
+    assert (second.message_ids(), second.reply_to_message_id, second.reply_to_text) == (['4'], 'y', 'quoted y')
+    assert _reply_anchor_for_event(first) == '3'
+    first.reply_anchor_override = 'chosen'
+    assert _reply_anchor_for_event(first) == 'chosen'
+
+
+@pytest.mark.asyncio
 async def test_busy_burst_shares_number_and_keeps_identity(monkeypatch, tmp_path):
     from gateway.platforms.base import _reply_anchor_for_event
     from gateway.run import GatewayRunner
@@ -217,6 +243,65 @@ async def test_idle_turn_end_waits_for_a_reserved_download_then_starts_the_whole
     assert time.monotonic() - started < 30, 'the batch waited out its window'
     assert turns[1]['ids'] == ['3001', '3002'] and turns[1]['marks'] == {3001: set(), 3002: set()}
     await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turn closed')
+    await asyncio.to_thread(authority.db.close)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case,messages,batches', [
+    # (id, replied-to message, fate of its download); batches: (ids, quote)
+    ('split', [(5001, None, 'ready'), (5002, 'x', 'slow'), (5003, 'y', 'ready'), (5004, None, 'ready')],
+     [(['5001', '5002'], 'x'), (['5003', '5004'], 'y')]),
+    ('dropped', [(5001, 'x', 'dropped'), (5002, None, 'ready'), (5003, 'y', 'ready')], [(['5002', '5003'], 'y')]),
+])
+async def test_replies_to_different_messages_split_the_batch_on_receipt(monkeypatch, tmp_path, case, messages, batches):
+    """A turn has room for one quote. The batch is chosen (and numbered) on receipt, before a reply's
+    download ends, so the quote must count from then; a dropped reply no longer holds the batch's quote."""
+    from gateway.session_results import execution_result
+    import gateway.session as gateway_session
+
+    monkeypatch.setattr(gateway_session, '_discord_tools_loaded', lambda: True)
+    board = Board()
+    runner, adapter, authority = await _owner(monkeypatch, tmp_path, board)
+    adapter._busy_text_debounce_seconds, adapter._busy_text_hard_cap_seconds = 30, 3600
+    running, finish, turns = asyncio.Event(), asyncio.Event(), []
+
+    async def turn(event, source, quick_key, run_generation):
+        turns.append((event.message_ids(), event.reply_to_message_id, event.reply_to_text))
+        if event.text == 'A':
+            running.set()
+            await finish.wait()
+        execution_result.get()['result'] = {'final_response': 'ok', 'messages': []}
+        return 'ok'
+    monkeypatch.setattr(runner, '_handle_message_with_agent', turn)
+    await (await _receive(adapter, _event(adapter, board, tmp_path, 5000, 'A')))
+    await asyncio.wait_for(running.wait(), 10)
+
+    slow, callers = [], []
+    for mid, target, fate in messages:
+        event = _event(adapter, board, tmp_path, mid, f'text {mid}', photo=fate != 'ready')
+        if target:
+            event.reply_to_message_id, event.reply_to_text = target, f'quoted {target}'
+            event.raw_message.reference = SimpleNamespace(
+                message_id=target, resolved=SimpleNamespace(content=f'quoted {target}', author=None))
+        if fate == 'ready':
+            callers.append(await _receive(adapter, event))
+            continue
+        adapter._acknowledge_receipt(event.raw_message, event.source)  # its download is still running
+        if fate == 'dropped':
+            adapter.on_messages_dropped(event.source, [str(mid)])
+        else:
+            slow.append(event)
+    await adapter.flush_reactions()
+    for i, (ids, _) in enumerate(batches):
+        for mid in ids:
+            assert board.shown[int(mid)] & set(N) == {N[i]}, mid
+
+    finish.set()
+    callers += [asyncio.create_task(adapter.handle_message(event)) for event in slow]
+    await asyncio.wait_for(asyncio.gather(*callers), 10)
+    await async_wait_until(lambda: len(turns) == 1 + len(batches), timeout=10, what='every batch ran')
+    assert turns[1:] == [(ids, target, f'quoted {target}') for ids, target in batches]
+    await async_wait_until(lambda: not adapter._background_tasks, timeout=10, what='turns closed')
     await asyncio.to_thread(authority.db.close)
 
 
