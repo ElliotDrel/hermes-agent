@@ -110,14 +110,12 @@ def resolve_local_schema_ref(schema: Any, root_schema: Any, seen_refs: set[str] 
 def unrename_tool_args(params_schema: Any, args: Any, root_schema: Any = None) -> Any:
     """Map sanitized keys in model-emitted args back to wire names. ``params_schema`` is the
     ORIGINAL registry schema; recurses into objects/array items, following local ``$ref``s
-    (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through. A root
-    union's inline fields are projected first, matching what the model was shown."""
+    (the sanitizer renames keys inside ``$defs`` too); unknown keys pass through."""
+    root = params_schema if root_schema is None else root_schema
     if root_schema is None and isinstance(params_schema, dict):
-        # Refs still resolve against the projected root; only the exposed root is walked
-        # without its union keys, since those branches are no longer visible to the model.
-        root_schema = _preserve_root_union_properties(params_schema)
-        params_schema = {k: v for k, v in root_schema.items() if k not in _UNION_KEYS}
-    return _unrename_args(params_schema, args, params_schema if root_schema is None else root_schema)
+        # The model only sees nested alternatives. Keep the original document for refs.
+        params_schema = {k: v for k, v in params_schema.items() if k not in _UNION_KEYS}
+    return _unrename_args(params_schema, args, root)
 
 
 def _branch_contradicts(schema: Any, value: Any) -> bool:
@@ -261,13 +259,16 @@ def _sanitize_single_tool(tool: dict) -> dict:
         fn["parameters"] = _empty_object()
         return out
     name = fn.get("name", "<tool>")
-    top = _normalize_schema_node(_preserve_root_union_properties(params), path=name)
+    top = _sanitize_node(params, path=name)
     top = top if isinstance(top, dict) else {}  # guarantee an object with properties on top
     top["type"] = "object"
     if not isinstance(top.get("properties"), dict):
         top["properties"] = {}
     if not isinstance(top.get("required"), list):
         top["required"] = []
+    # The recursive pass only handles array-form ``type: [X, "null"]``; collapse anyOf unions
+    # here, keeping ``nullable: true`` so ``tools.arg_coercion._schema_allows_null`` still coerces.
+    top = strip_nullable_unions(top, keep_nullable_hint=True)
     top = _strip_top_level_combinators(top, path=name)
     fn["parameters"] = _strip_ref_siblings(top)
     return out
@@ -288,74 +289,10 @@ def _strip_ref_siblings(node: Any) -> Any:
 _TOP_LEVEL_FORBIDDEN_KEYS = ("allOf", "anyOf", "oneOf", "enum", "not")
 
 
-def _preserve_root_union_properties(params: dict) -> dict:
-    """Expose inline root-union fields before strict-backend combinator removal.
-    This is a permissive model hint, not a replacement for server-side validation."""
-    if not any(isinstance(params.get(key), list) and params[key] for key in _UNION_KEYS):
-        return params  # nothing to project; keep root refs like ``#/properties/x/...`` intact
-    out = dict(params)
-    root_props = params.get("properties")
-    # Normalize fragments before deriving types, without renaming their wire keys
-    # or pruning root requirements before the branch fields have been projected.
-    properties = {name: _normalize_schema_node(schema, "<projection>", rename_properties=False)
-                  for name, schema in root_props.items()} if isinstance(root_props, dict) else {}
-    root_required = params.get("required")
-    required = list(root_required) if isinstance(root_required, list) else []
-    if isinstance(root_props, dict):
-        required.extend(name for name, schema in root_props.items()
-                        if isinstance(schema, dict) and schema.get("required") is True
-                        and name not in required)
-    for key in _UNION_KEYS:
-        variants = params.get(key)
-        if not isinstance(variants, list) or not variants:
-            continue
-        alternatives: dict[str, list] = {}
-        common_required: set[str] | None = None
-        for branch in variants:
-            branch = resolve_local_schema_ref(branch, params)  # a ``$ref`` branch owns the target's fields
-            branch_props = branch.get("properties", {}) if isinstance(branch, dict) else {}
-            branch_props = branch_props if isinstance(branch_props, dict) else {}
-            branch_required = branch.get("required", []) if isinstance(branch, dict) else []
-            names = {name for name in branch_required if isinstance(name, str)} \
-                if isinstance(branch_required, list) else set()
-            names.update(name for name, schema in branch_props.items()
-                         if isinstance(schema, dict) and schema.get("required") is True)
-            common_required = names if common_required is None else common_required & names
-            for name, schema in branch_props.items():
-                # Branch-local legacy flags must not become unconditional root requirements.
-                if isinstance(schema, dict) and isinstance(schema.get("required"), bool):
-                    schema = {k: v for k, v in schema.items() if k != "required"}
-                schema = _normalize_schema_node(schema, "<projection>", rename_properties=False)
-                choices = alternatives.setdefault(name, [])
-                if schema not in choices:
-                    choices.append(schema)
-        for name, choices in alternatives.items():
-            # Root properties constrain every branch and must not be weakened.
-            if name not in properties:
-                projected: Any = choices[0] if len(choices) == 1 else {"anyOf": choices}
-                if len(choices) > 1:
-                    kind = choices[0].get("type") if isinstance(choices[0], dict) else None
-                    if isinstance(kind, str) and kind in _BARE_TYPE_NAMES and all(
-                            isinstance(choice, dict) and choice.get("type") == kind
-                            for choice in choices):
-                        # Keep every alternative's constraints; only the explicit
-                        # unanimous type is also safe for existing scalar coercion.
-                        projected["type"] = kind
-                        if any(choice.get("nullable") is True for choice in choices):
-                            projected["nullable"] = True
-                properties[name] = projected
-        # Keep deterministic property order; a branch-only requirement is not global.
-        required.extend(name for name in properties
-                        if name in (common_required or ()) and name not in required)
-    if properties:
-        out["properties"] = properties
-        out["required"] = required
-    return out
-
-
 def _strip_top_level_combinators(params: dict, *, path: str = "<tool>") -> dict:
-    """Drop root combinators after preserving inline union fields for strict backends.
-    Nested combinators stay intact; handlers still validate the original constraints."""
+    """Drop combinators from the TOP level only (Codex rejects them there). They are usually
+    conditional-required hints, so validity is unchanged (handlers re-validate); nested ones
+    stay."""
     if not isinstance(params, dict):
         return params
     out = dict(params)
@@ -471,13 +408,12 @@ def _normalize_type_array(value: list, out: dict) -> None:
         out.setdefault("nullable", True)
 
 
-def _normalize_schema_node(node: Any, path: str, *, rename_properties: bool = True) -> Any:
-    """Share the model's fragment normalization without necessarily renaming wire keys."""
-    node = _sanitize_node(node, path, rename_properties=rename_properties)
-    return _strip_ref_siblings(strip_nullable_unions(node, keep_nullable_hint=True))
+def _normalize_schema_node(node: Any, path: str) -> Any:
+    """Match the model's property names and nullable hints when checking branch evidence."""
+    return _strip_ref_siblings(strip_nullable_unions(_sanitize_node(node, path)))
 
 
-def _sanitize_node(node: Any, path: str, *, rename_properties: bool = True) -> Any:
+def _sanitize_node(node: Any, path: str) -> Any:
     """Recursively sanitize a JSON-Schema fragment: bare-string schemas → ``{"type": <value>}``
     (unknown strings → permissive object); object nodes gain ``properties: {}``; ``type`` arrays
     are normalized; property keys are renamed to the provider-safe pattern and ``required``
@@ -497,14 +433,13 @@ def _sanitize_node(node: Any, path: str, *, rename_properties: bool = True) -> A
                      "with empty object schema", path, node)
         return _empty_object()
     if isinstance(node, list):
-        return [_sanitize_node(item, f"{path}[{i}]", rename_properties=rename_properties)
-                for i, item in enumerate(node)]
+        return [_sanitize_node(item, f"{path}[{i}]") for i, item in enumerate(node)]
     if not isinstance(node, dict):
         return node
     # Renames computed up front so ``required`` remaps even when it precedes ``properties``.
     props_in = node.get("properties")
     prop_renames = (_rename_property_keys(props_in, f"{path}.properties")
-                    if rename_properties and isinstance(props_in, dict) else {})
+                    if isinstance(props_in, dict) else {})
     out: dict = {}
     for key, value in node.items():
         # JSON Schema ``type`` arrays (e.g. ``["number", "string"]``, common in MCP tool schemas) are
@@ -522,16 +457,14 @@ def _sanitize_node(node: Any, path: str, *, rename_properties: bool = True) -> A
         elif key in _SCHEMA_MAP_KEYS and isinstance(value, dict):
             renames = prop_renames if key == "properties" else {}
             out[key] = {
-                renames.get(k, k): _sanitize_node(v, f"{path}.{key}.{renames.get(k, k)}",
-                                                rename_properties=rename_properties)
+                renames.get(k, k): _sanitize_node(v, f"{path}.{key}.{renames.get(k, k)}")
                 for k, v in value.items()}
         elif key == "dependencies" and isinstance(value, dict):
-            out[key] = {k: _sanitize_node(v, f"{path}.{key}.{k}", rename_properties=rename_properties) if isinstance(v, dict)
+            out[key] = {k: _sanitize_node(v, f"{path}.{key}.{k}") if isinstance(v, dict)
                         else copy.deepcopy(v) for k, v in value.items()}
         elif key in {"items", "additionalProperties"}:
             # Bool ``additionalProperties`` is valid; bool ``items`` is non-standard but preserved.
-            out[key] = value if isinstance(value, bool) else _sanitize_node(
-                value, f"{path}.{key}", rename_properties=rename_properties)
+            out[key] = value if isinstance(value, bool) else _sanitize_node(value, f"{path}.{key}")
         elif key in _NON_SCHEMA_LIST_KEYS:
             if key == "required" and isinstance(value, bool):
                 continue  # Legacy property flags are lifted by the parent below.
@@ -540,7 +473,7 @@ def _sanitize_node(node: Any, path: str, *, rename_properties: bool = True) -> A
             else:
                 out[key] = copy.deepcopy(value) if isinstance(value, (list, dict)) else value
         elif key in _SCHEMA_CHILD_KEYS:
-            out[key] = _sanitize_node(value, f"{path}.{key}", rename_properties=rename_properties)
+            out[key] = _sanitize_node(value, f"{path}.{key}")
         else:
             # Defaults, consts and extension metadata are literal data, not schemas.
             out[key] = copy.deepcopy(value)

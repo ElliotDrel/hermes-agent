@@ -1353,7 +1353,7 @@ _PROMOTED_NOTE_POLL_ONLY = (
 def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
     """Attach the foreground->background promotion note to a spawn result (unchanged on error). The
     note only promises a notification when intent is armed and current child policy allows delivery.
-    Finite sessions clear the flag; suppressed children retain intent for explicit handoff."""
+    A finite local session can save a note. Suppressed children retain intent for explicit handoff."""
     try:
         data = json.loads(result_json)
     except (TypeError, ValueError):
@@ -1366,6 +1366,11 @@ def _with_promoted_note(result_json: str, requested_timeout: int) -> str:
             "as a tracked background process. Do NOT re-run it. Child-owned notifications are currently "
             "suppressed; wait for the result with process_manage or explicitly hand the process to your "
             "parent before finishing. Notification intent remains armed for handoff."
+        )
+    elif data.get("completion_delivery"):
+        template = (
+            "Requested foreground timeout {requested}s exceeds the {cap}s cap, so this command was started "
+            "as a tracked background process. Do NOT re-run it."
         )
     else:
         template = _PROMOTED_NOTE if data.get("notify_on_complete") else _PROMOTED_NOTE_POLL_ONLY
@@ -1480,7 +1485,7 @@ def _run_foreground(
         return json.dumps({
             "output": result.get("output", ""), "exit_code": None, "error": None,
             "status": "yielded_to_background", "session_id": result["yielded_session_id"],
-            "pid": result.get("pid"), "notify_on_complete": True, "note": _YIELDED_NOTE,
+            "pid": result.get("pid"), "note": _YIELDED_NOTE, **result["notification_receipt"],
             **({"cwd_fallback": note} if (note := _cwd_fallback_note(result.get("cwd_fallback"))) else {}),
         }, ensure_ascii=False)
     if metered:

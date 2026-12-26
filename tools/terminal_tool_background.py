@@ -10,6 +10,12 @@ import logging
 import sys
 from typing import Any, List, Optional
 
+from agent.delegation_context import is_delegated_child_context
+from gateway.session_context import get_session_env
+from gateway.session_finite import finite_turn_required
+from tools.process_registry_notifications import should_surface_notification
+from tools.process_registry_wait_policy import supports_process_notifications
+
 logger = logging.getLogger("tools.terminal_tool")
 
 # A silent background process (no notify_on_complete / watch_patterns) is right
@@ -54,10 +60,8 @@ _AUTO_BACKGROUND_NOTE = (
 )
 
 _ASYNC_UNSUPPORTED_NOTE = (
-    'notify_on_complete / watch_patterns are not available in this session — it cannot receive '
-    'an async completion after the turn ends (a one-shot runner such as `hermes -z`, a /bg '
-    'background task, a cron job, a Kanban worker, a hosted agent, or a stateless HTTP endpoint). The process is running in the '
-    "background; retrieve its result with process_manage(action='poll') or process_manage(action='wait')."
+    "This session cannot deliver the requested notification. The process is running in the "
+    "background. Retrieve its result with process_manage(action='poll') or process_manage(action='wait')."
 )
 
 # proc_session attribute -> HERMES_SESSION_* env var carrying it.
@@ -105,17 +109,10 @@ def _spawn(process_registry, *, env, env_type, command, cwd, effective_task_id, 
 
 
 def _apply_async_support(proc_session, result_data, notify_on_complete, watch_patterns):
-    """Finite sessions (stateless HTTP, one-shot Kanban workers) can't route a
-    completion back after the turn ends: drop the flags and tell the agent to
-    poll. Otherwise stamp gateway routing. Returns (notify, watch_patterns)."""
+    """Stamp a supported route. A session note can carry an exit, not live progress."""
     if not (notify_on_complete or watch_patterns):
         return notify_on_complete, watch_patterns
-    from gateway.session_context import async_delivery_supported, get_session_env
-    from tools.environments.sandbox_scope import hosted_scope
-
-    # A hosted agent's process is invisible outside its scope, and no notification consumer binds
-    # that scope (the gateway watcher and every drain pass over it), so its notice could never land.
-    if async_delivery_supported() and hosted_scope() is None:
+    if supports_process_notifications(require_later_turn=not notify_on_complete):
         _stamp_gateway_routing(proc_session, get_session_env)
         return notify_on_complete, watch_patterns
     result_data["notify_on_complete"] = False
@@ -217,26 +214,12 @@ def spawn_background_process(
             logger.warning("background proc %s: %s", proc_session.id, conflict_note)
             result_data["watch_patterns_ignored"] = conflict_note
         if notify_on_complete:
-            proc_session.notify_on_complete = True
-            result_data["notify_on_complete"] = True
             if completion_output_chars:
                 proc_session.completion_output_chars = int(completion_output_chars)
-            from agent.delegation_context import is_delegated_child_context
-            from tools.process_registry_notifications import should_surface_notification
-            surface = should_surface_notification({
-                "owner_task_id": proc_session.owner_task_id, "task_id": proc_session.task_id,
-            })
-            if is_delegated_child_context():
-                # Keep notification intent armed for explicit handoff, but report
-                # the same live-owner policy the consumers actually enforce.
-                result_data["notification_suppressed"] = not surface
-                result_data["subagent_note"] = (
-                    "Notifications are currently suppressed by the child-process policy. "
-                    if not surface else "Notifications are enabled by the child-process policy. "
-                ) + _SUBAGENT_NOTIFY_NOTE
-            if proc_session.watcher_platform:
-                _register_completion_watcher(process_registry, proc_session, session_key)
-            if heartbeat_seconds and surface:
+            surface = _arm_completion(process_registry, proc_session, session_key, result_data)
+            if heartbeat_seconds and "completion_delivery" in result_data:
+                result_data["heartbeat_ignored"] = "A one-shot session saves the completion only."
+            elif heartbeat_seconds and surface:
                 # Heartbeats ride the same delivery path as the completion notice, so they are
                 # only armed where that notice can actually reach the agent.
                 result_data["heartbeat_seconds"] = process_registry.arm_heartbeat(proc_session, heartbeat_seconds)
@@ -265,10 +248,33 @@ _SUBAGENT_NOTIFY_NOTE = (
 
 _YIELDED_NOTE = (
     "The user sent a message while this command was running, so it was moved to the "
-    "background WITHOUT being killed and is still running. You will be notified when it "
-    "exits (notify_on_complete). Read the user's message and respond to it now; use "
+    "background WITHOUT being killed and is still running. Read the user's message and respond to it now; use "
     "process_manage(action='poll'|'wait'|'log', session_id=...) to check on this command."
 )
+
+
+def _arm_completion(process_registry, session, session_key, receipt: dict) -> bool:
+    """Arm once and report the watcher separately from the current owner's delivery policy."""
+    process_registry.arm_completion_notice(session)
+    if session.watcher_platform:
+        _register_completion_watcher(process_registry, session, session_key)
+    if not session.exited:
+        # Startup checkpointed before the notification flag and watcher route were known.
+        process_registry._write_checkpoint()
+    receipt["notify_on_complete"] = session.notify_on_complete
+    surface = should_surface_notification({"owner_task_id": session.owner_task_id, "task_id": session.task_id})
+    if surface and finite_turn_required():
+        receipt["completion_delivery"] = (
+            "After the CLI exits, a late completion is saved as a session note without starting a new turn. "
+            "If you need the result now, use process_manage wait or poll before ending this turn."
+        )
+    if is_delegated_child_context():
+        receipt["notification_suppressed"] = not surface
+        receipt["subagent_note"] = (
+            "Notifications are enabled by the child-process policy. "
+            if surface else "Notifications are currently suppressed by the child-process policy. "
+        ) + _SUBAGENT_NOTIFY_NOTE
+    return surface
 
 
 def yield_to_background_handler(
@@ -288,21 +294,14 @@ def yield_to_background_handler(
         session = process_registry.adopt_local(
             proc, command=command, cwd=cwd, task_id=effective_task_id,
             owner_task_id=task_id or effective_task_id, session_key=session_key,
-            output_so_far=output_so_far)
-        _stamp_routing_if_gateway(process_registry, session, session_key)
+            output_so_far=output_so_far, notify_on_complete=False)
+        receipt = {}
+        notify, _ = _apply_async_support(session, receipt, True, None)
+        if notify:
+            _arm_completion(process_registry, session, session_key, receipt)
         logger.info("foreground command yielded to background as %s (pid %s)", session.id, session.pid)
         return {
             "output": output_so_far, "returncode": None, "yielded_session_id": session.id, "pid": session.pid,
+            "notification_receipt": receipt,
         }
     return _handler
-
-
-def _stamp_routing_if_gateway(process_registry, session, session_key) -> None:
-    """Route the adopted session's completion like a normal notify_on_complete spawn."""
-    from gateway.session_context import async_delivery_supported, get_session_env
-    if not async_delivery_supported():
-        session.notify_on_complete = False
-        return
-    _stamp_gateway_routing(session, get_session_env)
-    if session.watcher_platform:
-        _register_completion_watcher(process_registry, session, session_key)

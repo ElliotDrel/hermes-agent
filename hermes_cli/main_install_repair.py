@@ -364,27 +364,19 @@ def _follow_configured_update_branch(args) -> None:
     """Make a plain ``hermes update`` follow ``updates.branch`` as if ``--branch`` had been typed.
 
     The setting belongs to the install, so it is read from the default root's config.yaml, not the
-    active profile's. A config that cannot be read, or a value that is not a branch name, stops the
-    update: falling back to ``main`` would drop a fork's patches.
+    active profile's. It is read once, from that file alone, like the install's recorded channel. A file
+    that cannot be read, or a value that is not a branch name, stops the update: falling back to
+    ``main`` would drop a fork's patches.
     """
     if any(getattr(args, flag, None) for flag in _UPDATE_BRANCH_NOT_APPLIED):
         return
     from hermes_cli.config import require_readable_config_before_write
-    from hermes_cli.config_effective import load_user_config_effective
-    from hermes_cli.managed_scope import load_managed_config
     from hermes_constants import get_default_hermes_root
-    from hermes_yaml import YAMLError
 
-    config_path = get_default_hermes_root() / "config.yaml"
     try:
-        require_readable_config_before_write(config_path)
+        updates = require_readable_config_before_write(get_default_hermes_root() / "config.yaml").get("updates")
     except RuntimeError as exc:
         sys.exit(f"✗ Cannot read updates.branch, so no update was started. {exc}")
-    try:
-        load_managed_config(strict=True)  # the overlay below skips a broken managed file, and its pin with it
-    except (OSError, ValueError, YAMLError) as exc:
-        sys.exit(f"✗ Cannot read updates.branch from the managed config.yaml, so no update was started. {exc}")
-    updates = load_user_config_effective(config_path, fail_closed=True).get("updates")
     value = updates.get("branch") if isinstance(updates, dict) else updates  # ``updates: live`` is a typo, not "unset"
     if value is None:
         return

@@ -1976,68 +1976,54 @@ class TestPreUpdateBackup:
             assert all(zf.read(name) != b"outside secret\n" for name in names)
 
 
-class TestRunPreUpdateBackup:
-    """Tests for the ``_run_pre_update_backup`` wrapper in main.py —
-    covers the consolidated off/quick/full mode gate, CLI flags, and
-    user-facing output."""
+@pytest.mark.parametrize("mode", ["off", "quick", "full"])
+def test_update_always_requires_one_full_archive(tmp_path, monkeypatch, mode):
+    from hermes_cli import main, update_cmd as cmd
+    from hermes_cli.update_protection import archive
 
-    @pytest.fixture
-    def hermes_home(self, tmp_path, monkeypatch):
-        root = tmp_path / ".hermes"
-        root.mkdir()
-        _make_hermes_tree(root)
-        # Point HERMES_HOME at the temp dir so config + backup paths resolve here
-        monkeypatch.setenv("HERMES_HOME", str(root))
-        # Make Path.home() point at tmp_path for anything that uses it
-        monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        # Config reads resolve HERMES_HOME dynamically and their caches are
-        # keyed by config path. Do not remove shared modules from sys.modules:
-        # other test modules may retain imports from the existing module object.
-        return root
+    root = tmp_path / "home"
+    root.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(root))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    monkeypatch.setattr(archive, "live_gateway_pid_for_home", lambda home: None)
+    monkeypatch.setattr(archive.update_receipt, "_socket_identity", lambda home: None)
+    monkeypatch.setattr(archive, "foreign_state_db_holders", lambda path: [])
+    (root / "config.yaml").write_text(f'updates:\n  pre_update_backup: "{mode}"')
+    assert cmd._updates_config()["pre_update_backup"] == mode
+    db = sqlite3.connect(root / "state.db")
+    db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
+    db.close()
+    # Exercise a pending repair without fetching, moving the checkout or running completion.
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    monkeypatch.setattr(main, "PROJECT_ROOT", checkout)
+    monkeypatch.setattr(cmd, "_capture_head_sha", lambda *args: "a" * 40)
+    monkeypatch.setattr(cmd, "_pending_fleet_restart_needed", lambda: True)
+    monkeypatch.setattr(cmd._commit, "past_commit_point", lambda: False)
+    monkeypatch.setattr(cmd._commit, "_source_backup", None)
+    monkeypatch.setattr(cmd._commit, "_pause_token", None)
+    monkeypatch.setattr(cmd._posix_pause, "pause_at_commit_point", lambda: None)
+    plan = Namespace(auto_stash_ref=None, parked_branch_switched=False, upstream_checked=True)
 
-    @staticmethod
-    def _set_mode(hermes_home, value):
-        import hermes_yaml as yaml
-        (hermes_home / "config.yaml").write_text(yaml.safe_dump({
-            "_config_version": 22,
-            "updates": {"pre_update_backup": value},
-        }))
+    def repair():
+        cmd._finish_already_up_to_date([], "main", "main", plan, gw_input_fn=None, completion_request={})
 
-    @staticmethod
-    def _zips(hermes_home):
-        d = hermes_home / "backups"
-        return list(d.glob("pre-update-*.zip")) if d.exists() else []
-
-    @staticmethod
-    def _snaps(hermes_home):
-        d = hermes_home / "state-snapshots"
-        return [p for p in d.iterdir() if p.is_dir()] if d.exists() else []
-
-
-
-
-    def test_config_off_disables_everything_silently(self, hermes_home, capsys):
-        """pre_update_backup: off — an explicit opt-out disables the quick
-        snapshot too (it previously ran unconditionally), with no output."""
-        self._set_mode(hermes_home, "off")
-        from hermes_cli.update_cmd import _run_pre_update_backup
-        snap_id = _run_pre_update_backup(Namespace(no_backup=False, backup=False))
-        out = capsys.readouterr().out
-        assert snap_id is None
-        assert out == ""
-        assert not self._snaps(hermes_home)
-        assert not self._zips(hermes_home)
-
-
-
-    def test_config_full_mode(self, hermes_home, capsys):
-        self._set_mode(hermes_home, "full")
-        from hermes_cli.update_cmd import _run_pre_update_backup
-        snap_id = _run_pre_update_backup(Namespace(no_backup=False, backup=False))
-        assert snap_id is not None
-        assert len(self._zips(hermes_home)) == 1
-
-
+    with patch.object(cmd, "_complete_source_update") as complete:
+        with (
+            patch.object(archive, "_destination", side_effect=OSError("disk full")),
+            pytest.raises(OSError, match="pre_update_backup"),
+        ):
+            repair()
+        complete.assert_not_called()
+        repair()
+        complete.assert_called_once()
+    saved = cmd._commit.source_backup()
+    cmd._commit.ensure_backup(checkout, "a" * 40)
+    base = tmp_path / ".hermes-update-backups"
+    [backup] = base.glob("*/home.zip")
+    assert backup == base / saved["id"] / "home.zip"
+    with zipfile.ZipFile(backup) as saved_zip:
+        assert {"state.db", "config.yaml"} <= set(saved_zip.namelist())
 
 
 # ---------------------------------------------------------------------------

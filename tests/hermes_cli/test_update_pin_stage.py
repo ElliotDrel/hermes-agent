@@ -62,7 +62,24 @@ def short_tmp(tmp_path):
 
 
 @pytest.fixture
-def install(short_tmp, monkeypatch):
+def staged_home(short_tmp, monkeypatch):
+    from contextlib import closing
+    from hermes_cli.sqlite_safe_read import connect_tracked
+
+    account = short_tmp / "account"
+    home = account / "data"
+    home.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(account))
+    monkeypatch.setenv("USERPROFILE", str(account))
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    with closing(connect_tracked(home / "state.db")) as db, db:
+        db.execute("CREATE TABLE sample(id INTEGER PRIMARY KEY)")
+        db.execute("INSERT INTO sample VALUES (1)")
+    return home
+
+
+@pytest.fixture
+def install(short_tmp, staged_home, monkeypatch):
     tmp_path = short_tmp
     origin = tmp_path / "origin"
     origin.mkdir()
@@ -92,10 +109,19 @@ def install(short_tmp, monkeypatch):
     git(origin, "add", ".")
     git(origin, "commit", "-m", "published")
     sha = git(origin, "rev-parse", "HEAD")
-    staging.get_hermes_home().mkdir(parents=True, exist_ok=True)
+    # The tiny fixture package has no archive module. Run the actual comparison in this interpreter.
+    from hermes_cli.update_protection import archive
+    real_run = subprocess.run
+
+    def run(cmd, **kwargs):
+        if any("from hermes_cli.update_protection.archive import verify_data" in str(arg) for arg in cmd):
+            archive.verify_data(json.loads(kwargs["input"]))
+            return subprocess.CompletedProcess(cmd, 0)
+        return real_run(cmd, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(staging, "_require_owner", lambda root: None)
     monkeypatch.setattr("pm.build_environment", fake_pm_build)
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
     monkeypatch.setattr("hermes_cli.update_cmd_windows._detect_venv_python_processes", lambda **kw: [])
     published = []
     monkeypatch.setattr(staging, "_is_elevated", lambda: False)  # the host running the suite may be elevated
@@ -170,7 +196,7 @@ def test_marker_is_not_the_name_a_loaded_pre_0232_restart_handler_reads(install)
 
 
 @pytest.mark.platforms("windows")
-def test_activation_from_executing_candidate_interpreter(short_tmp):
+def test_activation_from_executing_candidate_interpreter(short_tmp, staged_home):
     """Whole Hermes checkout, candidate-owned imports, real Windows promotion.
 
     Only transport start/discovery/status and PM dependency publication are
@@ -250,7 +276,8 @@ print(json.dumps({{'executing_python': sys.executable, 'promoted_sha': staging._
     assert git(previous, "rev-parse", "HEAD") == old_sha
     receipt = json.loads((staging.get_hermes_home() / "logs/update_receipts/latest.json").read_text())
     assert receipt["outcome"] == "success"
-    assert f"previous_sha={old_sha}; target_sha={sha}" in receipt["steps"][0]["detail"]
+    activation, = (step for step in receipt["steps"] if step["name"] == "activate")
+    assert f"previous_sha={old_sha}; target_sha={sha}" in activation["detail"]
 
 
 def test_readiness_polls_sha_and_requires_matching_live_pid(monkeypatch):
@@ -308,10 +335,10 @@ def test_failures_never_change_active_and_swap_or_publication_failure_restores_i
     monkeypatch.setattr(staging, "build_candidate_environment", real_build)
     data = staging.stage(active, sha)
     from argparse import Namespace
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: 123)
-    with pytest.raises(ValueError, match="still running"):
-        staging.activate(active, data["token"])
-    monkeypatch.setattr("gateway.status.get_running_pid", lambda: None)
+    with monkeypatch.context() as running:
+        running.setattr("gateway.status.get_running_pid", lambda: 123)
+        with pytest.raises(ValueError, match="still running"):
+            staging.activate(active, data["token"])
     with pytest.raises(ValueError, match="token"):
         staging.activate(active, "0" * 32)
     rename = stage_env.rename_with_retry
@@ -339,6 +366,8 @@ def test_failures_never_change_active_and_swap_or_publication_failure_restores_i
     with pytest.raises(subprocess.CalledProcessError):
         staging.activate(active, data["token"])
     assert git(active, "rev-parse", "HEAD") == old_sha, "a failed dependency publication rolls the tree back"
+    assert "unverified_backup" not in staging.load_pending(active)
+    (staging.get_hermes_home() / "notes.txt").write_text("written after rollback")
     assert (active / "venv" / "active-sentinel").read_text() == "untouched"
     assert Path(data["candidate"]).is_dir()
     monkeypatch.setattr(staging, "run_complete_install", lambda root, previous, features=None: published.append(1))
@@ -531,7 +560,7 @@ def test_refusal_while_drained_gateway_still_exits_ends_with_a_running_gateway(i
 
 
 @pytest.mark.platforms("windows")
-def test_unremovable_marker_neither_recovers_old_tree_nor_wedges_restart(install, monkeypatch):
+def test_unremovable_marker_holds_launch_until_verified_retry(install, monkeypatch):
     from argparse import Namespace
     from hermes_cli import update_pin_stage_recovery as recovery
     active, _, old_sha, sha, _ = install
@@ -546,13 +575,18 @@ def test_unremovable_marker_neither_recovers_old_tree_nor_wedges_restart(install
     monkeypatch.setattr(recovery.time, "sleep", lambda _: None)
     starts = _recording_run(monkeypatch)
     monkeypatch.chdir(active.parent)
-    staging.run_stage_command(Namespace(stage=None, activate_stage=data["token"]), active)
-    assert len(starts) == 1 and git(active, "rev-parse", "HEAD") == sha, "promoted tree launched exactly once"
-    assert staging.pending_path(active).exists()
-    monkeypatch.setattr(Path, "unlink", real_unlink)
-    with pytest.raises(ValueError, match="Stale"):
+    args = Namespace(stage=None, activate_stage=data["token"])
+    with pytest.raises(ValueError, match="Unable to retire"):
+        staging.run_stage_command(args, active)
+    assert not starts and git(active, "rev-parse", "HEAD") == sha
+    saved = staging.load_pending(active)["unverified_backup"]
+    with pytest.raises(ValueError, match="verification incomplete"):
         staging.restart_candidate(active)
-    assert staging.restart_candidate(active) is None, "a stale marker is cleared, never a permanent refusal"
+    monkeypatch.setattr(Path, "unlink", real_unlink)
+    staging.run_stage_command(args, active)
+    assert len(starts) == 1
+    assert staging.restart_candidate(active) is None
+    assert (Path.home() / ".hermes-update-backups" / saved / "home.zip").exists()
 
 
 @pytest.mark.platforms("windows")
@@ -570,12 +604,14 @@ def test_rollback_after_committed_dependency_sync_restores_pm_state(install, mon
     with pytest.raises(subprocess.CalledProcessError):
         staging.activate(active, data["token"])
     assert resyncs == [old_sha], "PM is re-synced only after the previous tree is back in place"
+    assert "unverified_backup" not in staging.load_pending(active)
 
     def failing_resync(root, candidate):
         raise subprocess.CalledProcessError(1, "resync")
     monkeypatch.setattr(staging, "run_resync_previous", failing_resync)
     with pytest.raises(RuntimeError, match="PM committed the candidate's lock"):
         staging.activate(active, data["token"])
+    assert staging.load_pending(active)["unverified_backup"]
 
 
 def test_failure_after_committed_sync_is_distinguishable_from_a_clean_sync_failure(monkeypatch, tmp_path):

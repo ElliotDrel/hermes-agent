@@ -355,7 +355,7 @@ def _capture_file(path, limit, total, references, staged):
     try:
         source = _open_regular(path)
     except (OSError, ValueError) as exc:
-        raise RuntimeStoreError('invalid_params') from exc
+        raise RuntimeStoreError('invalid_params', field='media_capture') from exc
     with source:
         root = _media_root()
         if root.resolve() != root:
@@ -371,7 +371,7 @@ def _capture_file(path, limit, total, references, staged):
                 try:
                     validate_inbound_media_size(total + size, max_bytes=limit)
                 except ValueError as exc:
-                    raise RuntimeStoreError('invalid_params') from exc
+                    raise RuntimeStoreError('invalid_params', field='media_capture') from exc
                 digest.update(chunk)
                 output.write(chunk)
             output.flush()

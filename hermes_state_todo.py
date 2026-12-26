@@ -29,7 +29,8 @@ class SessionTodoResultMixin:
             max_chars = MAX_TODO_RESULT_CHARS
         session_ids = self._resume_lineage_ids(session_id)
         with self._read_ctx() as conn:
-            removed = self._removed_todo_copies(conn, session_ids)
+            removed, first_ids = self._todo_copy_order(conn, session_ids)
+            best_id, best_content = 0, None
             for sid in reversed(session_ids):
                 before_id = 2**63 - 1
                 while True:
@@ -43,6 +44,13 @@ class SessionTodoResultMixin:
                     if not rows:
                         break
                     for row in rows:
+                        # A carried head can be reinserted after a later archived clear.
+                        # Its original write, not the copy, determines recency.
+                        if row["id"] < best_id:
+                            return best_content
+                        write_id = first_ids.get(row["message_uid"], row["id"])
+                        if write_id < best_id or (write_id == best_id and best_content is not None):
+                            continue
                         call_id = row["tool_call_id"]
                         if not call_id or self._todo_copy_removed(row, removed):
                             continue
@@ -79,15 +87,33 @@ class SessionTodoResultMixin:
                             paired = isinstance(calls, list) and any(is_todo_call(call) for call in calls)
                             if not paired:
                                 continue
-                            data = json.loads(row["content"])
+                            content = row["content"]
+                            if content == "[todo] updated task list":
+                                # A missing body blocks older plans, but another copy
+                                # of this same write may still exist in a parent session.
+                                if not row["message_uid"]:
+                                    best_id, best_content = write_id, None
+                                    continue
+                                # Only the paired, visible placeholder authorizes reading its superseded body.
+                                original = conn.execute(
+                                    "SELECT content FROM messages WHERE session_id = ? AND id < ? AND message_uid = ? "
+                                    "AND role = 'tool' AND tool_name = ? AND tool_call_id = ? "
+                                    "AND substr(content, 1, 1) = '{' AND length(content) <= ? ORDER BY id DESC LIMIT 1",
+                                    (sid, row["id"], row["message_uid"], row["tool_name"], call_id, max_chars),
+                                ).fetchone()
+                                if original is None:
+                                    best_id, best_content = write_id, None
+                                    continue
+                                content = original["content"]
+                            data = json.loads(content)
                             if not isinstance(data, dict) or not isinstance(data.get("todos"), list):
                                 continue
                             int(data.get("revision") or 0)
                         except (ValueError, TypeError):
                             continue
-                        return row["content"]
+                        best_id, best_content = write_id, content
                     before_id = rows[-1]["id"]
-        return None
+        return best_content
 
     def _todo_copies(self, row, identity: Any = None) -> list[Any]:
         """The copy identities ``_dedupe_display_generations(drop_removed=True)`` gives a Todo result row."""
@@ -95,17 +121,23 @@ class SessionTodoResultMixin:
         hashed = identity or self._display_identity(self._display_dedupe_key(row))
         return [hashed, *(("uid", uid) for uid in (row["message_uid"], *_uid_list(row["absorbed_message_uids"])) if uid)]
 
-    def _removed_todo_copies(self, conn, session_ids: list[str]) -> dict[Any, int]:
-        """Copy identity -> newest removed (``active=0, compacted=0``) Todo result row id in the lineage."""
+    def _todo_copy_order(self, conn, session_ids: list[str]) -> tuple[dict[Any, int], dict[str, int]]:
+        """Newest removal per identity and first occurrence per durable UID in the resume lineage."""
         removed: dict[Any, int] = {}
+        first_ids: dict[str, int] = {}
         for row in conn.execute(
-                "SELECT id, role, timestamp, tool_call_id, tool_calls, tool_name, message_uid, absorbed_message_uids, "
-                "display_identity, CASE WHEN display_identity IS NULL THEN content END AS content "
-                f"FROM messages WHERE session_id IN ({','.join('?' * len(session_ids))}) AND active = 0 "
-                f"AND compacted = 0 AND role = 'tool' AND {_TODO_TOOLS}", tuple(session_ids)):
+                "SELECT id, active, compacted, role, timestamp, tool_call_id, tool_calls, tool_name, message_uid, "
+                "absorbed_message_uids, display_identity, CASE WHEN active = 0 AND compacted = 0 "
+                "AND display_identity IS NULL THEN content END AS content "
+                f"FROM messages WHERE session_id IN ({','.join('?' * len(session_ids))}) "
+                f"AND role = 'tool' AND {_TODO_TOOLS}", tuple(session_ids)):
+            if uid := row["message_uid"]:
+                first_ids[uid] = min(first_ids.get(uid, row["id"]), row["id"])
+            if row["active"] or row["compacted"]:
+                continue
             for copy in self._todo_copies(row, row["display_identity"]):
                 removed[copy] = max(removed.get(copy, 0), row["id"])
-        return removed
+        return removed, first_ids
 
     def _todo_copy_removed(self, row, removed: dict[Any, int]) -> bool:
         """A newer copy of *row* was removed: the display read hides it, so the resume must not restore it."""

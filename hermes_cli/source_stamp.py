@@ -12,18 +12,25 @@ import tempfile
 from hermes_cli.version_info import _git_version_info, _reset_version_info_cache
 
 
-def write_source_stamp(root: Path, *, adopted: bool = False) -> dict | None:
+def write_source_stamp(root: Path, *, adopted: bool = False, archive_commit: str | None = None) -> dict | None:
     """Replace ``install-stamp.json`` with identity read from ``root`` itself.
 
     *adopted* marks a boot-time adoption (``adoptedAt``): identity only, nothing
     built, so it must never read as a completed install/update of this commit.
 
-    A root git cannot identify -- the ZIP update fallback runs precisely because
-    git is unusable -- publishes no identity: the old stamp is removed rather
-    than left naming the commit that was just replaced. Returns None then.
+    A verified GitHub archive carries its own commit even when git is unavailable.
+    Without either source of identity, remove the stale stamp.
     """
     root = Path(root).resolve()
-    info = _git_version_info(root, include_untracked=True)
+    if archive_commit is not None:
+        import re
+        if not re.fullmatch(r"[0-9a-f]{40}", archive_commit) or not archive_commit.strip("0"):
+            raise ValueError("Missing ZIP commit identity")
+        from hermes_cli.version_info import VersionInfo
+        # A preserved .git directory can describe the old checkout after a ZIP swap.
+        info = VersionInfo("unknown", f"git.{archive_commit[:7]}", None, archive_commit, None, "zip")
+    else:
+        info = _git_version_info(root, include_untracked=True)
     if info.commit is None:
         with suppress(FileNotFoundError):
             (root / "install-stamp.json").unlink()
@@ -36,7 +43,7 @@ def write_source_stamp(root: Path, *, adopted: bool = False) -> dict | None:
         "branch": info.branch,
         "builtAt": datetime.now(UTC).isoformat(),
         "dirty": info.dirty,
-        "source": "git",
+        "source": info.source,
         "distribution": None,
         "updateMechanism": "self",
         "baseVersion": info.base_version,

@@ -13,7 +13,7 @@ from gateway.run_turn import GatewayTurnMixin
 from tests.agent.test_transform_llm_output_persistence import db_agent, _fake_completion
 
 
-FOOTER = "\n\n*Model: test · Provider: nous · Context used: 15 tokens (1% of compaction trigger) · Compactions: 3*"
+FOOTER = "\n\n*Model: test · Provider: nous · Context used: 15 tokens (1%) · Limits left: week 36% · Response time: 1m05s*"
 
 
 def install_hook(monkeypatch):
@@ -48,7 +48,7 @@ def test_actual_sqlite_and_next_provider_payload_unchanged(db_agent, monkeypatch
     assert first == before
     second = agent.run_conversation("second", conversation_history=first["messages"])
     assert [m["content"] for m in db.get_messages(agent.session_id) if m["role"] == "assistant"] == ["reply 1", "reply 2"]
-    assert "of compaction trigger" not in str(requests)
+    assert "Response time:" not in str(requests)
     assert requests[0]["messages"][0] == requests[1]["messages"][0]
     assert requests[0].get("tools") == requests[1].get("tools")
     assert second["final_response"] == "reply 2"

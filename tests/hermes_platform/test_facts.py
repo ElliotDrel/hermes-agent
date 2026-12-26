@@ -95,6 +95,16 @@ def cleared_fact_caches():
     yield
     facts.clear_caches()
 
+
+def test_boot_time_cache_resets_with_host_facts(cleared_fact_caches, monkeypatch):
+    monkeypatch.setattr("psutil.boot_time", lambda: 1000.0)
+    assert facts.boot_time() == 1000.0
+    monkeypatch.setattr("psutil.boot_time", lambda: 2000.0)
+    assert facts.boot_time() == 1000.0
+    facts.clear_caches()
+    assert facts.boot_time() == 2000.0
+
+
 @pytest.mark.platforms("windows")
 def test_windows_native_arch_matches_registry_identifier(cleared_fact_caches) -> None:
     winreg = importlib.import_module("winreg")

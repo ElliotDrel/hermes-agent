@@ -350,18 +350,7 @@ def _silent_bg_harness(monkeypatch, tmp_path):
     dummy_env = SimpleNamespace(env={})
 
     def fake_spawn_local(**kwargs):
-        return SimpleNamespace(
-            id="proc_silent_test",
-            pid=4242,
-            notify_on_complete=False,
-            watcher_platform="",
-            watcher_chat_id="",
-            watcher_user_id="",
-            watcher_user_name="",
-            watcher_thread_id="",
-            watcher_message_id="",
-            watcher_interval=0,
-        )
+        return ProcessSession(id="proc_silent_test", pid=4242, command=kwargs["command"], task_id=kwargs["task_id"])
 
     monkeypatch.setattr(terminal_tool_module, "_get_env_config", lambda: config)
     monkeypatch.setattr(terminal_tool_module, "_start_cleanup_thread", lambda: None)
@@ -416,6 +405,34 @@ def test_background_with_notify_does_not_emit_hint(monkeypatch, tmp_path):
         f"Correct usage must not emit a hint, got: {result.get('hint')!r}"
     )
     assert result.get("notify_on_complete") is True
+
+
+def test_fast_exit_delivers_one_notice_and_retains_the_armed_receipt(monkeypatch, tmp_path, registry):
+    from gateway.session_context import scoped_current_session_id
+    from tools import process_registry as processes
+    from tools.registry import registry as tools
+
+    monkeypatch.setattr(processes, "process_registry", registry)
+    _silent_bg_harness(monkeypatch, tmp_path)
+    spawn = registry.spawn_local
+
+    def exit_before_return(**kwargs):
+        session = spawn(**kwargs)
+        session.parent_session_id = "owner"
+        registry._running[session.id] = session
+        registry._finish_exited(session, 3)
+        return session
+
+    monkeypatch.setattr(registry, "spawn_local", exit_before_return)
+    with scoped_current_session_id("owner"):
+        receipt = json.loads(tools.dispatch("terminal", {"command": "echo done", "background": True, "notify": True}))
+        assert receipt["notify_on_complete"] is True
+        notice = registry.completion_queue.get_nowait()
+        assert notice["session_id"] == receipt["session_id"] and notice["exit_code"] == 3
+        assert registry.completion_queue.empty()
+        fresh = ProcessRegistry()
+        assert fresh.get(receipt["session_id"]).notify_on_complete
+        assert fresh.completion_queue.empty()
 
 
 def test_foreground_command_does_not_emit_hint(monkeypatch, tmp_path):

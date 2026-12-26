@@ -27,25 +27,27 @@ A change to the stock system prompt or `tools[]` fails `tests/ci/test_prompt_sur
 `scripts/ci/prompt_surface.py render` is committed with it, and that snapshot
 (`tests/fixtures/prompt_surface/`) needs a hermes-agent-core approval to merge.
 
-## Contribution rubric
+## Fork maintenance
 
-The project's intent layer, for contributors and for the triage sweeper (which may only close on
-`implemented_on_main`, `cannot_reproduce` or `incoherent`; taste-based closes are a maintainer's
-call, and when in doubt a PR stays open). Long form with examples:
-`website/docs/developer-guide/contributing.md` § Contribution rubric.
+Keep this personal fork easy to upgrade. Target `live` and keep `main` identical to official stable.
 
-**Wanted:** real bug fixes (repro on `main`, the exact line, the whole class incl. sibling paths);
-reach at the edges (adapters, providers, models, UI features) wired into the existing setup UX;
-god-file → module refactors; extending before duplicating (3+ PRs in one category → an ABC +
-orchestrator); behaviour-contract tests; E2E with real imports against a temp `HERMES_HOME` for
-resolution, config, security and I/O changes; salvage by cherry-pick so authorship survives.
+- Check upstream first. Prefer its behavior and configuration. If a fix cannot wait, reuse
+  upstream code. Remove patches once upstream covers the need.
+- Solve demonstrated problems and requested features. Question the requirement first.
+  Prefer deletion, then simplification. Keep patches narrow and independently removable.
+  Avoid speculative abstractions and defensive complexity.
+- Agents interpret requests and coordinate tools. Tools own deterministic calculations,
+  validation and verification. Fix the cause across affected paths without duplicating
+  behavior in prompts, skills and code.
+- Trust upstream coverage. Check only behavior our changes affect with the smallest
+  meaningful reproduction. CI, elaborate test infrastructure and broad runs require a
+  demonstrated need and approval.
+- Use an existing verified test interpreter in isolation. If unavailable, stop before
+  automatic provisioning. Never provision test environments in the live Hermes home.
+- Record each patch and its removal condition in `PATCH.md`. Keep upstream contributions
+  separate and free of personal information.
 
-**Rejected even when well-built:** hooks with no concrete consumer; new `HERMES_*` env vars for
-non-secret config (`.env` is secrets only, behaviour goes in `config.yaml`); a new core tool when
-terminal + file or a skill already does the job; `offset`/`limit` pagination on instructional tools;
-"fixes" that destroy the feature they secure; outbound telemetry without an opt-in gate;
-change-detector tests; plugins that touch core files; third-party products in the core tree (ship a
-standalone plugin repo).
+For upstream contributions, see `website/docs/developer-guide/contributing.md` § Contribution rubric.
 
 **Before you call it a bug,** verify the claim AND the intent (`git log -p -S "<symbol>"`): the
 isolation is often the design (profiles are islands on purpose), an absence can be load-bearing,
@@ -141,8 +143,7 @@ per variant and a name → variant table (`tools/environments/`, its table still
   use only the published plugin API (`hermes_cli/data/plugin_api.json`, `ctx`). Existing crossings
   are baselined; `scripts/boundary_lint.py` fails the test suite (not `scripts/check`) on new ones.
 - **A new config key or slash command ships with its docs** (`tests/ci/test_docs_drift.py`).
-- **Commits and PRs:** rebase onto `main` before merging (a squash from a stale branch silently
-  reverts newer fixes); 1–2 invariant tests per fix, proven red on the base.
+- **Fork PRs:** Before merging, update the PR branch if it is behind `live`.
 - **Tests:** always `scripts/run_tests.sh`, never bare `pytest`; behaviour contracts, never
   change-detectors or source-reading tests; host-specific behaviour is tested on that host with
   `@pytest.mark.platforms(...)`, never by faking `sys.platform`; tests never write to `~/.hermes/`.

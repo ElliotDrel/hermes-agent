@@ -1492,16 +1492,16 @@ class TelemetryFooterAgent:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("streaming,queued", [(False, False), (True, False), (False, True), (True, True)])
 async def test_discord_delivery_footer_uses_actual_compressor_without_history_mutation(monkeypatch, tmp_path, streaming, queued):
-    hook_calls = []
+    from gateway.turn_context import TurnContext
+    starts = iter((35, 98))
+    monkeypatch.setattr("gateway.run_turn.TurnContext", lambda **kw: TurnContext(progress_started_at=next(starts), **kw))
+    monkeypatch.setattr("gateway.run_turn_runner.time", SimpleNamespace(monotonic=lambda: 100))
     def hook(name, **kwargs):
         if name != "transform_gateway_response":
             return []
-        hook_calls.append(kwargs)
-        assert kwargs["provider"] == "nous"
-        assert kwargs["model"] == "active-fallback-model"
-        assert kwargs["context_used_tokens"] == 350
-        assert kwargs["compaction_trigger_tokens"] == 700
-        return [kwargs["response_text"] + "\n\n*Model: active · Provider: nous · Context used: 350 tokens (50% of compaction trigger)*"]
+        assert (kwargs["model"], kwargs["provider"]) == ("active-fallback-model", "nous")
+        assert (kwargs["context_used_tokens"], kwargs["compaction_trigger_tokens"]) == (350, 700)
+        return [kwargs["response_text"] + f"\n\n*Model: active · Response time: {kwargs['response_time']}*"]
     monkeypatch.setattr("hermes_cli.lifecycle.invoke_hook", hook)
     adapter, result = await _run_with_agent(
         monkeypatch, tmp_path, TelemetryFooterAgent, session_id="offline-footer",
@@ -1512,13 +1512,13 @@ async def test_discord_delivery_footer_uses_actual_compressor_without_history_mu
     )
     assert result["final_response"] == "answer"
     assert "Model:" not in str(result["messages"])
-    assert "50% of compaction trigger" in result["delivery_response"]
-    visible = [item["content"] for item in adapter.sent + adapter.edits]
-    if streaming or queued:
-        assert any("50% of compaction trigger" in text for text in visible)
-    if streaming:
-        assert result.get("already_sent") is True
-    assert hook_calls
+    assert bool(result.get("already_sent")) == streaming
+    expected = ["1m05s", "2s"] if queued else ["1m05s"]
+    visible = [item["content"] for item in adapter.sent + adapter.edits if "Model:" in item["content"]]
+    if not result.get("already_sent"):
+        visible.append(result["delivery_response"])
+    assert visible == [f"answer\n\n*Model: active · Response time: {elapsed}*" for elapsed in expected]
+    assert len(adapter.sent) == (len(expected) if streaming else int(queued))
 
 
 class FooterEditFailsAdapter(MetadataEditProgressCaptureAdapter):

@@ -126,7 +126,10 @@ def _patch_update_deps(monkeypatch, tmp_path, run_side_effect):
     monkeypatch.setattr(
         main_web_build, "_record_bytecode_fingerprint", lambda *a, **k: None
     )
-    monkeypatch.setattr(hermes_main, "_run_pre_update_backup", lambda *a, **k: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.ensure_backup", lambda *args, **kw: None)
+    monkeypatch.setattr("hermes_cli.update_cmd_commit.source_backup", lambda: {"id": "fixture"})
+    monkeypatch.setattr("hermes_cli.update_protection.archive.verify_data", lambda saved: None)
+    monkeypatch.setattr("hermes_cli.update_protection.archive.verify_gateways", lambda sha, runtimes: None)
     monkeypatch.setattr(
         hermes_main, "_pause_windows_gateways_for_update", lambda: None
     )
@@ -1152,7 +1155,8 @@ def test_completion_arms_obligation_with_checkout_sha_when_head_capture_empty(mo
     _patch_marker_sha(monkeypatch, checkout)
     armed = []
     monkeypatch.setattr(update_cmd, "_write_fleet_restart_pending_marker", lambda **kw: armed.append(kw["expected_sha"]))
-    monkeypatch.setattr(update_cmd, "run_completion", lambda request: {"exit_code": 0})
+    monkeypatch.setattr(update_cmd._commit, "source_backup", lambda: {"id": "fixture"})
+    monkeypatch.setattr(update_cmd, "run_completion", lambda request: {"exit_code": 0, "verified_backup": "fixture"})
     monkeypatch.setattr(update_cmd, "_accept_completion_pm_receipt", lambda *a: None)
     monkeypatch.setattr(update_cmd, "adopt_retired_channel", lambda request: False)
 

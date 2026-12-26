@@ -86,13 +86,11 @@ def test_restore_flow_end_to_end(valid_db, tmp_path):
 
 
 class TestPreUpdateBackupIntegrityGuard:
-    """E2E: run the real ``_run_pre_update_backup`` against a temp
-    HERMES_HOME whose state.db is corrupted mid-flight (#68474)."""
+    """Synthetic full archives must fail closed if the source or writer fails."""
 
     @pytest.fixture()
     def hermes_home(self, tmp_path, monkeypatch):
         from pathlib import Path
-        import sys
 
         root = tmp_path / ".hermes"
         root.mkdir()
@@ -104,60 +102,28 @@ class TestPreUpdateBackupIntegrityGuard:
         conn.close()
         monkeypatch.setenv("HERMES_HOME", str(root))
         monkeypatch.setattr(Path, "home", lambda: tmp_path)
-        for mod in list(sys.modules.keys()):
-            if mod.startswith("hermes_cli.config") or mod == "hermes_constants":
-                del sys.modules[mod]
+        monkeypatch.setattr("hermes_cli.update_protection.archive.live_gateway_pid_for_home", lambda home: None)
+        monkeypatch.setattr("hermes_cli.update_receipt._socket_identity", lambda home: None)
+        monkeypatch.setattr("hermes_cli.update_protection.archive.foreign_state_db_holders", lambda path: [])
         return root
 
-    def test_healthy_db_stays_quiet(self, hermes_home, capsys):
-        from argparse import Namespace
+    def test_healthy_db_passes(self, hermes_home):
+        from hermes_cli.update_protection.archive import capture
+        assert capture()["id"]
 
-        from hermes_cli.update_cmd import _run_pre_update_backup
+    @pytest.mark.parametrize("fault", ["zeroed", "write_failed"])
+    def test_corruption_blocks_update(self, hermes_home, monkeypatch, fault):
+        from hermes_cli.update_protection import archive
 
-        snap_id = _run_pre_update_backup(Namespace(no_backup=False, backup=False))
-        out = capsys.readouterr().out
-        assert snap_id is not None
-        assert "Pre-update snapshot" in out
-        assert "integrity check FAILED" not in out
+        original = archive.backup._write_full_zip_backup_locked
 
-    def test_zeroed_db_after_snapshot_is_loud(self, hermes_home, capsys, monkeypatch):
-        """If state.db is zeroed right after the snapshot completes, the
-        guard must warn loudly instead of proceeding silently (exit-0 mask)."""
-        from argparse import Namespace
+        def write(*args, **kwargs):
+            if fault == "write_failed":
+                raise PermissionError("read-only")
+            result = original(*args, **kwargs)
+            (hermes_home / "state.db").write_bytes(b"")
+            return result
 
-        import hermes_cli.backup as backup_mod
-        from hermes_cli.update_cmd import _run_pre_update_backup
-
-        real_create = backup_mod.create_quick_snapshot
-
-        def create_then_zero(**kwargs):
-            snap_id = real_create(**kwargs)
-            live = hermes_home / "state.db"
-            live.write_bytes(b"\x00" * live.stat().st_size)
-            return snap_id
-
-        monkeypatch.setattr(backup_mod, "create_quick_snapshot", create_then_zero)
-        snap_id = _run_pre_update_backup(Namespace(no_backup=False, backup=False))
-        out = capsys.readouterr().out
-        assert snap_id is not None
-        assert "integrity check FAILED" in out
-        assert "Snapshot copy is valid" in out
-
-    def test_failed_snapshot_is_loud_and_update_continues(self, hermes_home, capsys, monkeypatch):
-        """Best-effort by design, but never silent: a snapshot helper that raises (or captures
-        nothing) prints a stdout warning and returns None so the receipt records a failed step."""
-        from argparse import Namespace
-
-        import hermes_cli.backup as backup_mod
-        from hermes_cli.update_cmd import _run_pre_update_backup
-
-        def boom(**kwargs):
-            raise PermissionError("state-snapshots is read-only")
-
-        monkeypatch.setattr(backup_mod, "create_quick_snapshot", boom)
-        snap_id = _run_pre_update_backup(Namespace(no_backup=False, backup=False))
-        out = capsys.readouterr().out
-        assert snap_id is None
-        assert "Pre-update snapshot FAILED" in out
-        assert "state-snapshots is read-only" in out
-        assert "Continuing with update" in out
+        monkeypatch.setattr(archive.backup, "_write_full_zip_backup_locked", write)
+        with pytest.raises(OSError, match="pre_update_backup"):
+            archive.capture()

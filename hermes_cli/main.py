@@ -1937,7 +1937,7 @@ _FROZEN_UPDATER_SURFACE: dict[str, tuple[str, ...]] = {
         "_print_parked_branch_skip_warning",
         "_refresh_bootstrap_cache_scripts", "_refresh_windows_gateway_launchers",
         "_restore_stashed_changes",
-        "_resume_windows_gateways_after_update", "_run_logged_subprocess", "_run_pre_update_backup",
+        "_resume_windows_gateways_after_update", "_run_logged_subprocess",
         "_stash_local_changes_if_needed", "_sync_with_upstream_if_needed",
         "_venv_launcher_ancestors",
         "_wait_for_windows_update_gateway_exit", "_warn_orphaned_update_autostashes",

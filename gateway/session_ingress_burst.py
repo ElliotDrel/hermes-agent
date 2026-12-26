@@ -18,6 +18,7 @@ from dataclasses import dataclass, field
 from functools import partial
 import logging
 import time
+import weakref
 
 from gateway.platforms.event import MessageEvent, MessageType
 from gateway.config import Platform
@@ -25,6 +26,7 @@ from gateway.receipt_drops import notify_dropped, _call
 from hermes_cli.observability.shared_metrics_busy import note_busy_merged, settle_busy_arrival, stamp_busy_arrival
 
 logger = logging.getLogger(__name__)
+_first_commits = weakref.WeakKeyDictionary()  # an idle chat's turn task -> its input's queue commit
 
 
 @dataclass(eq=False)
@@ -38,8 +40,32 @@ class _Burst:
     absorbed: list = field(default_factory=list)
     # Receipt order is retained while attachments prepare independently.
     receipts: dict = field(default_factory=dict)
+    # Each reserved message as it was on receipt: sender and quote are known before its downloads.
+    stubs: dict = field(default_factory=dict)
     prepared: asyncio.Event | None = None
     number: int | None = None
+    idle: bool = False
+
+    def fill(self, adapter, event):
+        """Complete a reservation with downloaded media or already-batched text."""
+        for mid in event.message_ids():
+            adapter._shared_burst_receipts.pop(mid, None)
+        if str(event.message_id) not in self.receipts:
+            return False
+        self.receipts[str(event.message_id)] = event
+        if all(item is not None for item in self.receipts.values()):
+            self.prepared.set()
+        return True
+
+    def reject_incomplete(self, adapter, session_key):
+        """Refuse the whole reserved input, including members already handed to this batch."""
+        ids = _burst_message_ids(self)
+        self.receipts.clear()
+        self.head._gateway_accepted = False
+        self.prepared.set()
+        _flush(adapter, session_key, self)
+        notify_dropped(adapter, self.head.source, ids)
+        return ids
 
 
 def _kind(adapter, event):
@@ -91,18 +117,27 @@ def release_drained_route(runner, live, _task):
         release_idle_burst(adapter, live.route)
 
 
+def _fits(adapter, burst, event):
+    """One turn keeps one sender and one quote. A reserved batch merges only when it commits, so its
+    head shows neither a later member's quote nor that a member was dropped: ask every member it holds."""
+    if burst.prepared is None:
+        return adapter._can_merge_text_debounce_events(burst.head, event)
+    return burst.head.same_burst_sender(event) and not any(
+        (member or burst.stubs[mid]).reply_context_conflicts(event) for mid, member in burst.receipts.items())
+
+
 def reserve_busy_receipt(adapter, event, session_key):
     """Reserve membership before downloads; the existing holder owns both timer and batch number."""
     bursts = _state(adapter, '_shared_bursts')
     burst = bursts.get(session_key)
-    if burst is not None and (burst.prepared is None or not adapter._can_merge_text_debounce_events(burst.head, event)):
+    if burst is not None and (burst.prepared is None or not _fits(adapter, burst, event)):
         _flush(adapter, session_key, burst)
         burst = None
     now = time.monotonic()
     if burst is None:
         burst = bursts[session_key] = _Burst(event, asyncio.get_running_loop().create_future(), now, now,
                                            prepared=asyncio.Event())
-    burst.receipts[str(event.message_id)] = None
+    burst.receipts[str(event.message_id)], burst.stubs[str(event.message_id)] = None, event
     burst.prepared.clear()
     _state(adapter, '_shared_burst_receipts')[str(event.message_id)] = burst
     burst.last_ts = now
@@ -123,7 +158,10 @@ def drop_busy_receipts(adapter, message_ids):
 
 
 def _burst_message_ids(burst):
-    return list(burst.receipts) if burst.prepared is not None else burst.head.message_ids()
+    if burst.prepared is None:
+        return burst.head.message_ids()
+    return list(dict.fromkeys(mid for key, item in burst.receipts.items()
+                              for mid in (item.message_ids() if item else [key])))
 
 
 async def burst_gate(adapter, event, session_key):
@@ -145,6 +183,22 @@ async def burst_gate(adapter, event, session_key):
     return False
 
 
+def start_first_input(adapter, event, session_key):
+    """Start an idle chat's turn, noting when its input is queued: a burst sent after it commits behind it."""
+    from gateway.session_ingress import busy_commit
+    if event.internal or _serial(adapter) or not adapter._shared_runtime_owns_input(event):
+        return adapter._start_session_processing(event, session_key)
+    committed = asyncio.get_running_loop().create_future()
+    token = busy_commit.set(committed)
+    try:
+        started = adapter._start_session_processing(event, session_key)
+    finally:
+        busy_commit.reset(token)
+    if (turn := adapter._session_tasks.get(session_key)) is not None:
+        _first_commits[turn] = committed
+    return started
+
+
 async def dispatch_busy_burst(adapter, event, session_key):
     """Merge same-sender busy input before admission (all user content on Discord)."""
     from gateway.platforms.base import merge_pending_message_event
@@ -153,19 +207,13 @@ async def dispatch_busy_burst(adapter, event, session_key):
     reservations = adapter.__dict__.get('_shared_burst_receipts', {})
     reserved = reservations.get(str(event.message_id))
     if reserved is not None:
-        for mid in event.message_ids():
-            reservations.pop(mid, None)
-        if str(event.message_id) not in reserved.receipts:
+        if not reserved.fill(adapter, event):
             event._gateway_accepted = False
             return
-        reserved.receipts[str(event.message_id)] = event
-        if all(item is not None for item in reserved.receipts.values()):
-            reserved.prepared.set()
         return await _accepted(adapter, reserved, event)
     kind, bursts = _kind(adapter, event), _state(adapter, '_shared_bursts')
     while (burst := bursts.get(session_key)) is not None:
-        if kind is not None and kind == _kind(adapter, burst.head) and adapter._can_merge_text_debounce_events(
-                burst.head, event):
+        if kind is not None and kind == _kind(adapter, burst.head) and _fits(adapter, burst, event):
             if burst.prepared is not None:
                 burst.receipts[str(event.message_id)] = event
                 if all(item is not None for item in burst.receipts.values()):
@@ -177,7 +225,10 @@ async def dispatch_busy_burst(adapter, event, session_key):
             burst.last_ts = time.monotonic()
             _arm(adapter, session_key, burst)
             return await _accepted(adapter, burst, event)
-        await asyncio.shield(_flush(adapter, session_key, burst))  # a different sender or kind: in order
+        # A different sender, kind or quote: the held burst commits first. Its commit is now the route's
+        # tail, and this input takes its place behind it NOW, before anything is awaited, so a later
+        # arrival cannot start a burst that commits ahead of this one.
+        _flush(adapter, session_key, burst)
     previous = _state(adapter, '_shared_burst_commits').get(session_key)
     if kind is not None and previous is not None and not previous.done() and _serial(adapter):
         await asyncio.wait({previous})  # one uncommitted burst per chat: the reader waits, as on main
@@ -212,7 +263,15 @@ def _arm(adapter, session_key, burst):
                          burst.first_ts + adapter._busy_text_hard_cap_seconds) - time.monotonic())
 
     async def fire():
-        await asyncio.sleep(delay)
+        if burst.idle:
+            # No debounce for idle input. Only collect messages that overlap preparation.
+            try:
+                async with asyncio.timeout(burst.first_ts + adapter._busy_text_hard_cap_seconds - time.monotonic()):
+                    await burst.prepared.wait()
+            except TimeoutError:
+                pass  # close membership; the commit still waits for the reserved downloads
+        else:
+            await asyncio.sleep(delay)
         await asyncio.shield(_flush(adapter, session_key, burst))
     burst.timer = _track(adapter, asyncio.create_task(fire()))
 
@@ -239,6 +298,9 @@ async def _commit(adapter, session_key, burst, previous):
         # Empty batches still own their predecessor's FIFO position.
         if previous is not None:
             await asyncio.wait({previous})
+        turn = adapter._session_tasks.get(session_key)
+        if turn in _first_commits:
+            await asyncio.wait({_first_commits[turn], turn}, return_when=asyncio.FIRST_COMPLETED)
         if burst.prepared is not None:
             await burst.prepared.wait()
             events = list(burst.receipts.values())

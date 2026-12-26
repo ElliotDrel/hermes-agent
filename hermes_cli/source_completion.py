@@ -38,6 +38,7 @@ def complete_source_checkout(
     announce: str | None = None,
     followups: list[tuple[str, str]] | None = None,
     after_dependencies=None,
+    archive_commit: str | None = None,
 ) -> bool:
     """Publish commands, build the products, then run post-build maintenance.
 
@@ -75,7 +76,7 @@ def complete_source_checkout(
             pre_update_snapshot_id=pre_update_snapshot_id,
             pre_update_version=pre_update_version,
             completion_message=completion_message, announce=announce, followups=followups,
-            after_dependencies=after_dependencies,
+            after_dependencies=after_dependencies, archive_commit=archive_commit,
         )
     finally:
         lock.release()
@@ -93,6 +94,7 @@ def _complete_locked(
     announce: str | None,
     followups: list[tuple[str, str]] | None = None,
     after_dependencies=None,
+    archive_commit: str | None = None,
 ) -> bool:
     """The completion body; callers hold the update lock already."""
     from hermes_cli.source_build import build_update_products
@@ -140,7 +142,10 @@ def _complete_locked(
         from hermes_cli.source_stamp import write_source_stamp
 
         try:
-            write_source_stamp(root)
+            if archive_commit is not None:
+                write_source_stamp(root, archive_commit=archive_commit)
+            else:
+                write_source_stamp(root)
         except (OSError, ValueError) as exc:
             print(f"⚠ Source update completed, but the install stamp could not be written: {exc}",
                   file=sys.stderr)

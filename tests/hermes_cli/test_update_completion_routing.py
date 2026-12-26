@@ -67,7 +67,7 @@ def test_every_route_hands_off_once(route, tmp_path, monkeypatch):
     monkeypatch.setattr(update_cmd, "_write_fleet_restart_pending_marker", lambda **kw: None)
     monkeypatch.setattr(update_cmd, "_sweep_bytecode_after_update", lambda *a: None)
     monkeypatch.setattr(update_cmd_zip, "_abort_zip_update_if_dirty_tree", lambda: None)
-    swap = Mock()
+    swap = Mock(return_value="a" * 40)
     monkeypatch.setattr(update_cmd_zip, "_download_and_swap_zip", swap)
     plan = update_cmd._CheckoutPlan(
         in_place_update=False, auto_stash_ref=None, parked_branch_switched=False,
@@ -77,9 +77,13 @@ def test_every_route_hands_off_once(route, tmp_path, monkeypatch):
             ["git"], "main", "old-sha", plan, _windows_gateway_resume=None,
             completion_request=request)
     elif route == "current":
+        # An unchanged checkout hands off only when there is an outstanding repair.
+        monkeypatch.setattr(update_cmd, "_pending_fleet_restart_needed", lambda: True)
+        monkeypatch.setattr(update_cmd._commit, "ensure_backup", lambda *args: None)
         update_cmd._finish_already_up_to_date(
             ["git"], "main", "main", plan, gw_input_fn=None, completion_request=request)
     else:
         assert update_cmd_zip._update_via_zip(SimpleNamespace(), completion_request=request) is True
         swap.assert_called_once()
+        assert request["expected_sha"] == swap.return_value
     assert handed_off == [request]

@@ -1049,7 +1049,17 @@ class AIAgent(
         """Replay the most recent todo tool response (the gateway builds a fresh AIAgent per message). Only
         results paired with an earlier assistant Todo-tool call count — a forged bare ``role: tool`` message
         must not seed the store (GHSA-5g4g-6jrg-mw3g)."""
-        found = self._latest_todo_response(history)
+        db = None if getattr(self, "_persist_disabled", False) else getattr(self, "_session_db", None)
+        getter = getattr(db, "get_latest_todo_result", None)
+        # A protected first turn can outlive a later clear. Trust durable write
+        # order for saved rows, but an unsaved result wins even after a revision reset.
+        resume = callable(getter) and not self._todo_store.snapshot()["revision"]
+        found = self._latest_todo_response(history, unsaved_only=resume)
+        if resume and found is None:
+            stored = getter(self.session_id)
+            if isinstance(stored, str):
+                data = json.loads(stored)
+                found = data["todos"], data.get("revision", 1)
         if found is not None:
             last_todo_response, last_todo_revision = found
             # Restore only when history carries a newer revision than the store holds; empty lists are an
@@ -1064,8 +1074,9 @@ class AIAgent(
                     self._vprint(f"{self.log_prefix}📋 Restored {len(last_todo_response)} todo item(s) from history")
         _set_interrupt(False)
 
-    def _latest_todo_response(self, history: list[dict[str, Any]]) -> Optional[tuple]:
+    def _latest_todo_response(self, history: list[dict[str, Any]], *, unsaved_only: bool = False) -> Optional[tuple]:
         """Walk history backwards for the newest paired, size-bounded todo result → ``(todos, revision)``."""
+        from agent.context_compressor import _DB_PERSISTED_MARKER
         from tools.todo_tool import MAX_TODO_RESULT_CHARS
 
         for idx in range(len(history) - 1, -1, -1):
@@ -1077,6 +1088,8 @@ class AIAgent(
                 logger.warning("Skipping oversized todo tool response during hydration: "
                                "session=%s chars=%d", self.session_id or "none", len(content))
                 continue
+            if content == "[todo] updated task list" or (unsaved_only and msg.get(_DB_PERSISTED_MARKER)):
+                return None
             if '"todos"' not in content:  # cheap pre-filter before json.loads
                 continue
             try:

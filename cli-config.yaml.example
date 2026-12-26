@@ -2283,15 +2283,9 @@ updates:
   # Disable passive CLI/banner update checks with `hermes config set updates.check false`.
   # Explicit `hermes update --check` and `hermes update` remain available.
   check: true
-  # Backup taken before every `hermes update`:
-  #   quick - snapshot of small critical state (pairing, cron jobs, config.yaml,
-  #           .env, auth.json, profile databases) in state-snapshots/ (default)
-  #   full  - quick plus a zip of HERMES_HOME in backups/; slow on large homes
-  #   off   - no backup
-  # pre_update_backup: quick
-
-  # Number of pre-update backup zips to retain.
-  backup_keep: 5
+  # Source updates always verify and retain a full archive. Neither
+  # pre_update_backup nor backup_keep controls that archive.
+  # pre_update_backup: off also disables the separate Desktop emergency snapshot.
 
   # What non-interactive updates do with local source edits in the Hermes repo.
   # Interactive terminal updates always prompt before restoring the autostash.

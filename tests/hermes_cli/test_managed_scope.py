@@ -1,6 +1,8 @@
 """Unit tests for hermes_cli.managed_scope (resolver + loaders + key helpers)."""
 import textwrap
 
+import pytest
+
 # ── Directory resolver ───────────────────────────────────────────────────────
 
 # ── Loaders + key helpers ────────────────────────────────────────────────────
@@ -29,3 +31,11 @@ def test_load_managed_env_and_is_env_managed(tmp_path, monkeypatch):
     }
     assert managed_scope.is_env_managed("OPENAI_API_BASE") is True
     assert managed_scope.is_env_managed("OTHER") is False
+
+
+def test_a_strict_read_rejects_a_managed_config_that_is_not_a_mapping(tmp_path, monkeypatch):
+    from hermes_cli import managed_scope
+
+    _write_managed(tmp_path, monkeypatch, config="- mcp_servers: {}\n")
+    with pytest.raises(ValueError, match="must be a mapping"):
+        managed_scope.load_managed_config(strict=True)

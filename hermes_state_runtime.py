@@ -250,6 +250,31 @@ def list_session_admissions(db, *, session_id: str, pending_only: bool = True) -
         return [_row(row) for row in conn.execute(sql, (session_id,))]
 
 
+def native_input_absent(db, *, epoch: int, message_ids: list[str]) -> bool:
+    """After a finished write error, check every target, including merged and retired inputs."""
+    from hermes_state_terminal import ADMISSION_PREFIX
+    ids = json.dumps(message_ids)
+    with db._read_ctx() as conn:
+        _epoch(conn, epoch)
+        row = conn.execute("""
+            WITH ids AS (SELECT value FROM json_each(?)),
+            inputs AS (
+                SELECT request_id, payload_json AS payload FROM session_admissions
+                UNION ALL
+                SELECT json_extract(value, '$.request_id'), json_extract(value, '$.payload')
+                  FROM state_meta WHERE key GLOB ?
+            )
+            SELECT 1 FROM inputs
+             WHERE request_id IN ids OR (
+                 payload LIKE '%absorbed_message_ids%' AND EXISTS (
+                     SELECT 1 FROM json_each(payload, '$.native_text_v1.event.absorbed_message_ids')
+                      WHERE value IN ids
+                 )
+             ) LIMIT 1
+        """, (ids, ADMISSION_PREFIX + '*')).fetchone()
+        return row is None
+
+
 def pending_native_admissions(db) -> list[dict]:
     """Every unresolved (queued, started or unknown) admission that carries a native messaging
     envelope, across the store's sessions: the inputs a restored FIFO still owes a turn."""

@@ -6,6 +6,25 @@ from pathlib import Path
 import sys
 
 
+def _guard_historical_restart(token):
+    """Legacy callers have no full archive. Leave any held backup to its original updater."""
+    from hermes_cli.backup import verify_sqlite_integrity
+    from hermes_cli.update_pause_record import guard_gateway_start
+    from hermes_cli.update_receipt import _profile_homes
+
+    if token and "unverified_backup" in token:
+        raise RuntimeError("Keep gateways stopped and retry the update that owns the backup.")
+    guard_gateway_start()
+    for profile, home in _profile_homes():
+        path = home / "state.db"
+        try:
+            path.stat()
+        except FileNotFoundError:
+            continue
+        if not verify_sqlite_integrity(path, max_bytes=0)["valid"]:
+            raise RuntimeError(f"State database failed integrity verification ({profile}). Keep gateways stopped.")
+
+
 def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
                   had_desktop_app_before_update, pre_update_version,
                   plan, windows_resume, followups=None) -> None:
@@ -42,6 +61,8 @@ def finish_update(*, root, assume_yes, gateway_mode, pre_update_snapshot_id,
         owed.append(("maintenance", reason))
     tail_owed = any(step in TAIL_FOLLOWUPS for step, _ in owed)
     record_build_stage(owed)
+    # Maintenance failures are follow-ups. A failed integrity check must stop the restart.
+    _guard_historical_restart(windows_resume)
     if not tail_owed:
         from hermes_cli.source_stamp import write_source_stamp
         from hermes_cli.venv_sync import clear_completion
@@ -89,6 +110,7 @@ def main(context: Path, result: Path) -> int:
 
     token = request.get("windows_resume")
     resume = None
+    restart_allowed = False
     restarting = request.get("restart_update", False)
     cli_started = False
     begun = False
@@ -159,6 +181,7 @@ def main(context: Path, result: Path) -> int:
                     pre_update_version=request.get("pre_update_version"),
                     plan=plan, windows_resume=token, followups=owed,
                 )
+                restart_allowed = True
         code = 0
     except SystemExit as exc:
         code = exc.code if isinstance(exc.code, int) else 1
@@ -180,18 +203,18 @@ def main(context: Path, result: Path) -> int:
             # receipt. Preserve the original handoff, just like preparation.
             update_receipt.begin_update_receipt(previous=request.get("receipt"), correlation_id=request["update_id"])
             begun = update_receipt._current.get() is not None
-        attempted = False
-        if resume is not None:
+        # Neither this cleanup nor the historical parent's atexit may bypass a failed guard.
+        prevent_replay = resume is not None and not restart_allowed
+        if resume is not None and restart_allowed:
             try:
                 resume(token)
             except Exception as exc:
-                attempted = True
+                prevent_replay = True
                 update_receipt.owe_followup(request["update_id"], "windows_resume", f"Windows gateway recovery failed: {exc}")
         handled = cli_started or (begun and update_receipt._current.get() is None)
         written = update_receipt.finalize_pending_update_receipt(code, "historical takeover completion")
         result.write_text(json.dumps({
-            # An attempt that failed is reported here: the historical parent must not replay it.
-            "resume_handled": attempted or not token or not token.get("resume_needed"),
+            "resume_handled": prevent_replay or not token or not token.get("resume_needed"),
             "receipt_handled": handled or written is not None,
         }), encoding="utf-8")
     return code

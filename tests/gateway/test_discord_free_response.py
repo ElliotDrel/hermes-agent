@@ -698,6 +698,41 @@ async def test_draft_message_never_reaches_dispatch(adapter, monkeypatch, recove
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
+async def test_draft_only_forward_never_reaches_dispatch(adapter, recovered):
+    message = make_message(channel=FakeDMChannel(), content="")
+    message.message_snapshots = [
+        SimpleNamespace(content="Draft notes", attachments=[SimpleNamespace(content_type="image/png")]),
+    ]
+    adapter._collect_attachment_media = AsyncMock(return_value=([], [], [], None))
+
+    assert await adapter._handle_message(message, recovered=recovered) is False
+    adapter._collect_attachment_media.assert_not_awaited()
+    adapter.handle_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered", [False, True])
+@pytest.mark.parametrize("caption", ["", "Please review"])
+async def test_mixed_forward_keeps_only_public_text_and_attachments(adapter, caption, recovered, tmp_path):
+    message = make_message(channel=FakeDMChannel(), content=caption)
+    photo = SimpleNamespace(content_type="image/png")
+    cached = str(tmp_path / "public.png")
+    message.message_snapshots = [
+        SimpleNamespace(content="/Drafts: private", attachments=[SimpleNamespace(content_type="video/mp4")]),
+        SimpleNamespace(content="Drafting a plan", attachments=[photo]),
+    ]
+    adapter._collect_attachment_media = AsyncMock(return_value=([cached], ["image/png"], [False], None))
+
+    await adapter._handle_message(message, recovered=recovered)
+
+    adapter._collect_attachment_media.assert_awaited_once_with([photo])
+    event = adapter.handle_message.await_args.args[0]
+    assert event.text == (caption or "Drafting a plan")
+    assert event.media_urls == [cached]
+
+
+@pytest.mark.asyncio
 async def test_draft_message_is_excluded_from_backfill_and_reply_preview(adapter, monkeypatch):
     monkeypatch.setenv("DISCORD_ALLOW_BOTS", "all")
     monkeypatch.setenv("DISCORD_AUTO_THREAD", "false")

@@ -87,7 +87,7 @@ def test_command_reaches_checkout_preparation_without_holder_gates(monkeypatch, 
     monkeypatch.setattr(main, "_install_hangup_protection", lambda **kwargs: None)
     monkeypatch.setattr(main, "_finalize_update_output", lambda token: None)
     monkeypatch.setattr(update_inventory, "collect_runtime_inventory", lambda: update_inventory.UpdatePlan())
-    monkeypatch.setattr(main, "_run_pre_update_backup", lambda args: reached.append("backup"))
+    monkeypatch.setattr("hermes_cli.update_protection.archive.capture", forbidden)
     monkeypatch.setattr(main, "_pause_windows_gateways_for_update", lambda: reached.append("pause"))
     monkeypatch.setattr(main, "_desktop_packaged_executable", lambda root: None)
     monkeypatch.setattr(main, "_desktop_dist_exists", lambda root: False)
@@ -107,6 +107,6 @@ def test_command_reaches_checkout_preparation_without_holder_gates(monkeypatch, 
     monkeypatch.setattr(update_cmd, "_prepare_git_command", prepare_checkout)
     with pytest.raises(ReachedCheckout):
         main.cmd_update(SimpleNamespace(gateway=False, check=False, yes=True, force=False, force_venv=False))
-    assert reached == ["backup", "pause", "checkout"]
+    assert reached == ["pause", "checkout"]
     forbidden.assert_not_called()
 
