@@ -1459,83 +1459,12 @@ saved as a session note. Wait or poll before ending the turn if the result
 is needed now. Finite turns without a route stay unarmed. Refresh the running
 checkpoint after arming to retain the notification flag and watcher route.
 
-## HERMES-FORK-029: Preserve root-union tool fields
+## Tool argument dispatch
 
-[`3859041c75`](https://github.com/ElliotDrel/hermes-agent/commit/3859041c75108e9377d6e0e1b18000ddfeeaa462) · [Regression check](tests/tools/test_root_union_schema_visibility.py)
-
-Describe a root union and dispatch a renamed argument. Retire when native discovery and
-dispatch preserve fields, wire names and valid strings.
-
-Before removing unsupported root `anyOf`/`oneOf`, project inline and locally referenced branch fields
-into model-facing arguments. Normalize fragments using the existing model pass
-before comparing alternatives, while preserving wire keys. Keep identical fields
-once, preserve conflicting schemas as nested `anyOf`, and expose a native type
-only when every normalized alternative explicitly agrees. Root properties retain ownership and constraints; only shared
-branch requirements become global. Raw MCP/server validation schemas are unchanged.
-
-Touchpoints: `tools/schema_sanitizer.py` and `tools/arg_coercion.py`. Coercion uses
-projected wire properties; reversal respects enclosing and supplied keys and each
-branch's actual exposed rename map. Native types, const/enum, required keys and
-closed objects can disambiguate a rename. Agreed siblings still reverse when
-another key is ambiguous; unknown, unmatched, ambiguous or colliding keys remain
-unchanged for server validation. Bare-string schema fragments use existing
-normalization; boolean/non-dict fragments pass through without crashing.
-Projection, model exposure and branch-reversal evidence share bare-string,
-type-array, nullable-union and ref-sibling normalization. Agreed types retain
-nullable hints; a null discriminator keeps all nullable rename candidates possible.
-Root requirements and legacy flags are collected before normalization can prune them.
-For native lists, select compatible inline union arms before item descent. Their
-item schemas use the existing per-key agreement logic; enclosing items keep
-ownership, opaque viable arms block guesses, and supplied wire keys never get
-overwritten. No general resolver or new validation layer is introduced.
-Unambiguous JSON-container decoding precedes the single key-reversal pass,
-using projected model-spelled properties. String-compatible and opaque arms retain
-the original string. The later raw type-array pass cannot override that decision;
-recursive dispatch normalization uses the same guard. Existing standalone walker
-and unrelated scalar coercion remain native; restored wire names are not fed
-through a second reverse map.
-
-The change-specific override covered field loss between raw MCP schemas,
-sanitization, model definitions and `tool_describe`. It authorized the shared
-schema fix in place of a server-specific workaround.
-Protected impact: model tool-schema bytes and cached definitions change. Projection
-is permissive and drops branch correlations; original handlers enforce alternatives.
-Deterministic checks cannot prove every model behavior safe.
-
-Root-union branches that are local `$ref`s are resolved against the root schema
-(`resolve_local_schema_ref`) before projection, so model exposure and the matching
-reversal see the referenced fields; one small regression test covers it (review fix).
-
-The 2026-11-17 manual override covered only the settled behavior on v0.23.2.
-The schema-only MCP fixture checks all five fields through the registry, cached
-and uncached model definitions, `tool_describe` and original server validation.
-The dispatch fixture covers raw fragments, nullable discriminators, native and
-encoded arrays, ambiguous strings, nested renames and collisions. The local
-reference regression covers a root branch that points into `$defs`.
-
-Earlier [review](https://github.com/ElliotDrel/hermes-agent/pull/1) found lost
-boolean coercion, a missed nullable discriminator, array item keys left in
-model spelling and unwanted parsing of JSON-looking strings. Preserve each
-case when comparing upstream. The original transfer recorded one definition
-cache failure and two environment failures that also occurred on the base.
-
-`unrename_tool_args` and `coerce_tool_args` retain upstream local reference
-handling. Without a root union, projection leaves the schema untouched.
-With one, normalization can still invalidate a path through a property's own
-union. There is no general reference relocation, branch-local definition
-hoisting, `allOf` field extraction or general schema validator.
-Rename evidence does not evaluate patterns,
-ranges or branch correlations and uses native values, not speculative coercion.
-Schema-guided JSON-container parsing precedes reversal. Ambiguous renames may fail
-server validation rather than guess; mixed/opaque projected types stay uncoerced.
-Array-arm selection uses native container type evidence only; it does not evaluate
-whole-array constraints or correlations, or add tuple or `prefixItems` support.
-An existing item combinator is retained rather than overwritten by an arm combinator.
-Container decoding reuses the existing schema walker; no combinator resolver for
-deeper JSON-encoded elements/subfields is added. JSON-looking scalar strings are
-only decoded in dispatch where the model schema permits the corresponding container
-kind and explicit type evidence rules out a string interpretation. Opaque arms
-conservatively block decoding; full constraint satisfiability is not evaluated.
-Nullable-single-survivor handling and definition-cache policy remain native.
-
-Rollback by reverting the projection and matching argument handling together.
+After [029 projection retirement](PATCH-ARCHIVE.md#029-root-union-field-projection),
+keep the existing dispatch safeguards in `tools/arg_coercion.py` and
+`tools/schema_sanitizer.py`. Skip boolean property schemas, preserve valid
+JSON-looking strings and restore wire keys through root references and nested
+`anyOf` or `oneOf` branches, including array items. Leave ambiguous aliases alone.
+Drop each safeguard when stable passes the corresponding dispatch contract in
+`tests/tools/test_schema_dispatch.py`.

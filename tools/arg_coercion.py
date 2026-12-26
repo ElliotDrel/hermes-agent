@@ -11,11 +11,25 @@ import logging
 from typing import Any, Dict
 
 from tools.registry import registry
-from tools.schema_sanitizer import resolve_local_schema_ref
+from tools.schema_sanitizer import _normalize_schema_node, resolve_local_schema_ref, unrename_tool_args
 
 # Logger name kept as "model_tools": these messages were always emitted under
 # that name and log-based tooling filters on it.
 logger = logging.getLogger("model_tools")
+
+
+def _decode_declared_containers(parameters: dict, args: dict) -> dict:
+    """Decode before alias reversal, without inferring a top-level type from alternatives."""
+    exposed = _normalize_schema_node(parameters, "<coercion>")
+    props = resolve_local_schema_ref(exposed, exposed).get("properties", {})
+    decoded = dict(args)
+    for key, value in args.items():
+        prop = resolve_local_schema_ref(props.get(key), exposed)
+        if isinstance(prop, dict) and prop.get("type") in ("array", "object"):
+            decoded[key] = _normalize_json_strings_for_schema(
+                value, prop, root_schema=exposed, preserve_strings=True
+            )
+    return decoded
 
 
 def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -25,21 +39,9 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
 
     schema = registry.get_schema(tool_name)
     parameters = (schema or {}).get("parameters") or {}
-    # The model saw the SANITIZED schema: provider-illegal property keys were renamed
-    # and a root union's inline fields were projected into properties. Coercion and
-    # root reversal must use that same projection, then map keys back to wire names.
     try:
-        from tools.schema_sanitizer import (
-            _normalize_schema_node, _preserve_root_union_properties, unrename_tool_args,
-        )
-        parameters = _preserve_root_union_properties(parameters)
-        # Decode against the model's exposed keys before reversing exactly once.
-        # A second reversal could mistake restored wire keys for exposed aliases.
-        exposed = _normalize_schema_node(parameters, "<coercion>")
-        args = _normalize_json_strings_for_schema(
-            args, exposed, root_schema=exposed, preserve_strings=True
-        )
-        args = unrename_tool_args(parameters, args)
+        # A root reference can have aliases even without inline properties.
+        args = unrename_tool_args(parameters, _decode_declared_containers(parameters, args))
     except Exception:  # pragma: no cover — never break dispatch
         pass
     properties = parameters.get("properties")
@@ -53,11 +55,8 @@ def coerce_tool_args(tool_name: str, args: dict[str, Any]) -> dict[str, Any]:
         prop_schema = resolve_local_schema_ref(prop_schema, parameters)
         expected = prop_schema.get("type")
         is_container = isinstance(value, (list, tuple))
-        # Raw type arrays reach the legacy scalar pass even though their exposed
-        # schema is a union. Do not undo the pre-pass's string preservation.
-        if (isinstance(value, str) and isinstance(expected, list)
-                and any(kind in expected for kind in ("array", "object"))
-                and _schema_may_accept_string(prop_schema)):
+        if (isinstance(value, str) and isinstance(expected, list) and "string" in expected
+                and any(kind in expected for kind in ("array", "object"))):
             continue
 
         # Bare non-list value for an array schema. Strings go through

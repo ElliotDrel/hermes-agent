@@ -267,3 +267,27 @@ appear together. A commit in a range may have been superseded before release.
 | Wording and UI | — | — | `7c52c54121` `ac4f5beac1` `f2e8d8f744` `fb61960cd6` `08cdf17d67` `0794dd1e7e` `67a346033a` |
 
 </details>
+
+## 029: Root-union field projection
+
+Original implementation [`3859041c75`](https://github.com/ElliotDrel/hermes-agent/commit/3859041c75108e9377d6e0e1b18000ddfeeaa462)
+
+Stock Hermes strips root `anyOf` and `oneOf` alternatives, hiding fields declared
+only in those branches. WHOOP was the only audited server that needed projection.
+[WHOOP #28](https://github.com/ElliotDrel/whoop-mcp/pull/28) merged with a flat
+`whoop_feedback` schema and server-side validation. Deployment is still pending.
+
+**Removal gate.** Hold [Hermes #49](https://github.com/ElliotDrel/hermes-agent/pull/49)
+and activation until all of these checks pass.
+
+1. Deploy WHOOP #28 and refresh discovery. Verify raw `tools/list` lists `title`,
+   `description`, `call_id`, `confirm` and `draft_id` directly under
+   `whoop_feedback.inputSchema.properties`. Patched `tool_describe` can hide an old server.
+2. In a fresh Hermes session without projection, verify the same five fields.
+   With publication stubbed, verify a complete draft and explicit confirmation of
+   its saved draft succeed, and mixed or incomplete forms fail before handling.
+3. Verify all four affected Google Docs tools accept a structured `target`, such
+   as `{"target":{"textToFind":"example"}}`. Stringified targets lose automatic
+   repair. Callers must send an object. Hold if another required root union appears.
+
+Dispatch safeguards remain tracked in [PATCH.md](PATCH.md#tool-argument-dispatch).
