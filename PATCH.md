@@ -590,9 +590,10 @@ bypass the live predecessor wait.
 After the authenticated read, Discord's existing guarded URL fallback can still supply the
 bytes. If an image is unavailable, refuse the entire reserved group and ask once for all
 photos and accompanying messages. A separate group keeps its place. When missed-message
-recovery is enabled, a successful notice records the refused group's IDs for recovery.
-The download budget is 120 seconds per message containing images, including retries and
-other attachments. An uncached CDN URL is insufficient for native admission. A missing
+recovery is enabled, a successful notice marks every refused ID as `responded` so
+recovery skips those messages. All images in one message share 120 seconds of preparation
+time, including retries. Other attachments can delay handover without spending that budget.
+An uncached CDN URL is insufficient for native admission. A missing
 local file or a batch above the native media size cap gets a capture-specific resend notice.
 Trust and role refusals stay generic.
 
@@ -625,8 +626,11 @@ Drop these ports when upgrading past them, retaining merged IDs and requiring th
 ID and text as inbound quote injection. The fork chooses the batch and its number on
 receipt, so the reservation stub carries the quote (`DiscordAdapter._reply_context`, also used for the
 final event) and `_fits` compares every message the batch still holds, not only its head; a dropped
-reply stops counting. Only Discord's 0.6s idle batch splits conflicting quotes. Retire this
-part when upstream preserves quotes at receipt and in idle Discord batches. A reply whose
+reply stops counting. Both busy Discord reservations and Discord's 0.6s idle batch split
+conflicting quotes. Other platforms keep their existing idle batching. Shared sources can
+identify the sender on the event. Discarding a debounce buffer clears receipts for every
+turn waiting behind it too. Retire these changes when upstream preserves quotes at receipt
+and in idle Discord batches, recognizes event authors and drops all buffered receipts. A reply whose
 quoted text Discord does not provide carries no quote, as before, and never splits a batch.
 Each burst commits as one FIFO turn. With `discord.reactions`, every message in the
 open batch gets ⏳ plus the same stable batch number (1️⃣ through 🔟; beyond ten, ⏳ only).

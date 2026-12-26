@@ -292,8 +292,9 @@ async def test_replies_to_different_messages_split_the_batch_on_receipt(monkeypa
         else:
             slow.append(event)
     await adapter.flush_reactions()
-    shown = [{next(iter(board.shown[int(mid)] & set(N)), None) for mid in ids} for ids, _ in batches]
-    assert shown == [{N[i]} for i in range(len(batches))], 'each turn has its own number'
+    for i, (ids, _) in enumerate(batches):
+        for mid in ids:
+            assert board.shown[int(mid)] & set(N) == {N[i]}, mid
 
     finish.set()
     callers += [asyncio.create_task(adapter.handle_message(event)) for event in slow]

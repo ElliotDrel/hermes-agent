@@ -322,7 +322,7 @@ class TestHoldInboundAcrossReconnect:
         assert "in-flight cancel" in seen or "in-flight cancel" in held_texts
 
     @pytest.mark.asyncio
-    async def test_disconnect_holds_both_quoted_chunks_for_redispatch(self):
+    async def test_reconnect_redispatches_both_chunks_with_the_first_quote(self):
         adapter = _make_adapter()
         for target in ('x', 'y'):
             event = _make_event(f'about {target}')
@@ -332,6 +332,13 @@ class TestHoldInboundAcrossReconnect:
         await adapter._cancel_pending_delivery_tasks()
         adapter.handle_message.assert_not_called()
         assert [event.text for event in adapter._held_inbound_events] == ['about x\nabout y']
+        adapter._mark_connected()
+        await asyncio.wait_for(adapter._held_inbound_redispatch_task, timeout=1.0)
+        adapter.handle_message.assert_awaited_once()
+        delivered = adapter.handle_message.await_args.args[0]
+        assert (delivered.text, delivered.reply_to_message_id, delivered.reply_to_text) == (
+            'about x\nabout y', 'x', 'quoted x')
+        assert not adapter._held_inbound_events
 
     @pytest.mark.asyncio
     async def test_cancel_pending_salvages_batches_into_held_queue(self):

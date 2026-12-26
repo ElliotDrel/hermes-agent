@@ -483,17 +483,21 @@ How long an auto-created or handoff thread stays idle before Discord archives it
 When the bot is idle, non-command messages in the same conversation start in receipt order.
 Commands such as `/stop` bypass this wait. If a photo arrives while your text is still batching,
 or you send more photos and a caption while a photo downloads, Hermes waits for the photos
-before answering the batch. If any photo is still unavailable after the download attempts,
+before answering the batch. The photos in each message share a 120-second download budget,
+including retries. Other attachments can still delay later messages in that conversation
+without using the photo budget. If a photo remains unavailable or the budget expires,
 Hermes skips the entire group and asks you to resend all photos and accompanying messages.
 It cannot include a photo that arrives after processing starts.
 
 This setting controls whether the bot marks queued messages (this fork, HERMES-FORK-018).
-When enabled, busy messages show ⏳ plus the batch's number (1️⃣ to 🔟, then ⏳ only). Each new busy
-message restarts the batch window (`display.busy_text_debounce_seconds`); when the window closes
-the ⏳ is removed and the number stays until the batch starts running, when all its reactions are
-removed. The window also closes as soon as the running turn ends and nothing else is queued ahead
-(HERMES-FORK-036), so the batch starts at once; an attachment still downloading delays it only until
-that download finishes. A message sent while the bot is idle gets no reaction.
+When enabled, busy messages show ⏳ plus the batch's number (1️⃣ to 🔟, then ⏳ only). Each message
+that joins the batch restarts the quiet period (`display.busy_text_debounce_seconds`).
+The batch stops accepting messages when that period ends or the time since the first message
+reaches `display.busy_text_hard_cap_seconds`, whichever comes first. It closes early if the
+running turn ends and nothing else is queued ahead (HERMES-FORK-036).
+
+When the batch closes, ⏳ disappears. The number stays until the batch starts, after earlier
+turns finish and all its attachments are ready. A message sent while the bot is idle gets no reaction.
 
 A plain message followed by a reply keeps the quote. Replies to different messages start
 separate batches when Discord provides both message IDs and quoted text. An ID alone
