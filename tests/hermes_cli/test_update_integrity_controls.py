@@ -46,7 +46,7 @@ def test_plugin_selection_requires_matching_update_record(tmp_path, change):
             _rejoin(plugins, "example", plugin)
             settle_record(plugins)
         else:
-            _disable(plugins, "example", plugin, "unsupported")
+            _disable(plugins, "example", plugin, "x" * 299 + " more")
             if change == "unrecorded":
                 del plugins["disabled_by_update"]
             if change == "other_loss":

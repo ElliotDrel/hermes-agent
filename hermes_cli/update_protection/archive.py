@@ -185,6 +185,8 @@ def _preview_plugin_changes(before: dict, after: dict, home: Path) -> None:
             if directory is None:
                 raise ValueError("Missing disabled plugin")
             _disable(old, name, directory, entry["reason"], entry.get("tried"))
+            # PM truncates after joining words. A second pass can strip a final space.
+            old[RECORD][name]["reason"] = entry["reason"]
     removed = prior.keys() - current.keys()
     for name in dict.fromkeys([*(new.get("enabled") or ()), *removed]):
         if name in removed:

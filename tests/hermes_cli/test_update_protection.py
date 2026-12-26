@@ -682,7 +682,8 @@ def test_staged_retry_uses_original_evidence(home, monkeypatch, case):
     else:
         with pytest.raises((OSError, ValueError), match="verification incomplete|post_update_integrity|Retained previous"):
             staged.run_stage_command(args, root)
-        assert events == (["verify", "failed"] if case == "loss" else ["failed"])
+        expected = {"loss": ["verify"], "publishing_loss": ["publish", "verify"]}
+        assert events == [*expected.get(case, []), "failed"]
         assert marker.exists()
         from hermes_cli import update_pause_record as pause
         monkeypatch.setattr(pause, "install_root", lambda: root)
