@@ -47,21 +47,23 @@ Rollback: revert the 038 commit, then `hermes update` or `hermes gateway install
 
 Rule: with `updates.branch: live` in config.yaml, every plain `hermes update` (`--check` and
 `--stage` too) behaves exactly as if `--branch live` had been typed, whoever runs it. An explicit
-`--branch` or `--channel` wins. The setting belongs to the install, so it is read from the default
-root's config.yaml and `hermes -p other update` follows the same branch. A user or managed config that cannot be read,
-or a value that is not a non-empty string, stops the update before the checkout or gateway is
+`--branch` or `--channel` wins. The setting belongs to the install, so it is read once, as written, from the
+default root's config.yaml (no managed overlay, no `${VAR}`; the recorded channel is read the same way) and
+`hermes -p other update` follows the same branch. A config that cannot be read, or a value that is not a non-empty string, stops the update before the checkout or gateway is
 touched; it never falls back to `main`. Without the setting nothing changes. One line says what is followed.
 
 Limits: the desktop app passes its own `--branch` (its `updates.json` or `main`), which wins over
 the setting; keep `updates.auto_switch_parked_branch: false` beside it, which makes that update skip
 instead of leaving the branch. The update-available notice does not read the setting: it follows the
-checked-out branch, or a recorded release channel. A null value means "not set", like a missing key.
+checked-out branch, or a recorded release channel. A null value means "not set", like a missing key, an
+empty config.yaml or none at all: an update started with another HERMES_HOME goes to `main`.
 `--set-channel`, `--install-id`, `--plan`, `--list-venv-holders` and `--activate-stage` never read it.
 
 Approval: Elliot, 2026-12-22. Touchpoints: hermes_cli/main_install_repair.py
 (`_follow_configured_update_branch`), main.py (`cmd_update`, one call), config_defaults.py
-(`updates.branch`), managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
-Tests: tests/hermes_cli/test_update_configured_branch.py; the configured-branch cases fail on the base.
+(`updates.branch`). managed_scope.py (`_load_managed_file`: a strict read rejects a non-mapping root) came with 037
+and now serves only the MCP trust check (tools/mcp_tool_handlers.py). Docs: website/docs/getting-started/updating.md, user-guide/configuration.md.
+Tests: tests/hermes_cli/test_update_configured_branch.py, test_managed_scope.py (strict read); the configured-branch cases fail on the base.
 Upstream status: fork-only; main-tracking installs are the upstream default.
 Rollback: revert the 037 commit, or remove `updates.branch` from config.yaml.
 
@@ -190,11 +192,14 @@ Intent: a timed-out or interrupted Windows foreground terminal command never lea
 descendants running. Approval: Elliot, 2026-12-06 (T3 session), "ship it to live and
 restart", after a recursive `$(...)` outran `taskkill /T` and left 3,273 bash.exe
 (~53 GB) until reboot. Each command spawns suspended into its own job object
-(`local_runtime.processes.spawn_server`, explicit breakaway allowed, never silent);
-kill closes the job, a normal exit releases it so `server &` keeps running, and the
-tree also dies with the gateway. Background (process registry) kills still use
-`taskkill /T`. Not yet upstream; upstream's `terminal_backends/local.py` has the same
-bug. Rollback: revert 8176ea9d36, then 54be72d9e7.
+(`local_runtime.processes.spawn_server`) with breakaway disabled so Git Bash pipelines
+stay contained. Timeout or interrupt closes the job. Normal exit or handoff to the
+background registry releases it with `BREAKAWAY_OK` so surviving children can detach.
+An unmanaged `gateway ensure` launch inside the terminal stays in the job until release.
+Only unreleased trees die with the gateway. Registry kills still use `taskkill /T`.
+Drop this patch when upstream contains Windows foreground pipelines through timeout
+and interrupt and preserves detached launches after release.
+Rollback: revert the containment PR first, then 8176ea9d36 and 54be72d9e7.
 
 ## HERMES-FORK-031: Downscale native images and budget user images
 
@@ -694,18 +699,6 @@ Residual risk: a message intentionally starting with the word "draft" is never s
 Rollback: revert the 002 commit.
 v0.23.2 verification: test_discord_free_response.py and test_discord_connect.py, 65
 passed, 0 failed, exit 0 (live and recovered dispatch, backfill, reply preview, markers).
-
-## HERMES-FORK-004: Discord auto-thread rate limits
-
-Confirmed thread-create `429` records the parent channel retry deadline and skips
-seed fallback/retry. A fallback `429` removes its false seed when one exists.
-Ordinary transient retries and configured thread settings remain native.
-While a channel cools down, later mentions are skipped silently: at most one
-`auto_create_failed` notice per cooldown window per parent channel (the old fork
-posted one per mention; extra traffic only extends the 429). State lives in
-`plugins/platforms/discord/adapter_thread_cooldown.py` (`AutoThreadCooldown`), not the
-adapter facade. Verification: test_discord_channel_controls.py (10 passed) incl. the
-one-notice-per-window test.
 
 ## HERMES-FORK-012: Semantic titles and Discord rename
 
