@@ -825,7 +825,8 @@ startup restore. Check the [queue header](tests/gateway/test_discord_progress_he
 against the numbers on two messages in one burst and a third in the next.
 
 With `discord.reactions` enabled, waiting messages show ⏳ and positions
-1️⃣ through 🔟. Later positions show only ⏳. Closing a burst removes its ⏳.
+1️⃣ through 🔟. Later positions show 📥. Closing a burst removes only its ⏳. The queue header, which
+exists only in `single_message` progress mode, uses the same position marks.
 Turn start or drop clears its remaining marks. New batches restart at one
 when no numbered messages remain. Display work stays detached and bounded.
 The adapter sends no working or outcome emoji reactions.

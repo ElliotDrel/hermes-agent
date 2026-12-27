@@ -121,6 +121,18 @@ async def test_turn_created_progress_is_standalone_with_id_fallback(monkeypatch,
 
 
 SOURCE = SimpleNamespace(auto_thread_created=False, chat_id='20', parent_chat_id=None, guild_id='10')
+
+
+def test_queue_header_marks_positions_past_ten():
+    shown = []
+    header = DiscordProgressHeader(active=['1'], compositor=SimpleNamespace(
+        closed=False, set_header=lambda text, compact: shown.append(text)))
+    for mid, number in ((1, 0), (2, 10), (3, 11)):
+        header.remember(SimpleNamespace(id=mid, content=f'task {mid}'), SOURCE, number)
+    queue = shown[-1].split('Queue - ')[1]
+    assert '🔟' in queue and '📥' in queue and '⏳' not in queue
+
+
 NASTY_INPUTS = {
     'emoji': ('🔥 fix it 🚀', []),
     'url': ('actualy no make erros go to https://discord.com/channels/15/16/17 now', []),
