@@ -181,6 +181,18 @@ from [upstream #132827](https://github.com/NousResearch/hermes-agent/pull/132827
 The last source change was `7b47bdebd1b`. Active `030` retains only protection
 for current routes and truthful launch receipts.
 
+## 034: Script gates for gateway heartbeats
+
+[`d55f00bf3d`](https://github.com/ElliotDrel/hermes-agent/commit/d55f00bf3dca25323d7fc7b180ea900511960bcd)
+added `/heartbeat --gate` to skip model turns when a local condition was false.
+The sole consumer moved to a plugin using the upstream `ctx.inject_message`
+API. It checks the destination and pending input before starting a turn.
+Before installing [#35](https://github.com/ElliotDrel/hermes-agent/pull/35),
+verify a quiet interval and a delivery, then clear every gated schedule.
+An older reader ignores the gate and could fire an unconditional heartbeat.
+Reverting also restores the upstream race where a tick can overwrite a
+simultaneous heartbeat replacement from another surface.
+
 ## Prompt and tool wording
 
 Repeated tool calls motivated [shorter guidance](https://github.com/ElliotDrel/hermes-agent/commit/f6bfa358c2e1e22106cdb6136992501040ad7c0d) in #5.
