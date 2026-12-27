@@ -490,13 +490,13 @@ Hermes skips the entire group and asks you to resend all photos and accompanying
 It cannot include a photo that arrives after processing starts.
 
 This setting controls whether the bot marks queued messages (this fork, HERMES-FORK-018).
-When enabled, busy messages show ⏳ plus the batch's number (1️⃣ to 🔟, then ⏳ only). Each message
+When enabled, busy messages show ⏳ plus the batch's number (1️⃣ to 🔟, then 📥). Each message
 that joins the batch restarts the quiet period (`display.busy_text_debounce_seconds`).
 The batch stops accepting messages when that period ends or the time since the first message
 reaches `display.busy_text_hard_cap_seconds`, whichever comes first. It closes early if the
 running turn ends and nothing else is queued ahead (HERMES-FORK-036).
 
-When the batch closes, ⏳ disappears. The number stays until the batch starts, after earlier
+When the batch closes, ⏳ disappears. The number or 📥 stays until the batch starts, after earlier
 turns finish and all its attachments are ready. A message sent while the bot is idle gets no reaction.
 
 A plain message followed by a reply keeps the quote. Replies to different messages start
@@ -504,7 +504,7 @@ separate batches when Discord provides both message IDs and quoted text. An ID a
 doesn't split a batch.
 
 While the gateway restores sessions, even the first message waits. With
-`discord.reactions` enabled, each receipt gets a queue number (up to ten, then ⏳ only).
+`discord.reactions` enabled, each receipt gets a queue number (up to ten, then 📥).
 Its marks disappear when its turn starts or the message is dropped. With reactions
 disabled, there is no visible acknowledgment while it waits. In single-message progress
 mode (`display.platforms.discord.progress_compositor: single_message`), Working appears

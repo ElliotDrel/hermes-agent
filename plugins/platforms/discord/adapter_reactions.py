@@ -9,14 +9,13 @@ from types import SimpleNamespace
 
 from gateway.platforms.event import MessageEvent, ProcessingOutcome
 
-from .progress_header import DiscordProgressHeader, restored_caption
+from .progress_header import DiscordProgressHeader, queue_mark, restored_caption
 
 logger = logging.getLogger(__name__)
 
 _DISCORD_EPOCH_MS = 1420070400000
 
-_POSITIONS = ("1️⃣", "2️⃣", "3️⃣", "4️⃣", "5️⃣", "6️⃣", "7️⃣", "8️⃣", "9️⃣", "🔟")
-_BEYOND = "⏳"
+_OPEN = "⏳"
 
 
 class DiscordReactionsMixin:
@@ -167,10 +166,8 @@ class DiscordReactionsMixin:
             queue[1].discard(mid)
             if not queue[1]:
                 self._queues().pop(key)
-        ops = [("remove", _BEYOND)] if waiting else []
-        if emoji != _BEYOND:
-            ops.append(("remove", emoji))
-        self._schedule_reaction(mid, message, channel_id, *ops)
+        ops = [("remove", _OPEN)] if waiting else []
+        self._schedule_reaction(mid, message, channel_id, *ops, ("remove", emoji))
 
     def _reserve_receipt(self, stub, key, photo, idle):
         from gateway.session_ingress_burst import reserve_busy_receipt
@@ -220,17 +217,14 @@ class DiscordReactionsMixin:
             self._progress_header(key).remember(message, source, number)
             if not self._reactions_enabled():
                 return
-            emoji = _POSITIONS[number - 1] if number <= len(_POSITIONS) else _BEYOND
-            if emoji != _BEYOND:
+            emoji = queue_mark(number)
+            if number <= 10:  # later positions never hold back the counter's restart
                 queue[1].add(mid)
             marks = self._receipt_marks()
             marks[mid] = [emoji, message, self._home_channel_id(stub, mid), key, True]
             while len(marks) > self._RECEIPT_STATE_CAP:
                 self._clear_mark(next(iter(marks)))
-            ops = [("add", _BEYOND)]
-            if emoji != _BEYOND:
-                ops.append(("add", emoji))
-            self._schedule_reaction(mid, message, marks[mid][2], *ops, receipt=True)
+            self._schedule_reaction(mid, message, marks[mid][2], ("add", _OPEN), ("add", emoji), receipt=True)
         except Exception:
             logger.debug("[%s] queue position skipped", self.name, exc_info=True)
 
@@ -240,7 +234,7 @@ class DiscordReactionsMixin:
             held = self._receipt_marks().get(mid)
             if held is not None and held[4]:
                 held[4] = False
-                self._schedule_reaction(mid, held[1], held[2], ("remove", _BEYOND))
+                self._schedule_reaction(mid, held[1], held[2], ("remove", _OPEN))
 
     def _receipt_session_busy(self, key: str) -> bool:
         """Queued-turn observers can be running after the original adapter guard is released."""

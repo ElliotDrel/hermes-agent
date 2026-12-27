@@ -96,6 +96,11 @@ def _quote(preview: MessagePreview, width: int) -> str:
     return f' "{quoted}"' if quoted else ""
 
 
+def queue_mark(number: int) -> str:
+    """Emoji for a queue position. Discord has no keycap past ten, so later positions share one."""
+    return f"{number}️⃣" if number < 10 else ("🔟" if number == 10 else "📥")
+
+
 @dataclass
 class DiscordProgressHeader:
     messages: dict[str, MessagePreview] = field(default_factory=dict)
@@ -141,8 +146,7 @@ class DiscordProgressHeader:
                 entries = []
                 for number, ids in queue[:3]:
                     preview = self.messages[ids[0]]
-                    keycap = str(number) + "️⃣" if number < 10 else ("🔟" if number == 10 else "⏳")
-                    entry = f"{keycap} {_link(preview)}{_quote(preview, width)}"
+                    entry = f"{queue_mark(number)} {_link(preview)}{_quote(preview, width)}"
                     if len(ids) > 1:
                         entry += f" +{len(ids) - 1}"
                     entries.append(entry)

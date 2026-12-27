@@ -650,10 +650,14 @@ async def test_numbers_stay_put_and_restart_at_one_once_the_queue_empties(tmp_pa
     same_batch = _event(adapter, board, tmp_path, 8602, 'same batch')
     adapter._acknowledge_receipt(same_batch.raw_message, same_batch.source)
     await adapter.flush_reactions()
-    assert board.marks([8601, 8602]) == {8601: {'\u23f3'}, 8602: {'\u23f3'}}
+    assert board.marks([8601, 8602]) == {8601: {'\u23f3', '📥'}, 8602: {'\u23f3', '📥'}}
+    adapter.on_busy_burst_closed(overflow.source, ['8601', '8602'])
+    await adapter.flush_reactions()
+    assert board.marks([8601, 8602]) == {8601: {'📥'}, 8602: {'📥'}}, 'still waiting, so still marked'
     discard_busy_burst(adapter, adapter._event_session_key(overflow))
     fresh = _busy_ack(adapter, board, tmp_path, 8603)
     await adapter.flush_reactions()
+    assert board.marks([8601, 8602]) == {8601: set(), 8602: set()}
     assert board.shown[8603] == {N[0]}, 'a new batch resets after numbered messages are gone'
     await adapter.cancel_background_tasks()
 
