@@ -1,5 +1,5 @@
 {
-  "description": "Load an image into the conversation so you can see it. Call it any time the user references an image — then answer from what you see.",
+  "description": "Load an image you cannot already see, or use `region` to inspect a detail at higher resolution.",
   "name": "vision_analyze",
   "parameters": {
     "properties": {

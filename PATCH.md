@@ -17,6 +17,10 @@ incorporate newer changes from it before merging.
 
 ## Changes without patch numbers
 
+### Vision tool description
+
+Reserve image loads for unseen images and detail crops. Remove this wording when upstream stops requesting a tool call for images already in context.
+
 ### Staged review notices and cron warnings · [`0006f3013a`](https://github.com/ElliotDrel/hermes-agent/commit/0006f3013a78f5e3eb92324e3642053b06db7021)
 
 - With `memory.write_approval` enabled, a save could wait unseen. In
