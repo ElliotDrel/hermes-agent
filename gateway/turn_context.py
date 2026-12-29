@@ -60,7 +60,6 @@ class TurnContext:
     event_message_id: Optional[str] = None
     # Raw inbound platform id (not the event_message_id reply anchor); stamped on the user turn.
     inbound_message_id: Optional[str] = None
-    final_only: bool = False
     inbound_message_ids: list[str] = field(default_factory=list)
     moa_config: Optional[dict] = None
     title_user_message: Optional[str] = None
@@ -117,6 +116,8 @@ class TurnContext:
     _native_slack_task_cards: bool = False
     native_tool_start_callback: Optional[Callable] = None
     native_tool_complete_callback: Optional[Callable] = None
+    final_only: bool = False
+    automation_ids: list[str] = field(default_factory=list)
 
     @property
     def _status_adapter(self) -> Any:

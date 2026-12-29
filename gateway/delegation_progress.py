@@ -8,7 +8,6 @@ import logging
 import time
 
 from gateway.progress_compositor import ProgressCompositor
-from hermes_constants import get_hermes_home
 from tools import async_delegation
 from utils.files import atomic_json_write, read_json_or_empty
 
@@ -20,12 +19,14 @@ _QUIET_SECONDS = 600
 class _Wait:
     message: ProgressCompositor
     last_activity: float
+    retirement: str = ""
+    terminal: bool = False
 
 
 def _journal(adapter):
     bot = getattr(getattr(getattr(adapter, "_client", None), "user", None), "id", None)
     if isinstance(bot, int):
-        return get_hermes_home() / f"discord-waits-{bot}.json"
+        return adapter._discord_recovery_store._hermes_home / f"discord-waits-{bot}.json"
     return None
 
 
@@ -35,7 +36,8 @@ def _save(adapter):
         return
     try:
         atomic_json_write(path, {
-            mid: [w.message.chat_id, w.message.session_key, sorted(w.message.pending_delegations), w.last_activity]
+            mid: [w.message.chat_id, w.message.session_key, sorted(w.message.pending_delegations), w.last_activity,
+                  w.retirement, w.terminal]
             for mid, w in adapter._delegation_waits.items()
         }, mode=0o600)
     except OSError:
@@ -44,23 +46,25 @@ def _save(adapter):
 
 def restore(adapter):
     """Restore only IDs owned by this profile and bot. Never scan channel history."""
-    if "_delegation_waits" in adapter.__dict__:
+    if adapter.__dict__.get("_wait_journal") is not None:
         return
-    waits = adapter._delegation_waits = {}
+    waits = adapter.__dict__.setdefault("_delegation_waits", {})
     path = adapter._wait_journal = _journal(adapter)
     if path is None:
         return
     for mid, entry in read_json_or_empty(path).items():
-        if not (mid.isdecimal() and isinstance(entry, list) and len(entry) == 4):
+        if not (mid.isdecimal() and isinstance(entry, list) and len(entry) == 6):
             continue
-        chat, key, ids, last = entry
+        chat, key, ids, last, retirement, terminal = entry
         if not (isinstance(chat, str) and isinstance(key, str) and isinstance(last, (float, int))
-                and isinstance(ids, list) and all(isinstance(i, str) for i in ids)):
+                and retirement in ("", "quiet", "interrupted") and isinstance(terminal, bool)
+                and isinstance(ids, list) and ids and all(isinstance(i, str) and i for i in ids)):
             continue
         msg = ProgressCompositor(adapter, chat, metadata={"non_conversational": True}, session_key=key)
         msg.message_id = mid
         msg.pending_delegations = set(ids)
-        waits[mid] = _Wait(msg, last)
+        # Give recovered completions time to reach the gateway after downtime.
+        waits.setdefault(mid, _Wait(msg, time.time(), retirement, terminal))
     if waits:
         _start_monitor(adapter)
 
@@ -78,8 +82,6 @@ async def _monitor(adapter):
     while adapter._delegation_waits:
         await asyncio.sleep(15)
         await check_waits(adapter)
-        if adapter._delegation_waits:
-            _save(adapter)
 
 
 def park(ctx, message):
@@ -89,7 +91,7 @@ def park(ctx, message):
     ids = message.pending_delegations | {
         r["delegation_id"] for r in async_delegation.delegation_activity()
         if r.get("session_key") == ctx.session_key and r.get("parent_session_id") == ctx.session_id
-        and r["dispatched_at"] >= message.dispatch_floor and r["status"] != "cancelled"
+        and r["dispatched_at"] >= message.dispatch_floor and r["status"] not in ("cancelled", "interrupted")
     }
     if not ids:
         return None
@@ -121,50 +123,77 @@ def reclaim(adapter, key, generation, message_ids):
         if (isinstance(identity, list) and len(identity) == 3 and identity[0] == "async_delegation"
                 and isinstance(identity[1], str) and identity[2] == ""):
             completed.add(identity[1])
+    resumed = None
     for mid, wait in list(waits.items()):
         held = wait.message
-        if held.session_key == key and completed.intersection(held.pending_delegations):
+        if wait.retirement or held.session_key != key or completed.isdisjoint(held.pending_delegations):
+            continue
+        if resumed is None:
             del waits[mid]
-            _save(adapter)
             resumed = held.successor()
             resumed.generation = generation
-            resumed.pending_delegations = held.pending_delegations - completed
-            return resumed
-    return None
+        else:
+            # One grouped answer can cover multiple independently parked messages.
+            wait.retirement = "quiet"
+        resumed.pending_delegations.update(held.pending_delegations - completed)
+    if resumed is not None:
+        _save(adapter)
+    return resumed
+
+
+def _retirement(wait, records, now):
+    rows = [records.get(i, {}) for i in wait.message.pending_delegations]
+    statuses = {r.get("status") for r in rows}
+    if statuses <= {"cancelled", "interrupted"}:
+        return "quiet"
+    # A fast result may already be queued when the launching turn ends. Keep
+    # its ID reclaimable, but never report successful work as interrupted.
+    if statuses <= {"completed", "error", "failed", "interrupted", "cancelled", "stalled"}:
+        wait.terminal = True
+    ages = [r["seconds_since_progress"] for r in rows if "seconds_since_progress" in r]
+    if ages:
+        activity = now - min(ages)
+        if activity > wait.last_activity + 0.1:
+            wait.last_activity = activity
+    if now - wait.last_activity < _QUIET_SECONDS:
+        return ""
+    return "quiet" if wait.terminal else "interrupted"
+
+
+async def _attempt(call):
+    try:
+        return await asyncio.wait_for(call, 10)
+    except Exception:
+        logger.warning("Discord wait cleanup failed", exc_info=True)
+        return None
 
 
 async def check_waits(adapter):
     waits = adapter._delegation_waits
     records = {r["delegation_id"]: r for r in async_delegation.delegation_activity()}
-    now = time.time()
     for mid, wait in list(waits.items()):
         if waits.get(mid) is not wait:
             continue
-        msg = wait.message
-        rows = [records.get(i, {}) for i in msg.pending_delegations]
-        cancelled = all(r.get("status") == "cancelled" for r in rows)
-        ages = [r["seconds_since_progress"] for r in rows if "seconds_since_progress" in r]
-        if ages:
-            wait.last_activity = now - min(ages)
-        if not cancelled and now - wait.last_activity < _QUIET_SECONDS:
+        before = (wait.last_activity, wait.terminal)
+        if not wait.retirement:
+            wait.retirement = _retirement(wait, records, time.time())
+            if wait.retirement or before != (wait.last_activity, wait.terminal):
+                _save(adapter)
+        if not wait.retirement:
             continue
-        # Claim before yielding so neither a late result nor a second sweep can notify twice.
-        del waits[mid]
+        msg = wait.message
         msg.closed = True
-        try:
-            deleted = await asyncio.wait_for(adapter.delete_message(msg.chat_id, mid), 10)
-            notice = "Subagent work interrupted. No activity confirmed for 10 minutes."
-            if not deleted:
-                # Retire the status in place if Discord refuses deletion. Avoid a second notice.
-                result = await asyncio.wait_for(adapter.edit_message(
-                    msg.chat_id, mid, "Cancelled." if cancelled else notice), 10)
-                if getattr(result, "success", False):
-                    continue
-            if not cancelled:
-                await asyncio.wait_for(adapter.send(
-                    msg.chat_id, notice,
-                    metadata={"non_conversational": True}), 10)
-        except Exception:
-            logger.warning("Discord wait cleanup failed", exc_info=True)
-        finally:
-            _save(adapter)
+        notify = wait.retirement == "interrupted"
+        notice = "Subagent tracking interrupted. No activity confirmed for 10 minutes."
+        deleted = await _attempt(adapter.delete_message(msg.chat_id, mid))
+        if not deleted:
+            # Editing the same ID is safe to retry even after an ambiguous timeout.
+            result = await _attempt(adapter.edit_message(
+                msg.chat_id, mid, notice if notify else "Finished."))
+            if not getattr(result, "success", False):
+                continue
+        del waits[mid]
+        # Commit removal before a non-idempotent send, so restart cannot repeat it.
+        _save(adapter)
+        if deleted and notify:
+            await _attempt(adapter.send(msg.chat_id, notice, metadata={"non_conversational": True}))

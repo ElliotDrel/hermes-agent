@@ -221,7 +221,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 session_id=_run_start_session_id, session_key=session_key,
                 run_generation=run_generation, event_message_id=self._reply_anchor_for_event(event),
                 inbound_message_id=str(event.message_id) if event.message_id else None,
-                inbound_message_ids=(getattr(event, "metadata", None) or {}).get("automation_identities") or event.message_ids(),
+                inbound_message_ids=event.message_ids(),
+                automation_ids=(getattr(event, "metadata", None) or {}).get("automation_identities"),
                 channel_prompt=_turn_channel_prompt, moa_config=getattr(event, "_moa_config", None),
                 title_user_message=prepared.title_user_message,
                 persist_user_message=prepared.persist_user_message,
@@ -2130,6 +2131,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         reply_expected: Optional[bool] = None,
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
+        automation_ids: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         """Run the agent; returns the full run_conversation result dict.
 
@@ -2184,6 +2186,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             voice_turn=str(getattr(message_type, "value", message_type) or "").lower() == "voice",
         )
         turn_ctx.final_only = final_only
+        turn_ctx.automation_ids = automation_ids or []
         # Expose only the current turn's queue to busy steering. A displaced turn must not publish
         # into a successor; ``TurnState.clear`` drops the reference.
         if (session_key and turn_ctx.progress_compositor_mode == "single_message"
