@@ -1642,15 +1642,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
         from tools.process_registry import process_registry as _pr
         last_orphan_sweep = None
         while self._running:
+            sweep = last_orphan_sweep is None or time.monotonic() - last_orphan_sweep >= ORPHAN_SWEEP_INTERVAL_S
             with _log_suppressed(logging.DEBUG, "Async delegation watcher error: %s"):
                 # Completions whose owner process died while this gateway runs (#97202).
-                if last_orphan_sweep is None or time.monotonic() - last_orphan_sweep >= ORPHAN_SWEEP_INTERVAL_S:
+                if sweep:
                     last_orphan_sweep = time.monotonic()
                     await asyncio.to_thread(self._sweep_orphaned_completion_ledgers)
-                    from gateway.delegation_progress import check_waits
-                    for adapters in (self.adapters, *getattr(self, "_profile_adapters", {}).values()):
-                        if adapter := adapters.get(Platform.DISCORD):
-                            check_waits(adapter)
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.
@@ -1679,6 +1676,12 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     await self._deliver_async_delegation_groups(groups, _pr)
                 finally:
                     self._async_notices_in_delivery = []
+            if sweep:
+                with _log_suppressed(logging.WARNING, "Discord progress cleanup failed: %s"):
+                    from gateway.delegation_progress import check_waits
+                    for adapters in (self.adapters, *getattr(self, "_profile_adapters", {}).values()):
+                        if adapter := adapters.get(Platform.DISCORD):
+                            check_waits(adapter)
             await asyncio.sleep(interval)
 
     async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:

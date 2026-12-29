@@ -28,10 +28,14 @@ logger = logging.getLogger("gateway.run")
 _PLUGIN_PRODUCER = "plugin"
 
 
-def quiet_reminder(source, session_key, message_id):
+def quiet_reminder(source, session_key, message_id, metadata):
     """Discord plugin injections are proactive. Human inputs and task returns keep progress."""
     import json
-    if source.platform != Platform.DISCORD or not isinstance(message_id, str) or not message_id.startswith("["):
+    if source.platform != Platform.DISCORD:
+        return False
+    if (metadata or {}).get("hermes_plugin_injection"):
+        return True
+    if not isinstance(message_id, str) or not message_id.startswith("["):
         return False
     try:
         identity = json.loads(message_id)

@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+from gateway.delegation_progress import finish_return, park, settle_return
 from gateway.platforms.base_post_delivery import delivery_confirmed
 from gateway.turn_context import TurnContext
 
@@ -65,7 +66,6 @@ async def _delete_composed(turn_ctx: Any, compositor: Any) -> None:
     await compositor.settle()
     if compositor.message_id and compositor.message_id not in tracked:
         tracked.append(compositor.message_id)
-    from gateway.delegation_progress import settle_return
     ids = list(dict.fromkeys(str(mid) for mid in tracked if mid))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _COMPOSED_DELETE_BUDGET_SECONDS
@@ -166,6 +166,7 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         return
     if compositor is not None:
         if response.get("interrupted") or response.get("cancelled") or response.get("completed", True) is False:
+            finish_return(compositor)
             return
 
         delivery_check = asyncio.get_running_loop().create_future()
@@ -173,15 +174,18 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         keep_receipt = getattr(adapter, "keep_receipt_progress", None)
         # A native waiter may deliver after the authority already starts the next turn.
         # Stage ownership now; only the delivery callback may authorize deletion.
-        from gateway.delegation_progress import park
-        def handoff():
-            return park(compositor) or (keep_receipt(compositor) if callable(keep_receipt) else None)
+        returning = compositor.message_id in getattr(adapter, "_delegation_waits", {})
 
-        staged = handoff()
+        def handoff():
+            return park(compositor) or (keep_receipt(compositor) if not returning and callable(keep_receipt) else None)
+
+        staged = None if returning else handoff()
 
         async def _cleanup_composed() -> None:
             confirmed = delivery_confirmed.get() is not False
             delivery_check.set_result(confirmed)
+            if returning:
+                finish_return(compositor, confirmed)
             if not confirmed:
                 logger.debug("Retaining temp progress for session %s: final delivery unconfirmed", session_key)
                 return

@@ -528,14 +528,15 @@ REMINDER = '["plugin","whoop-closeout-reminder","key","nonce"]'
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", [REMINDER, '["plugin","new-reminder","key","nonce"]'])
+@pytest.mark.parametrize("identity", [None, REMINDER, '["plugin","new-reminder","key","nonce"]'])
 async def test_plugin_only_delivers_the_finished_reminder(monkeypatch, tmp_path, identity):
     class Reminder(LifecycleAgent):
         final_text = "Reminder ready"
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(), Reminder)
     result = await runner._run_agent(message="check", context_prompt="", history=[],
                                     source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
-                                    session_id="session", session_key="key", inbound_message_id=identity)
+                                    session_id="session", session_key="key", inbound_message_id=identity,
+                                    automation_metadata={"hermes_plugin_injection": True} if identity is None else None)
     from gateway.platforms.event import MessageEvent
     from gateway.session_ingress import deliver_response
     event = MessageEvent(text="check", source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
@@ -631,8 +632,50 @@ async def test_grouped_return_after_restart_reuses_only_its_own_message(monkeypa
     # Crash during the return turn, before the final answer could be delivered.
     restarted = connect_discord(LifecycleAdapter(), tmp_path)
     await sweep(restarted)
-    assert restarted.deleted == [{"chat_id": "thread", "message_id": first.message_id}]
-    assert not restarted.sent
+    assert not restarted.operations
+    assert progress.reclaim(restarted, "key", 4, ids).message_id == first.message_id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("interrupted", [False, True])
+async def test_undelivered_return_can_reclaim_original_message(monkeypatch, tmp_path, interrupted):
+    from gateway import delegation_progress as progress
+    from gateway.platforms.base_post_delivery import delivery_confirmed
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    ctx, turn = make_context(runner, adapter, _cleanup_progress=True, _cleanup_adapter=adapter)
+    msg = await start_compositor(turn)
+    msg.pending_delegations = {"a"}
+    progress.park(msg)
+    ids = ['["async_delegation","a",""]']
+    ctx.progress_compositor = progress.reclaim(adapter, "key", 2, ids)
+    register_bubble_cleanup({"interrupted": interrupted}, ctx)
+    if not interrupted:
+        token = delivery_confirmed.set(False)
+        try:
+            await adapter.pop_post_delivery_callback("key")()
+        finally:
+            delivery_confirmed.reset(token)
+    await sweep(adapter)
+    assert not adapter.deleted
+    assert progress.reclaim(adapter, "key", 3, ids).message_id == msg.message_id
+
+
+@pytest.mark.asyncio
+async def test_completed_child_waits_for_the_turn_ahead_of_it(monkeypatch):
+    from gateway import delegation_progress as progress
+    from tools import async_delegation
+    adapter = LifecycleAdapter()
+    msg = ProgressCompositor(adapter, "thread", session_key="key")
+    msg.message_id = "123"
+    msg.pending_delegations.add("child")
+    progress.park(msg)
+    now = time.time()
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 602))
+    monkeypatch.setattr(async_delegation, "_records", {"child": {"completed_at": now}})
+    adapter._active_sessions["key"] = asyncio.Event()
+    await sweep(adapter)
+    assert not adapter.operations
+    assert progress.reclaim(adapter, "key", 2, ['["async_delegation","child",""]']).message_id == "123"
 
 
 @pytest.mark.asyncio
@@ -671,6 +714,11 @@ async def test_grouped_wake_retires_extra_message_and_preserves_unfinished_child
         await adapter.pop_post_delivery_callback("key")()
     resumed = progress.reclaim(adapter, "key", 3, ['["async_delegation","a",""]', '["async_delegation","b",""]'])
     assert resumed.pending_delegations == {"c"}
+    await sweep(adapter)
+    assert not adapter.deleted
+    ctx.progress_compositor = resumed
+    register_bubble_cleanup({"completed": True}, ctx)
+    await adapter.pop_post_delivery_callback("key")()
     await sweep(adapter)
     assert adapter.deleted == [{"chat_id": "thread", "message_id": msg.message_id}]
     assert len(adapter.sent) == 2 and resumed.message_id != msg.message_id

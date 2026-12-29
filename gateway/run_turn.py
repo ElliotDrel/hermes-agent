@@ -222,7 +222,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 run_generation=run_generation, event_message_id=self._reply_anchor_for_event(event),
                 inbound_message_id=str(event.message_id) if event.message_id else None,
                 inbound_message_ids=event.message_ids(),
-                automation_ids=(getattr(event, "metadata", None) or {}).get("automation_identities"),
+                automation_metadata=event.metadata if event.internal else None,
                 channel_prompt=_turn_channel_prompt, moa_config=getattr(event, "_moa_config", None),
                 title_user_message=prepared.title_user_message,
                 persist_user_message=prepared.persist_user_message,
@@ -643,7 +643,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, message: str, context_prompt: str, history: list[dict[str, Any]],
         source: SessionSource, session_id: str, session_key: str | None = None,
         run_generation: Optional[int] = None, event_message_id: Optional[str] = None,
-        final_only: bool = False,
+        scheduled_heartbeat: bool = False,
     ) -> dict[str, Any]:
         """Forward the message to a remote Hermes API server instead of running a local AIAgent.
 
@@ -698,13 +698,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)
         _stream_consumer = (
-            None if final_only
+            None if scheduled_heartbeat
             else self._proxy_stream_consumer(source, event_message_id, _thread_metadata, _run_still_current)
         )
         stream_task = asyncio.create_task(_stream_consumer.run()) if _stream_consumer else None
 
         _adapter = self._delivery_adapter_for(source)
-        if _adapter and not final_only:
+        if _adapter and not scheduled_heartbeat:
             with suppress(Exception):
                 await _adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _adapter, source.chat_id, event_message_id, _thread_metadata))
@@ -1736,6 +1736,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if not turn_ctx.scheduled_heartbeat:
                 register_bubble_cleanup(response, turn_ctx)
             await self._run_agent_deliver_first_response(turn_ctx, adapter, response, result, stream_task)
+        else:
+            from gateway.delegation_progress import finish_return
+            finish_return(turn_ctx.progress_compositor)
         # A retained (undelivered, interrupted) predecessor message is never lent to its successor,
         # even within one run generation.
         if getattr(turn_ctx, "progress_compositor", None) is not None:
@@ -1804,7 +1807,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         # Restart the typing indicator only for interactive follow-ups.
         from gateway.run_plugin_injection import quiet_reminder
-        if _clear_adapter and not quiet_reminder(next_source, next_session_key, next_inbound_id):
+        automation = pending_event.metadata if pending_event is not None and pending_event.internal else None
+        if _clear_adapter and not quiet_reminder(next_source, next_session_key, next_inbound_id, automation):
             with suppress(Exception):
                 await _clear_adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _clear_adapter, source.chat_id, next_message_id, _status_thread_metadata))
@@ -1835,7 +1839,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                     run_generation=run_generation, _interrupt_depth=_interrupt_depth + 1,
                     event_message_id=next_message_id, inbound_message_id=next_inbound_id,
                     inbound_message_ids=pending_event.message_ids() if pending_event is not None else [],
-                    automation_ids=(getattr(pending_event, "metadata", None) or {}).get("automation_identities"),
+                    automation_metadata=automation,
                     channel_prompt=next_channel_prompt, message_type=next_message_type,
                     persist_user_message=next_persist_message, persist_user_display_kind=next_display_kind,
                     reply_expected=next_reply_expected, persist_user_display_metadata={
@@ -2133,18 +2137,18 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         reply_expected: Optional[bool] = None,
         scheduled_heartbeat: bool = False,
         title_user_message: Optional[str] = None,
-        automation_ids: Optional[list[str]] = None,
+        automation_metadata: Optional[dict] = None,
     ) -> dict[str, Any]:
         """Run the agent; returns the full run_conversation result dict.
 
         Keys: "final_response", "messages", "api_calls", "completed"."""
         from gateway.run_plugin_injection import quiet_reminder
-        final_only = quiet_reminder(source, session_key, inbound_message_id)
+        final_only = quiet_reminder(source, session_key, inbound_message_id, automation_metadata)
         if self._get_proxy_url():
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,
-                event_message_id=event_message_id, final_only=scheduled_heartbeat or final_only,
+                event_message_id=event_message_id, scheduled_heartbeat=scheduled_heartbeat or final_only,
             )
             # The remote turn is this admission's executed turn (``TurnRunner.run_sync`` records
             # the local one): without it a finite run would settle as a no-execution refusal.
@@ -2187,7 +2191,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             voice_turn=str(getattr(message_type, "value", message_type) or "").lower() == "voice",
         )
         turn_ctx.final_only = final_only
-        turn_ctx.automation_ids = automation_ids or []
+        turn_ctx.automation_ids = (automation_metadata or {}).get("automation_identities") or []
         # Expose only the current turn's queue to busy steering. A displaced turn must not publish
         # into a successor; ``TurnState.clear`` drops the reference.
         if (session_key and turn_ctx.progress_compositor_mode == "single_message"
@@ -2242,6 +2246,10 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 return await self._run_agent_queued_followup(
                     turn_ctx, adapter, pending, pending_event, response, result, stream_task,
                 )
+        except BaseException:
+            from gateway.delegation_progress import finish_return
+            finish_return(turn_ctx.progress_compositor)
+            raise
         finally:
             await self._run_agent_cleanup_turn_tasks(
                 turn_ctx, progress_task=progress_task, log_task=log_task, interrupt_monitor=interrupt_monitor,

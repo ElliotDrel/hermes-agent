@@ -842,7 +842,8 @@ class GatewayTurnHygieneMixin:
         from gateway.bot_peer_notices import automatic_notices_allowed
         from gateway.display_config import resolve_display_setting
         from gateway.run_plugin_injection import quiet_reminder
-        attempt.progress_suppressed = quiet_reminder(source, session_key, event.message_id) or (
+        automation = getattr(event, "metadata", None) if getattr(event, "internal", False) else None
+        attempt.progress_suppressed = quiet_reminder(source, session_key, event.message_id, automation) or (
             bool(getattr(event, "_heartbeat_session_id", None)) and not resolve_display_setting(
                 hs.data, source.platform.value, "heartbeat_progress", True,
             )
@@ -861,7 +862,7 @@ class GatewayTurnHygieneMixin:
         compositor = take_receipt(session_key, run_generation, event.message_ids()) if callable(take_receipt) else None
         from gateway.delegation_progress import reclaim
         compositor = compositor or reclaim(
-            adapter, session_key, run_generation, (getattr(event, "metadata", None) or {}).get("automation_identities") or [event.message_id],
+            adapter, session_key, run_generation, (automation or {}).get("automation_identities") or [event.message_id],
         )
         compositor = compositor or ProgressCompositor(
             adapter, source.chat_id, reply_to=event.message_id,
