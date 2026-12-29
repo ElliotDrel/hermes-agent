@@ -38,7 +38,7 @@ def _save(adapter):
         atomic_json_write(path, {
             mid: [w.message.chat_id, w.message.session_key, sorted(w.message.pending_delegations), w.last_activity,
                   w.retirement, w.terminal]
-            for mid, w in adapter._delegation_waits.items()
+            for mid, w in (adapter._delegation_returns | adapter._delegation_waits).items()
         }, mode=0o600)
     except OSError:
         logger.warning("Could not checkpoint Discord waits", exc_info=True)
@@ -48,6 +48,7 @@ def restore(adapter):
     """Restore only IDs owned by this profile and bot. Never scan channel history."""
     if adapter.__dict__.get("_wait_journal") is not None:
         return
+    adapter.__dict__.setdefault("_delegation_returns", {})
     waits = adapter.__dict__.setdefault("_delegation_waits", {})
     path = adapter._wait_journal = _journal(adapter)
     if path is None:
@@ -102,6 +103,7 @@ def park(ctx, message):
     held.delivery_checks = []
     held.pending_delegations = ids
     held.publish_status("\u23f3 Waiting for subagents\u2026")
+    adapter._delegation_returns.pop(held.message_id, None)
     adapter._delegation_waits[held.message_id] = _Wait(held, time.time())
     _save(adapter)
     _start_monitor(adapter)
@@ -109,6 +111,7 @@ def park(ctx, message):
 
 
 def reclaim(adapter, key, generation, message_ids):
+    restore(adapter)
     waits = adapter.__dict__.get("_delegation_waits")
     if not waits:
         return None
@@ -129,7 +132,7 @@ def reclaim(adapter, key, generation, message_ids):
         if wait.retirement or held.session_key != key or completed.isdisjoint(held.pending_delegations):
             continue
         if resumed is None:
-            del waits[mid]
+            returning = waits.pop(mid)
             resumed = held.successor()
             resumed.generation = generation
         else:
@@ -137,8 +140,26 @@ def reclaim(adapter, key, generation, message_ids):
             wait.retirement = "quiet"
         resumed.pending_delegations.update(held.pending_delegations - completed)
     if resumed is not None:
+        # During delivery the turn owns the message, but a restart still needs
+        # either the remaining siblings or a quiet cleanup of the old status.
+        if resumed.pending_delegations:
+            returning.message = resumed
+        else:
+            returning.retirement = "quiet"
+        adapter._delegation_returns[resumed.message_id] = returning
         _save(adapter)
     return resumed
+
+
+def settle_return(adapter, mid, deleted):
+    returning = adapter.__dict__.get("_delegation_returns", {}).pop(mid, None)
+    if returning is None:
+        return
+    if not deleted:
+        returning.retirement = "quiet"
+        adapter._delegation_waits[mid] = returning
+        _start_monitor(adapter)
+    _save(adapter)
 
 
 def _retirement(wait, records, now):

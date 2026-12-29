@@ -19,9 +19,10 @@ incorporate newer changes from it before merging.
 
 ### Discord delegation progress and automatic closeout reminders
 
-Keep the same temporary Discord message across background delegation and completion.
+With `display.platforms.discord.progress_compositor: single_message`, keep the same temporary
+Discord message across background delegation and completion.
 Reconcile waiting IDs after restart and retire them after ten minutes without verified activity.
-Only automatic WHOOP closeout injections skip progress, including pre-turn compaction.
+Automatic WHOOP closeout injections skip progress, including pre-turn compaction.
 Remove when upstream supports both a durable delegation handoff and per-producer quiet delivery.
 
 ### Vision tool description

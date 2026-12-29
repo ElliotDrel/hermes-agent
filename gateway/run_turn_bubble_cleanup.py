@@ -65,6 +65,7 @@ async def _delete_composed(turn_ctx: Any, compositor: Any) -> None:
     await compositor.settle()
     if compositor.message_id and compositor.message_id not in tracked:
         tracked.append(compositor.message_id)
+    from gateway.delegation_progress import settle_return
     ids = list(dict.fromkeys(str(mid) for mid in tracked if mid))
     loop = asyncio.get_running_loop()
     deadline = loop.time() + _COMPOSED_DELETE_BUDGET_SECONDS
@@ -86,6 +87,7 @@ async def _delete_composed(turn_ctx: Any, compositor: Any) -> None:
                 await asyncio.sleep(min(0.25, max(0.0, deadline - loop.time())))
         else:
             logger.warning("Temp bubble delete unconfirmed chat=%s message=%s after 2 attempts", chat_id, mid)
+        settle_return(adapter, mid, mid not in tracked)
         if loop.time() >= deadline:
             logger.warning("Temp bubble cleanup budget exhausted chat=%s unattempted=%s", chat_id, ids[index + 1:])
             return
@@ -179,9 +181,6 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         async def _cleanup_composed() -> None:
             confirmed = delivery_confirmed.get() is not False
             delivery_check.set_result(confirmed)
-            if staged is not None and staged.pending_delegations and staged.generation is None:
-                await staged.flush(force=True)
-                return
             if not confirmed:
                 logger.debug("Retaining temp progress for session %s: final delivery unconfirmed", session_key)
                 return
@@ -189,12 +188,13 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
                 if staged is not None and staged.generation is None:
                     await staged.flush(force=True)
                 return
-            if callable(keep_receipt):
-                await compositor.settle()
-                held = park(turn_ctx, compositor) or keep_receipt(compositor)
-                if held:
-                    await held.flush(force=True)
-                    return
+            await compositor.settle()
+            held = park(turn_ctx, compositor)
+            if held is None and callable(keep_receipt):
+                held = keep_receipt(compositor)
+            if held:
+                await held.flush(force=True)
+                return
             await _delete_composed(turn_ctx, compositor)
 
         adapter.register_post_delivery_callback(session_key, _cleanup_composed, generation=turn_ctx.run_generation)

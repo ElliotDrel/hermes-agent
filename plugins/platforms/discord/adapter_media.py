@@ -79,7 +79,7 @@ class DiscordMediaMixin:
         return result
 
     async def delete_message(self, chat_id: str, message_id: str) -> bool:
-        """Delete a message the bot posted; False when Discord refuses (missing permission, gone)."""
+        """Confirm the bot message is gone, including an earlier delete that timed out."""
         from plugins.platforms.discord.adapter import _prompt_target_id
         if not self._client:
             return False
@@ -90,6 +90,8 @@ class DiscordMediaMixin:
             await channel.get_partial_message(int(message_id)).delete()
             return True
         except Exception as e:  # health: allow BLE001 -- best-effort delete: every failure is a logged False
+            if getattr(e, "code", None) == 10008:  # Discord Unknown Message
+                return True
             logger.debug("[%s] Could not delete Discord message %s: %s", self.name, message_id, e)
             return False
 

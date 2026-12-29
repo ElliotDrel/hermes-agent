@@ -518,8 +518,12 @@ async def test_closeout_only_delivers_the_finished_reminder(monkeypatch, tmp_pat
     result = await runner._run_agent(message="check", context_prompt="", history=[],
                                     source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
                                     session_id="session", session_key="key", inbound_message_id=REMINDER)
-    assert result["final_response"] == "Reminder ready"
-    assert adapter.operations == []
+    from gateway.platforms.event import MessageEvent
+    from gateway.session_ingress import deliver_response
+    event = MessageEvent(text="check", source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
+                         internal=True, message_id=REMINDER)
+    assert await deliver_response(adapter, event, "key", result["final_response"])
+    assert [(op, content) for op, _, content in adapter.operations] == [("send", "Reminder ready")]
 
 
 @pytest.mark.asyncio
@@ -531,7 +535,8 @@ async def test_delegation_retains_one_message_until_return_or_silence(monkeypatc
     monkeypatch.setattr(async_delegation, "delegation_activity", lambda: records)
     args = dict(_cleanup_progress=True, _cleanup_adapter=adapter, session_id="parent")
     ctx, turn = make_context(runner, adapter, **args)
-    first = await start_compositor(turn)
+    first = turn.start_progress_compositor()
+    assert first.message_id is None
     records.append(dict(session_key="key", parent_session_id="parent", delegation_id="child",
                         status="running", dispatched_at=time.time(), seconds_since_progress=0))
     register_bubble_cleanup({"completed": True}, ctx)
@@ -596,7 +601,6 @@ async def test_grouped_return_after_restart_reuses_only_its_own_message(monkeypa
     progress.restore(restored)  # before Discord has published the bot ID
     restored._client = adapter._client
     restored._discord_recovery_store = adapter._discord_recovery_store
-    progress.restore(restored)
     ids = ['["async_delegation","a",""]', '["async_delegation","b",""]']
     assert progress.reclaim(restored, "other", 2, ids) is None
     assert progress.reclaim(restored, "key", 2, ["123"]) is None
@@ -604,6 +608,15 @@ async def test_grouped_return_after_restart_reuses_only_its_own_message(monkeypa
     assert resumed.message_id == first.message_id and not resumed.pending_delegations
     assert progress.reclaim(restored, "key", 3, ids) is None
     restored._wait_monitor.cancel()
+    # Crash during the return turn, before the final answer could be delivered.
+    restarted = LifecycleAdapter()
+    restarted._client = adapter._client
+    restarted._discord_recovery_store = adapter._discord_recovery_store
+    progress.restore(restarted)
+    await progress.check_waits(restarted)
+    assert restarted.deleted == [{"chat_id": "thread", "message_id": first.message_id}]
+    assert not restarted.sent
+    restarted._wait_monitor.cancel()
 
 
 @pytest.mark.asyncio
