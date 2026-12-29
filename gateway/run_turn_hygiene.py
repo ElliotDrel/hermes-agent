@@ -841,8 +841,12 @@ class GatewayTurnHygieneMixin:
         same ID. Posted concurrently, so it never delays compression or the turn behind it."""
         from gateway.bot_peer_notices import automatic_notices_allowed
         from gateway.display_config import resolve_display_setting
-        attempt.progress_suppressed = bool(getattr(event, "_heartbeat_session_id", None)) and not resolve_display_setting(
-            hs.data, source.platform.value, "heartbeat_progress", True,
+        from gateway.run_plugin_injection import quiet_reminder
+        automation = getattr(event, "metadata", None) if getattr(event, "internal", False) else None
+        attempt.progress_suppressed = quiet_reminder(source, session_key, event.message_id, automation) or (
+            bool(getattr(event, "_heartbeat_session_id", None)) and not resolve_display_setting(
+                hs.data, source.platform.value, "heartbeat_progress", True,
+            )
         )
         if not (source.platform == Platform.DISCORD and session_key and not attempt.progress_suppressed
                 and self._is_session_run_current(session_key, run_generation)
@@ -856,6 +860,10 @@ class GatewayTurnHygieneMixin:
             return
         take_receipt = getattr(adapter, "take_receipt_progress", None)
         compositor = take_receipt(session_key, run_generation, event.message_ids()) if callable(take_receipt) else None
+        from gateway.delegation_progress import reclaim
+        compositor = compositor or reclaim(
+            adapter, session_key, run_generation, (automation or {}).get("automation_identities") or [event.message_id],
+        )
         compositor = compositor or ProgressCompositor(
             adapter, source.chat_id, reply_to=event.message_id,
             # Presentation must not partition Discord backfill or enter reply context.

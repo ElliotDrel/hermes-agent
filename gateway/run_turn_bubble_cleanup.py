@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
+from gateway.delegation_progress import finish_return, park, retire_return
 from gateway.platforms.base_post_delivery import delivery_confirmed
 from gateway.turn_context import TurnContext
 
@@ -63,6 +64,8 @@ async def _delete_composed(turn_ctx: Any, compositor: Any) -> None:
         return
     # Freeze the message (and learn its ID if the initial send was still in flight) before deleting.
     await compositor.settle()
+    if compositor.pending_delegations:
+        return  # The late-send callback hands the ID to delegation recovery.
     if compositor.message_id and compositor.message_id not in tracked:
         tracked.append(compositor.message_id)
     ids = list(dict.fromkeys(str(mid) for mid in tracked if mid))
@@ -164,6 +167,7 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         return
     if compositor is not None:
         if response.get("interrupted") or response.get("cancelled") or response.get("completed", True) is False:
+            finish_return(compositor)
             return
 
         delivery_check = asyncio.get_running_loop().create_future()
@@ -171,11 +175,24 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         keep_receipt = getattr(adapter, "keep_receipt_progress", None)
         # A native waiter may deliver after the authority already starts the next turn.
         # Stage ownership now; only the delivery callback may authorize deletion.
-        staged = keep_receipt(compositor) if callable(keep_receipt) else None
+        wait = getattr(adapter, "_delegation_waits", {}).get(compositor.message_id)
+        returning = wait is not None and wait.claim is compositor
+
+        def handoff():
+            return park(compositor) or (keep_receipt(compositor) if callable(keep_receipt) else None)
+
+        staged = None if returning else handoff()
 
         async def _cleanup_composed() -> None:
             confirmed = delivery_confirmed.get() is not False
             delivery_check.set_result(confirmed)
+            if returning:
+                held, retired = finish_return(compositor, confirmed)
+                cleanup = [retire_return(item) for item in retired]
+                if held:
+                    cleanup.append(held.flush(force=True))
+                await asyncio.gather(*cleanup)
+                return
             if not confirmed:
                 logger.debug("Retaining temp progress for session %s: final delivery unconfirmed", session_key)
                 return
@@ -183,12 +200,10 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
                 if staged is not None and staged.generation is None:
                     await staged.flush(force=True)
                 return
-            if callable(keep_receipt):
-                await compositor.settle()
-                held = keep_receipt(compositor)
-                if held:
-                    await held.flush(force=True)
-                    return
+            await compositor.settle()
+            if held := handoff():
+                await held.flush(force=True)
+                return
             await _delete_composed(turn_ctx, compositor)
 
         adapter.register_post_delivery_callback(session_key, _cleanup_composed, generation=turn_ctx.run_generation)

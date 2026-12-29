@@ -1475,6 +1475,8 @@ class DiscordAdapter(DiscordLiveGatesMixin, DiscordAuthorizationMixin, DiscordMe
                 logger.info("[%s] Connected as %s", adapter_self.name, adapter_self._client.user)
                 await adapter_self._resolve_allowed_usernames()
                 adapter_self._ready_event.set()
+                from gateway.delegation_progress import restore
+                restore(adapter_self)
                 if adapter_self._post_connect_task and not adapter_self._post_connect_task.done():
                     adapter_self._post_connect_task.cancel()
                 adapter_self._post_connect_task = asyncio.create_task(
@@ -7606,7 +7608,7 @@ def register(ctx) -> None:
         platform_hint=PLATFORM_HINT,
         display_tier="high",
         # "-# " subtext reads as metadata.
-        display_overrides={"reasoning_style": "subtext"},
+        display_overrides={"reasoning_style": "subtext", "heartbeat_progress": False},
         env_overrides=gateway_env.ENV_OVERRIDES,
         env_enable_credentials=gateway_env.ENV_ENABLE_CREDENTIALS, **gateway_env.AUTHZ,
     )

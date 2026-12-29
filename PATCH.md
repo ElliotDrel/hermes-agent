@@ -17,6 +17,18 @@ incorporate newer changes from it before merging.
 
 ## Changes without patch numbers
 
+### Discord delegation progress and proactive reminders
+
+With `display.platforms.discord.progress_compositor: single_message`, keep the same temporary
+Discord message across background delegation and completion.
+The existing delegation watcher checks IDs in the profile's Discord recovery database.
+The original IDs stay recoverable until delivery succeeds or Hermes posts the interruption notice.
+After ten minutes without verified activity, it edits the same message into an interruption
+notice. Restarting preserves the deadline. Only a matching queued return defers the notice.
+Discord plugin injections and scheduled heartbeats default to final-only delivery, including
+pre-turn compaction. Explicit heartbeat overrides still apply. Direct cron sends are unchanged.
+Remove when upstream supports durable delegation handoff and quiet proactive delivery.
+
 ### Vision tool description
 
 Reserve image loads for unseen images and detail crops. Remove this wording when upstream stops requesting a tool call for images already in context.
@@ -695,7 +707,7 @@ transport, typed edit-failure backoff and one-message ownership remain.
 Single-message progress is temporary regardless of cleanup_progress. Ordinary turns delete
 it only after confirmed terminal delivery (a delivered error reply counts); refused or
 empty delivery and interrupted/cancelled/incomplete turns keep it. Scheduled heartbeats
-show normal progress by default (display.heartbeat_progress, normal per-platform
+show normal progress by default except on Discord (display.heartbeat_progress, normal per-platform
 overrides) and delete their own progress on completion, including intentional silence;
 false hides execution and pre-agent compression progress, including hold-expiry notices,
 without hiding actionable failures. The final owner deletes only its owned ID: two attempts per

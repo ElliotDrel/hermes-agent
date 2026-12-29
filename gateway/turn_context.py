@@ -116,6 +116,8 @@ class TurnContext:
     _native_slack_task_cards: bool = False
     native_tool_start_callback: Optional[Callable] = None
     native_tool_complete_callback: Optional[Callable] = None
+    final_only: bool = False
+    automation_ids: list[str] = field(default_factory=list)
 
     @property
     def _status_adapter(self) -> Any:

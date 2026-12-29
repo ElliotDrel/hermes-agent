@@ -68,6 +68,15 @@ async def test_delete_message_failure_is_nonfatal():
 
 
 @pytest.mark.asyncio
+async def test_already_deleted_message_confirms_cleanup():
+    gone = RuntimeError("Unknown Message")
+    gone.code = 10008
+    partial = SimpleNamespace(delete=AsyncMock(side_effect=gone))
+    adapter = _adapter(SimpleNamespace(get_partial_message=MagicMock(return_value=partial)))
+    assert await adapter.delete_message("555", "42") is True
+
+
+@pytest.mark.asyncio
 async def test_delete_message_disconnected_is_false():
     adapter = DiscordAdapter(PlatformConfig(enabled=True, token="***"))
     adapter._client = None

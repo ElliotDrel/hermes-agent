@@ -295,10 +295,14 @@ class TestProgressCompositor:
         config = {"display": {"platforms": {"discord": {"progress_compositor": "many_messages"}}}}
         assert resolve_display_setting(config, "discord", "progress_compositor") == "off"
 
-    def test_heartbeat_progress_defaults_on_and_is_overridable(self):
+    def test_heartbeat_progress_defaults_off_on_discord_and_is_overridable(self):
         from gateway.display_config import resolve_display_setting
 
-        assert resolve_display_setting({}, "discord", "heartbeat_progress") is True
+        from hermes_cli.plugins import discover_plugins
+        discover_plugins()
+        assert resolve_display_setting({}, "discord", "heartbeat_progress") is False
+        assert resolve_display_setting({}, "telegram", "heartbeat_progress") is True
+        assert resolve_display_setting({"display": {"heartbeat_progress": True}}, "discord", "heartbeat_progress") is True
         for value in (False, "off", "false", "0"):
             config = {"display": {"platforms": {"discord": {"heartbeat_progress": value}}}}
             assert resolve_display_setting(config, "discord", "heartbeat_progress") is False, value

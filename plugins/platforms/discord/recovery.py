@@ -65,6 +65,19 @@ class DiscordRecoveryStore:
             logger.warning("Discord recovery ledger unavailable: %s", exc)
             return default
 
+    def delegation_waits(self, bot):
+        return self.call(lambda db: db.execute(
+            "SELECT message, chat, route, children, activity, state FROM discord_waits WHERE bot=?", (bot,)
+        ).fetchall())
+
+    def save_waits(self, rows):
+        self.call(lambda db: db.executemany(
+            "INSERT OR REPLACE INTO discord_waits VALUES (?,?,?,?,?,?,?)", rows,
+        ))
+
+    def forget_wait(self, bot, message):
+        self.call(lambda db: db.execute("DELETE FROM discord_waits WHERE bot=? AND message=?", (bot, message)))
+
     def failed_admission(self, ids: list[str], channel: str, route: str, status: str) -> bool:
         """Mark only IDs whose native admission failed. A completed reply always wins."""
         def write(conn):
@@ -139,6 +152,10 @@ class DiscordRecoveryStore:
         from hermes_state_wal import apply_wal_with_fallback
         apply_wal_with_fallback(conn, db_label="discord_recovery.db")
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS discord_waits (
+                bot TEXT, message TEXT, chat TEXT, route TEXT, children TEXT, activity REAL, state TEXT,
+                PRIMARY KEY (bot, message)
+            );
             CREATE TABLE IF NOT EXISTS discord_messages (
                 message_id TEXT PRIMARY KEY, channel_id TEXT, thread_id TEXT, parent_channel_id TEXT,
                 author_id TEXT, created_at TEXT, status TEXT NOT NULL,

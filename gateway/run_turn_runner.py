@@ -284,7 +284,7 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
 
     def _setup_stream_consumer(self, platform_key):
         ctx = self._ctx
-        if ctx.mute_notification_reply:
+        if ctx.mute_notification_reply or getattr(ctx, "final_only", False):
             return None, None, None, False
         stream_consumer = None
         # The streaming-TTS consumer is created on the outer loop thread before run_sync launches;
@@ -531,6 +531,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         runner = self._runner
         agent._notification_config = ctx.user_config
         agent._notification_platform = ctx.source.platform
+        from functools import partial
+        from gateway.delegation_progress import track_launch
+        agent._on_delegation = (partial(ctx._loop_for_step.call_soon_threadsafe, track_launch, ctx.progress_compositor)
+                                if ctx.progress_compositor else None)
         # ALWAYS attached (never gated to None): its body gates each event class, and subagent-
         # failure notices must fire even with tool_progress/thinking off.
         agent.tool_progress_callback = ctx.progress_callback
