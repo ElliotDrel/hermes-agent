@@ -70,10 +70,9 @@ class DiscordRecoveryStore:
             "SELECT message, chat, route, children, activity, state FROM discord_waits WHERE bot=?", (bot,)
         ).fetchall())
 
-    def save_wait(self, bot, message, chat, route, children, activity, state):
-        self.call(lambda db: db.execute(
-            "INSERT OR REPLACE INTO discord_waits VALUES (?,?,?,?,?,?,?)",
-            (bot, message, chat, route, children, activity, state),
+    def save_waits(self, rows):
+        self.call(lambda db: db.executemany(
+            "INSERT OR REPLACE INTO discord_waits VALUES (?,?,?,?,?,?,?)", rows,
         ))
 
     def forget_wait(self, bot, message):

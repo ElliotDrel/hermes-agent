@@ -123,12 +123,18 @@ class ProgressCompositor:
             self.editing_disabled = True
             return SendResult(success=False, error=str(exc))
         if getattr(result, "success", False) and getattr(result, "message_id", None):
-            self.message_id = str(result.message_id)
+            self._adopt_message_id(result.message_id)
             self._last_rendered = initial_text
             self._dirty = self._fit_render() != initial_text
         else:
             self.editing_disabled = True
         return result
+
+    def _adopt_message_id(self, message_id):
+        self.message_id = str(message_id)
+        if self.pending_delegations:
+            from gateway.delegation_progress import track_launch
+            track_launch(self)
 
     def _hand_off_late_send(self, send: "asyncio.Future[Any]", text: str) -> None:
         self._late_send, self._late_text = send, text
@@ -140,7 +146,7 @@ class ProgressCompositor:
         result = send.result()
         if not (getattr(result, "success", False) and getattr(result, "message_id", None)):
             return
-        self.message_id = str(result.message_id)
+        self._adopt_message_id(result.message_id)
         self._last_rendered = self._late_text
         if not self.closed:
             self.editing_disabled = False

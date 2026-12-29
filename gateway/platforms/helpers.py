@@ -275,6 +275,11 @@ def typing_refresh_wanted(adapter: Any, event: MessageEvent) -> bool:
         return False
     if getattr(event, "_heartbeat_session_id", None):
         return False
+    if getattr(event, "internal", False):
+        from gateway.run_plugin_injection import quiet_reminder
+        metadata = event.metadata or {}
+        if quiet_reminder(event.source, metadata.get("gateway_session_key"), event.message_id, metadata):
+            return False
     return sender_may_see_activity(adapter, event)
 
 

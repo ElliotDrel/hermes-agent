@@ -531,7 +531,10 @@ class TurnRunner(GatewayTurnProgressMixin, GatewaySessionAgentMixin):
         runner = self._runner
         agent._notification_config = ctx.user_config
         agent._notification_platform = ctx.source.platform
-        agent._turn_delegation_ids = ctx.progress_compositor.pending_delegations if ctx.progress_compositor else None
+        from functools import partial
+        from gateway.delegation_progress import track_launch
+        agent._on_delegation = (partial(ctx._loop_for_step.call_soon_threadsafe, track_launch, ctx.progress_compositor)
+                                if ctx.progress_compositor else None)
         # ALWAYS attached (never gated to None): its body gates each event class, and subagent-
         # failure notices must fire even with tool_progress/thinking off.
         agent.tool_progress_callback = ctx.progress_callback

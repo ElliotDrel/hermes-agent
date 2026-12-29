@@ -4,7 +4,7 @@ import asyncio
 import logging
 from typing import Any
 
-from gateway.delegation_progress import finish_return, park, settle_return
+from gateway.delegation_progress import finish_return, park, retire_return
 from gateway.platforms.base_post_delivery import delivery_confirmed
 from gateway.turn_context import TurnContext
 
@@ -87,7 +87,6 @@ async def _delete_composed(turn_ctx: Any, compositor: Any) -> None:
                 await asyncio.sleep(min(0.25, max(0.0, deadline - loop.time())))
         else:
             logger.warning("Temp bubble delete unconfirmed chat=%s message=%s after 2 attempts", chat_id, mid)
-        settle_return(adapter, mid, mid not in tracked)
         if loop.time() >= deadline:
             logger.warning("Temp bubble cleanup budget exhausted chat=%s unattempted=%s", chat_id, ids[index + 1:])
             return
@@ -174,10 +173,11 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         keep_receipt = getattr(adapter, "keep_receipt_progress", None)
         # A native waiter may deliver after the authority already starts the next turn.
         # Stage ownership now; only the delivery callback may authorize deletion.
-        returning = compositor.message_id in getattr(adapter, "_delegation_waits", {})
+        wait = getattr(adapter, "_delegation_waits", {}).get(compositor.message_id)
+        returning = wait is not None and wait.claim is compositor
 
         def handoff():
-            return park(compositor) or (keep_receipt(compositor) if not returning and callable(keep_receipt) else None)
+            return park(compositor) or (keep_receipt(compositor) if callable(keep_receipt) else None)
 
         staged = None if returning else handoff()
 
@@ -185,7 +185,11 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
             confirmed = delivery_confirmed.get() is not False
             delivery_check.set_result(confirmed)
             if returning:
-                finish_return(compositor, confirmed)
+                if held := finish_return(compositor, confirmed):
+                    await held.flush(force=True)
+                elif confirmed and wait.state == "delete":
+                    await retire_return(wait)
+                return
             if not confirmed:
                 logger.debug("Retaining temp progress for session %s: final delivery unconfirmed", session_key)
                 return

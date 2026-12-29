@@ -934,7 +934,7 @@ def _grouped_fanout(monkeypatch, tasks, gates, accepted=None):
     import tools.delegate_tool as dt
 
     parent = MagicMock()
-    parent._turn_delegation_ids = accepted
+    parent._on_delegation = accepted.add if accepted is not None else None
     parent._delegate_depth = 0
     parent.session_id = "sess"
     parent._interrupt_requested = False
