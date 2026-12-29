@@ -1076,7 +1076,6 @@ display:
     discord:
       progress_compositor: single_message
       tool_progress: all
-      heartbeat_progress: true
 ```
 
 Its top header refreshes every minute with elapsed minutes, iteration count, current
@@ -1098,13 +1097,21 @@ The overall Discord message limit still applies.
 The temporary message is posted concurrently with the turn, so it never delays the
 worker. Single-message progress is always temporary: it is deleted after confirmed final
 delivery, including delivered terminal errors. Failed/empty delivery and interrupted
-or cancelled ordinary turns keep their breadcrumbs. Scheduled heartbeat progress
-is enabled by default and is deleted when the heartbeat finishes, even for
-intentional `[SILENT]` completion. Setting
-`display.platforms.discord.heartbeat_progress: false` hides its execution and
-pre-agent compression progress without hiding actionable approvals, failures, or
-material final results. This setting can also be applied globally as
-`display.heartbeat_progress`. Queued turns clean up only their own message IDs.
+or cancelled ordinary turns keep their breadcrumbs. Queued turns clean up only
+their own message IDs.
+
+Background subagents keep the original message while they work. Hermes resumes
+editing it when their results arrive. After ten minutes without verified activity,
+Hermes edits the message into an interruption notice. Restarting the gateway
+preserves that deadline. The notice does not cancel the work.
+
+Discord shows only the result of plugin reminders and scheduled heartbeats by
+default. Approvals and actionable failures stay visible. To show temporary
+heartbeat progress, including pre-turn compression, set
+`display.platforms.discord.heartbeat_progress: true`. This overrides the global
+`display.heartbeat_progress` setting. Hermes removes that progress when the
+heartbeat finishes, including a silent `[SILENT]` result.
+
 Progress metadata remains nonconversational and does not alter model inputs,
 history, prompt caching, or compression/adoption policy.
 
