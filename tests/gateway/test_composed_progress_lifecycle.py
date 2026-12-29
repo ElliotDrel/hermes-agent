@@ -701,7 +701,9 @@ async def test_only_matching_durable_return_delays_expiry(monkeypatch, tmp_path)
     ids = ['["async_delegation","other",""]', '["async_delegation","child",""]']
     envelope = {"route": "key", "automation": {"identity": ids[0], "identities": ids}}
     row = {"status": "queued", "payload": {"native_text_v1": envelope}}
-    monkeypatch.setattr("hermes_state_runtime.pending_native_admissions", lambda db: [row])
+    # The admission query prefilters serialized payloads by substring.
+    unrelated = {"status": "queued", "payload": {"text": "explain native_text_v1"}}
+    monkeypatch.setattr("hermes_state_runtime.pending_native_admissions", lambda db: [unrelated, row])
     await sweep(adapter)
     assert not adapter.operations
     ids.pop()

@@ -163,9 +163,11 @@ def _durable_returns(adapter, keys):
     authority = authority_for_home(adapter.gateway_runner, adapter._discord_recovery_store._hermes_home)
     if authority:
         for row in pending_native_admissions(authority.db):
-            envelope = row["payload"]["native_text_v1"]
-            if row["status"] in ("queued", "started") and envelope.get("route") in keys:
-                auto = envelope.get("automation", {})
+            envelope = row["payload"].get("native_text_v1")
+            if not isinstance(envelope, dict) or envelope.get("route") not in keys:
+                continue
+            auto = envelope.get("automation")
+            if row["status"] in ("queued", "started") and isinstance(auto, dict):
                 yield from _return_ids(auto.get("identities") or [auto.get("identity")])
 
 
