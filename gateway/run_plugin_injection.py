@@ -29,7 +29,7 @@ _PLUGIN_PRODUCER = "plugin"
 
 
 def quiet_reminder(source, session_key, message_id):
-    """Only the automatic closeout injection is final-only. Human inputs keep receipts."""
+    """Discord plugin injections are proactive. Human inputs and task returns keep progress."""
     import json
     if source.platform != Platform.DISCORD or not isinstance(message_id, str) or not message_id.startswith("["):
         return False
@@ -38,7 +38,7 @@ def quiet_reminder(source, session_key, message_id):
     except ValueError:
         return False
     return (isinstance(identity, list) and len(identity) == 4
-            and identity[:3] == [_PLUGIN_PRODUCER, "whoop-closeout-reminder", session_key])
+            and identity[0] == _PLUGIN_PRODUCER and identity[2] == session_key)
 
 
 def _plugin_admission(row) -> bool:

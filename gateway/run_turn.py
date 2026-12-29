@@ -643,7 +643,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         self, message: str, context_prompt: str, history: list[dict[str, Any]],
         source: SessionSource, session_id: str, session_key: str | None = None,
         run_generation: Optional[int] = None, event_message_id: Optional[str] = None,
-        scheduled_heartbeat: bool = False, final_only: bool = False,
+        final_only: bool = False,
     ) -> dict[str, Any]:
         """Forward the message to a remote Hermes API server instead of running a local AIAgent.
 
@@ -698,13 +698,13 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         _thread_metadata: Optional[dict[str, Any]] = self._thread_metadata_for_source(source, event_message_id)
         _stream_consumer = (
-            None if scheduled_heartbeat or final_only
+            None if final_only
             else self._proxy_stream_consumer(source, event_message_id, _thread_metadata, _run_still_current)
         )
         stream_task = asyncio.create_task(_stream_consumer.run()) if _stream_consumer else None
 
         _adapter = self._delivery_adapter_for(source)
-        if _adapter and not (scheduled_heartbeat or final_only):
+        if _adapter and not final_only:
             with suppress(Exception):
                 await _adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _adapter, source.chat_id, event_message_id, _thread_metadata))
@@ -1802,8 +1802,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             if _pk:
                 _completed_turns.discard(_pk)
 
-        # Restart the typing indicator; the outer typing task may be stale.
-        if _clear_adapter:
+        # Restart the typing indicator only for interactive follow-ups.
+        from gateway.run_plugin_injection import quiet_reminder
+        if _clear_adapter and not quiet_reminder(next_source, next_session_key, next_inbound_id):
             with suppress(Exception):
                 await _clear_adapter.send_typing(source.chat_id, metadata=typing_metadata_for_turn(
                     _clear_adapter, source.chat_id, next_message_id, _status_thread_metadata))
@@ -2143,7 +2144,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             result = await self._run_agent_via_proxy(
                 message=message, context_prompt=context_prompt, history=history, source=source,
                 session_id=session_id, session_key=session_key, run_generation=run_generation,
-                event_message_id=event_message_id, scheduled_heartbeat=scheduled_heartbeat, final_only=final_only,
+                event_message_id=event_message_id, final_only=scheduled_heartbeat or final_only,
             )
             # The remote turn is this admission's executed turn (``TurnRunner.run_sync`` records
             # the local one): without it a finite run would settle as a no-execution refusal.
@@ -2157,13 +2158,12 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
 
         disp = await asyncio.to_thread(self._run_agent_display_settings, source)  # auth lock + config I/O; scope rides the copied context
         disp = self._with_session_messaging(disp, source)
-        # Heartbeat progress is temporary and on by default (display.heartbeat_progress); turning it off
-        # restores the quiet heartbeat below.
-        heartbeat_quiet = scheduled_heartbeat and not disp.resolve_display_setting(
+        if scheduled_heartbeat and not disp.resolve_display_setting(
             disp.user_config, disp.platform_key, "heartbeat_progress", True,
-        )
-        if heartbeat_quiet or final_only:
-            # A heartbeat is proactive work: tool chrome, drafts, thinking and periodic
+        ):
+            final_only = True
+        if final_only:
+            # Proactive turns: tool chrome, drafts, thinking and periodic
             # liveness notices would create a user-visible ping before its final result is known.
             # Keep status callbacks intact for approvals and actionable failures. Interim messages keep the chat's
             # setting (TurnRunner drops them for a heartbeat): an agent this turn builds takes its mode from it.
@@ -2196,7 +2196,6 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         _status_thread_metadata = self._run_agent_bind_turn_wiring(
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
         )
-        # Two independent quiet reasons: a muted diagnostic wake (ours) and a scheduled heartbeat.
         if not (scheduled_heartbeat or final_only or turn_ctx.mute_notification_reply):
             self._run_agent_start_streaming_tts(
                 source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
@@ -2219,7 +2218,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Periodic "still working" notifications so the user knows the agent hasn't died.
         _executor_task_holder: list = [None]  # bound once the executor future exists (see below)
         _notify_task = (
-            None if (heartbeat_quiet or final_only or turn_ctx.progress_compositor_mode == "single_message"
+            None if (final_only or turn_ctx.progress_compositor_mode == "single_message"
                      or turn_ctx.mute_notification_reply or not automatic_notices_allowed(source))
             else spawn(self._run_agent_notify_long_running(disp, turn_ctx, _executor_task_holder))
         )

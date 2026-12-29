@@ -1647,6 +1647,10 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                 if last_orphan_sweep is None or time.monotonic() - last_orphan_sweep >= ORPHAN_SWEEP_INTERVAL_S:
                     last_orphan_sweep = time.monotonic()
                     await asyncio.to_thread(self._sweep_orphaned_completion_ledgers)
+                    from gateway.delegation_progress import check_waits
+                    for adapters in (self.adapters, *getattr(self, "_profile_adapters", {}).values()):
+                        if adapter := adapters.get(Platform.DISCORD):
+                            check_waits(adapter)
                 # Pattern events also need an idle consumer; foreground turns are optional.
                 await self._drain_watch_notifications(_pr.completion_queue)
                 # Process completions remain owned by their per-process watchers.

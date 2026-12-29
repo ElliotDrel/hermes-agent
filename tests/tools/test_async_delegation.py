@@ -928,12 +928,13 @@ def test_batch_model_rejection_notice_requires_configured_model_in_text(monkeypa
 # together, and the units of one call share ONE capacity slot.
 # ---------------------------------------------------------------------------
 
-def _grouped_fanout(monkeypatch, tasks, gates):
+def _grouped_fanout(monkeypatch, tasks, gates, accepted=None):
     """delegate_task(tasks) in the background with gated fake children; returns the parsed handle."""
     from unittest.mock import MagicMock
     import tools.delegate_tool as dt
 
     parent = MagicMock()
+    parent._turn_delegation_ids = accepted
     parent._delegate_depth = 0
     parent.session_id = "sess"
     parent._interrupt_requested = False
@@ -971,8 +972,10 @@ def test_ungrouped_task_completes_alone_and_group_completes_together(monkeypatch
         {"goal": "compare approach B in detail", "group": "cmp"},
         {"goal": "review PR 2 thoroughly and report"},
     ]
-    handle = _grouped_fanout(monkeypatch, tasks, gates)
+    accepted = set()
+    handle = _grouped_fanout(monkeypatch, tasks, gates, accepted)
     assert handle["status"] == "dispatched"
+    assert accepted == {u["delegation_id"] for u in handle["units"]}
     by_group = {tuple(u["task_indexes"]): u["group"] for u in handle["units"]}
     assert by_group == {(0,): None, (1, 2): "cmp", (3,): None}
 

@@ -514,6 +514,8 @@ def _dispatch_background(batch: _Batch) -> str:
         if dispatch.get("status") == "dispatched":
             slot_key = slot_key or dispatch["delegation_id"]
             dispatched.append((unit, dispatch["delegation_id"]))
+            if (accepted := getattr(parent_agent, "_turn_delegation_ids", None)) is not None:
+                accepted.add(dispatch["delegation_id"])
             continue
         _restore_parent_cancellation(unit)
         if not dispatched and batch.detached_only:

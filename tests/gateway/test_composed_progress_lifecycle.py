@@ -112,7 +112,7 @@ def make_context(runner, adapter, **kwargs):
 async def test_heartbeat_normal_progress_is_deleted_on_completion(monkeypatch, tmp_path, final):
     class Agent(LifecycleAgent):
         final_text = final
-    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(), Agent)
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(heartbeat_progress=True), Agent)
     history = [{"role": "user", "content": "original"}, {"role": "assistant", "content": "answer"}]
     original = copy.deepcopy(history)
     result = await runner._run_agent(message="heartbeat", context_prompt="", history=history,
@@ -138,7 +138,7 @@ async def test_heartbeat_normal_progress_is_deleted_on_completion(monkeypatch, t
 async def test_heartbeat_progress_delete_never_delays_the_turn_return(monkeypatch, tmp_path):
     """The delete is detached: the turn (and so the session guard and result delivery) returns while
     a slow Discord delete is still in flight, and the delete still removes only this turn's message."""
-    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(heartbeat_progress=True))
     release, attempted = asyncio.Event(), asyncio.Event()
     async def slow_delete(chat_id, message_id):
         attempted.set()
@@ -162,8 +162,10 @@ async def test_heartbeat_progress_delete_never_delays_the_turn_return(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("value", [False, "off", "false", "0"])
+@pytest.mark.parametrize("value", [None, False, "off", "false", "0"])
 async def test_config_loader_to_heartbeat_consumer_can_hide_progress(monkeypatch, tmp_path, value):
+    from hermes_cli.plugins import discover_plugins
+    discover_plugins()
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(heartbeat_progress=value))
     result = await runner._run_agent(message="heartbeat", context_prompt="", history=[],
                                     source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
@@ -193,7 +195,7 @@ async def test_ordinary_progress_waits_for_actual_final_delivery(monkeypatch, tm
 
 @pytest.mark.asyncio
 async def test_silent_cleanup_never_fires_unrelated_post_delivery_callbacks(monkeypatch, tmp_path):
-    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(heartbeat_progress=True))
     calls = []
     adapter.register_post_delivery_callback("key", lambda: calls.append("delivered"))
     await runner._run_agent(message="heartbeat", context_prompt="", history=[],
@@ -507,21 +509,37 @@ def test_previews_keep_file_url_targets_and_do_not_mutate_arguments(tool, args, 
     assert clipped.endswith("…") and args == original
 
 
+def connect_discord(adapter, home, bot=42):
+    from plugins.platforms.discord.recovery import DiscordRecoveryStore
+    from gateway import delegation_progress
+    adapter._client = SimpleNamespace(user=SimpleNamespace(id=bot))
+    adapter._discord_recovery_store = DiscordRecoveryStore(home)
+    delegation_progress.restore(adapter)
+    return adapter
+
+
+async def sweep(adapter):
+    from gateway import delegation_progress
+    delegation_progress.check_waits(adapter)
+    await settle_detached_deletes()
+
+
 REMINDER = '["plugin","whoop-closeout-reminder","key","nonce"]'
 
 
 @pytest.mark.asyncio
-async def test_closeout_only_delivers_the_finished_reminder(monkeypatch, tmp_path):
+@pytest.mark.parametrize("identity", [REMINDER, '["plugin","new-reminder","key","nonce"]'])
+async def test_plugin_only_delivers_the_finished_reminder(monkeypatch, tmp_path, identity):
     class Reminder(LifecycleAgent):
         final_text = "Reminder ready"
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(), Reminder)
     result = await runner._run_agent(message="check", context_prompt="", history=[],
                                     source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
-                                    session_id="session", session_key="key", inbound_message_id=REMINDER)
+                                    session_id="session", session_key="key", inbound_message_id=identity)
     from gateway.platforms.event import MessageEvent
     from gateway.session_ingress import deliver_response
     event = MessageEvent(text="check", source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
-                         internal=True, message_id=REMINDER)
+                         internal=True, message_id=identity)
     assert await deliver_response(adapter, event, "key", result["final_response"])
     assert [(op, content) for op, _, content in adapter.operations] == [("send", "Reminder ready")]
 
@@ -529,30 +547,23 @@ async def test_closeout_only_delivers_the_finished_reminder(monkeypatch, tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("expire", [True, False])
 async def test_delegation_retains_one_message_until_return_or_silence(monkeypatch, tmp_path, expire):
-    from tools import async_delegation
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
-    records = []
-    monkeypatch.setattr(async_delegation, "delegation_activity", lambda: records)
     args = dict(_cleanup_progress=True, _cleanup_adapter=adapter, session_id="parent")
     ctx, turn = make_context(runner, adapter, **args)
     first = turn.start_progress_compositor()
     assert first.message_id is None
-    records.append(dict(session_key="key", parent_session_id="parent", delegation_id="child",
-                        status="running", dispatched_at=time.time(), seconds_since_progress=0))
+    first.pending_delegations.add("child")
     register_bubble_cleanup({"completed": True}, ctx)
     await adapter.pop_post_delivery_callback("key")()
     assert not adapter.deleted
     assert "Waiting" in adapter.edits[-1]["content"]
     if expire:
-        from gateway import delegation_progress
-        adapter._delegation_waits[first.message_id].last_activity -= 601
-        records[0]["seconds_since_progress"] = 601
-        await delegation_progress.check_waits(adapter)
-        await delegation_progress.check_waits(adapter)
-        assert len(adapter.deleted) == 1
-        assert len(adapter.sent) == 2 and "interrupted" in adapter.sent[-1]["content"]
+        adapter._delegation_waits[first.message_id].activity -= 601
+        await sweep(adapter)
+        await sweep(adapter)
+        assert not adapter.deleted and len(adapter.sent) == 1
+        assert [e["message_id"] for e in adapter.edits if "interrupted" in e["content"]] == [first.message_id]
     else:
-        records[0]["status"] = "completed"
         follow, resume = make_context(runner, adapter, **args,
                                       inbound_message_ids=['["async_delegation","child",""]'])
         inherited = resume.start_progress_compositor()
@@ -560,7 +571,27 @@ async def test_delegation_retains_one_message_until_return_or_silence(monkeypatc
         register_bubble_cleanup({"completed": True}, follow)
         await adapter.pop_post_delivery_callback("key")()
         assert len(adapter.sent) == len(adapter.deleted) == 1
-    adapter._wait_monitor.cancel()
+
+
+@pytest.mark.asyncio
+async def test_launch_and_return_share_one_discord_message(monkeypatch, tmp_path):
+    class Agent(LifecycleAgent):
+        final_text = "Done."
+
+        def run_conversation(self, message, **kwargs):
+            if message == "launch":
+                self._turn_delegation_ids.add("child")
+            return super().run_conversation(message, **kwargs)
+
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(), Agent)
+    source = SessionSource(platform=Platform.DISCORD, chat_id="thread")
+    for text, identity in (("launch", "123"), ("answer", '["async_delegation","child",""]')):
+        await runner._run_agent(message=text, context_prompt="", history=[], source=source,
+                                session_id="parent", session_key="key", inbound_message_id=identity)
+        assert not adapter.deleted
+        await adapter.pop_post_delivery_callback("key")()
+    assert len(adapter.sent) == 1
+    assert adapter.deleted == [{"chat_id": "thread", "message_id": adapter.sent[0]["message_id"]}]
 
 
 @pytest.mark.asyncio
@@ -579,74 +610,59 @@ async def test_closeout_skips_preagent_compaction_progress():
 @pytest.mark.asyncio
 async def test_grouped_return_after_restart_reuses_only_its_own_message(monkeypatch, tmp_path):
     from gateway import delegation_progress as progress
-    from tools import async_delegation
-
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
-    adapter._client = SimpleNamespace(user=SimpleNamespace(id=42))
-    adapter._discord_recovery_store = SimpleNamespace(_hermes_home=tmp_path)
+    connect_discord(adapter, tmp_path)
     ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
     first = await start_compositor(turn)
-    records = [dict(session_key="key", parent_session_id="parent", delegation_id=name,
-                    status="running", dispatched_at=time.time()) for name in ("a", "b")]
-    monkeypatch.setattr(async_delegation, "delegation_activity", lambda: records)
+    first.pending_delegations = {"a", "b"}
     register_bubble_cleanup({"completed": True}, ctx)
     await adapter.pop_post_delivery_callback("key")()
-    adapter._wait_monitor.cancel()
-    other = LifecycleAdapter()
-    other._client = adapter._client
-    other._discord_recovery_store = SimpleNamespace(_hermes_home=tmp_path / "other")
-    progress.restore(other)
-    assert not other._delegation_waits
+    assert not connect_discord(LifecycleAdapter(), tmp_path / "other")._delegation_waits
+    assert not connect_discord(LifecycleAdapter(), tmp_path, 43)._delegation_waits
     restored = LifecycleAdapter()
     progress.restore(restored)  # before Discord has published the bot ID
-    restored._client = adapter._client
-    restored._discord_recovery_store = adapter._discord_recovery_store
+    connect_discord(restored, tmp_path)
     ids = ['["async_delegation","a",""]', '["async_delegation","b",""]']
     assert progress.reclaim(restored, "other", 2, ids) is None
     assert progress.reclaim(restored, "key", 2, ["123"]) is None
     resumed = progress.reclaim(restored, "key", 2, ids)
     assert resumed.message_id == first.message_id and not resumed.pending_delegations
     assert progress.reclaim(restored, "key", 3, ids) is None
-    restored._wait_monitor.cancel()
     # Crash during the return turn, before the final answer could be delivered.
-    restarted = LifecycleAdapter()
-    restarted._client = adapter._client
-    restarted._discord_recovery_store = adapter._discord_recovery_store
-    progress.restore(restarted)
-    await progress.check_waits(restarted)
+    restarted = connect_discord(LifecycleAdapter(), tmp_path)
+    await sweep(restarted)
     assert restarted.deleted == [{"chat_id": "thread", "message_id": first.message_id}]
     assert not restarted.sent
-    restarted._wait_monitor.cancel()
 
 
 @pytest.mark.asyncio
-async def test_missing_child_retires_in_place_if_delete_refused(monkeypatch, tmp_path):
-    from gateway import delegation_progress as progress
+async def test_verified_progress_survives_restart_without_resetting_timeout(monkeypatch, tmp_path):
     from tools import async_delegation
-    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
-    ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
-    first = await start_compositor(turn)
-    first.pending_delegations.add("lost")
-    monkeypatch.setattr(async_delegation, "delegation_activity", lambda: [])
-    adapter.delete_message = AsyncMock(return_value=False)
-    register_bubble_cleanup({"completed": True}, ctx)
-    await adapter.pop_post_delivery_callback("key")()
-    await progress.check_waits(adapter)
-    adapter.delete_message.assert_not_called()
-    adapter._delegation_waits[first.message_id].last_activity -= 601
-    await progress.check_waits(adapter)
-    await progress.check_waits(adapter)
-    adapter.delete_message.assert_awaited_once()
-    assert len(adapter.sent) == 1
-    assert "interrupted" in adapter.edits[-1]["content"]
-    adapter._wait_monitor.cancel()
+    from gateway import delegation_progress as progress
+    adapter = connect_discord(LifecycleAdapter(), tmp_path)
+    msg = ProgressCompositor(adapter, "thread", session_key="key")
+    msg.message_id = "123"
+    msg.pending_delegations.add("lost")
+    progress.park(msg)
+    start = time.time()
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: start + 700))
+    monkeypatch.setattr(async_delegation, "_records", {"lost": {"_progress_ts": start + 500}})
+    await sweep(adapter)
+    assert not adapter.operations
+    monkeypatch.setattr(async_delegation, "_records", {})
+    restored = connect_discord(LifecycleAdapter(), tmp_path)
+    await sweep(restored)
+    assert not restored.operations
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: start + 1101))
+    await sweep(restored)
+    assert not restored.sent and not restored.deleted
+    assert "interrupted" in restored.edits[-1]["content"]
 
 
 @pytest.mark.asyncio
 async def test_grouped_wake_retires_extra_message_and_preserves_unfinished_child(monkeypatch, tmp_path):
     from gateway import delegation_progress as progress
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
-    monkeypatch.setattr(progress.async_delegation, "delegation_activity", lambda: [])
     for ids in ({"a"}, {"b", "c"}):
         ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
         msg = await start_compositor(turn)
@@ -655,47 +671,42 @@ async def test_grouped_wake_retires_extra_message_and_preserves_unfinished_child
         await adapter.pop_post_delivery_callback("key")()
     resumed = progress.reclaim(adapter, "key", 3, ['["async_delegation","a",""]', '["async_delegation","b",""]'])
     assert resumed.pending_delegations == {"c"}
-    await progress.check_waits(adapter)
+    await sweep(adapter)
     assert adapter.deleted == [{"chat_id": "thread", "message_id": msg.message_id}]
-    assert len(adapter.sent) == 2 and not adapter._delegation_waits
-    adapter._wait_monitor.cancel()
+    assert len(adapter.sent) == 2 and resumed.message_id != msg.message_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("terminal", [True, False])
 async def test_discord_cleanup_retries_after_restart_and_never_repeats_notice(monkeypatch, tmp_path, terminal):
     from gateway import delegation_progress as progress
-    def connect():
-        adapter = LifecycleAdapter()
-        adapter._client = SimpleNamespace(user=SimpleNamespace(id=42))
-        adapter._discord_recovery_store = SimpleNamespace(_hermes_home=tmp_path)
-        progress.restore(adapter)
-        return adapter
-    records = [dict(delegation_id="x", status="completed", seconds_since_progress=602)] if terminal else []
-    monkeypatch.setattr(progress.async_delegation, "delegation_activity", lambda: records)
-    adapter = connect()
+    adapter = connect_discord(LifecycleAdapter(), tmp_path)
     msg = ProgressCompositor(adapter, "thread", session_key="key")
     msg.message_id = "123"
     msg.pending_delegations = {"x"}
-    adapter._delegation_waits["123"] = progress._Wait(msg, time.time() - 602)
+    progress.park(msg)
+    now = time.time()
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 602))
+    from tools import async_delegation
+    monkeypatch.setattr(async_delegation, "_records", {"x": {"completed_at": now}} if terminal else {})
     adapter.delete_message = AsyncMock(side_effect=TimeoutError)
-    adapter.edit_message = AsyncMock(return_value=SendResult(success=False))
-    await progress.check_waits(adapter)
+    adapter.edit_message = AsyncMock(return_value=SendResult(success=False, error_kind="transient"))
+    await sweep(adapter)
     assert not adapter.sent
-    restored = connect()
-    await progress.check_waits(restored)
-    assert len(restored.deleted) == 1
-    assert len(restored.sent) == (0 if terminal else 1)
-    assert not connect()._delegation_waits
-    restored._wait_monitor.cancel()
+    restored = connect_discord(LifecycleAdapter(), tmp_path)
+    await sweep(restored)
+    assert not restored.sent
+    if terminal:
+        assert len(restored.deleted) == 1 and not restored.edits
+    else:
+        assert not restored.deleted and "interrupted" in restored.edits[0]["content"]
+    assert not connect_discord(LifecycleAdapter(), tmp_path)._delegation_waits
 
 
 @pytest.mark.asyncio
 async def test_queued_grouped_return_claims_sibling_working_message(monkeypatch, tmp_path):
     from gateway.platforms.event import MessageEvent
-    from gateway import delegation_progress as progress
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
-    monkeypatch.setattr(progress.async_delegation, "delegation_activity", lambda: [])
     ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
     ctx.session_key = runner._session_key_for_source(ctx.source)
     held = await start_compositor(turn)
@@ -708,7 +719,9 @@ async def test_queued_grouped_return_claims_sibling_working_message(monkeypatch,
         metadata={"automation_identities": ids})
     await runner._run_agent(message="unrelated", context_prompt="", history=[], source=ctx.source,
                             session_id="parent", session_key=ctx.session_key)
-    adapter._wait_monitor.cancel()
+    assert all(d["message_id"] != held.message_id for d in adapter.deleted)
+    await adapter.pop_post_delivery_callback(ctx.session_key)()
+    assert adapter.deleted[-1]["message_id"] == held.message_id
     assert not adapter._delegation_waits
     assert len(adapter.sent) == 3  # parked status, unrelated status and first answer
     assert any(edit["message_id"] == held.message_id and "terminal:" in edit["content"] for edit in adapter.edits)
