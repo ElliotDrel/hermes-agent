@@ -758,7 +758,8 @@ async def test_dispatch_survives_interrupted_launch_and_discarded_return(tmp_pat
     restored.gateway_runner = SimpleNamespace(_is_session_run_current=lambda key, gen: gen == 3)
     retry = progress.reclaim(restored, "key", 3, ids)
     assert retry.message_id == first.message_id
-    assert progress.finish_return(retry, True).pending_delegations == {"b"}
+    held, retired = progress.finish_return(retry, True)
+    assert held.pending_delegations == {"b"} and not retired
     after = connect_discord(LifecycleAdapter(), tmp_path)
     await sweep(after)
     assert not after.deleted
@@ -790,24 +791,25 @@ async def test_verified_progress_survives_restart_without_resetting_timeout(monk
 
 
 @pytest.mark.asyncio
-async def test_grouped_wake_retires_extra_message_and_preserves_unfinished_child(monkeypatch, tmp_path):
+@pytest.mark.parametrize("pending", [set(), {"c"}])
+async def test_grouped_wake_retires_extra_message_and_preserves_unfinished_child(monkeypatch, tmp_path, pending):
     from gateway import delegation_progress as progress
     runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
-    for ids in ({"a"}, {"b", "c"}):
+    for ids in ({"a"}, {"b"} | pending):
         ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
         msg = await start_compositor(turn)
         msg.pending_delegations = ids
         register_bubble_cleanup({"completed": True}, ctx)
         await adapter.pop_post_delivery_callback("key")()
     resumed = progress.reclaim(adapter, "key", 3, ['["async_delegation","a",""]', '["async_delegation","b",""]'])
-    assert resumed.pending_delegations == {"c"}
+    assert resumed.pending_delegations == pending
     await sweep(adapter)
     assert not adapter.deleted
     ctx.progress_compositor = resumed
     register_bubble_cleanup({"completed": True}, ctx)
     await adapter.pop_post_delivery_callback("key")()
-    await sweep(adapter)
-    assert adapter.deleted == [{"chat_id": "thread", "message_id": msg.message_id}]
+    expected = {msg.message_id} if pending else {msg.message_id, resumed.message_id}
+    assert {d["message_id"] for d in adapter.deleted} == expected
     assert len(adapter.sent) == 2 and resumed.message_id != msg.message_id
 
 

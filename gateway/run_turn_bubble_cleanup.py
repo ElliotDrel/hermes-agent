@@ -187,10 +187,11 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
             confirmed = delivery_confirmed.get() is not False
             delivery_check.set_result(confirmed)
             if returning:
-                if held := finish_return(compositor, confirmed):
-                    await held.flush(force=True)
-                elif confirmed and wait.state == "delete":
-                    await retire_return(wait)
+                held, retired = finish_return(compositor, confirmed)
+                cleanup = [retire_return(item) for item in retired]
+                if held:
+                    cleanup.append(held.flush(force=True))
+                await asyncio.gather(*cleanup)
                 return
             if not confirmed:
                 logger.debug("Retaining temp progress for session %s: final delivery unconfirmed", session_key)

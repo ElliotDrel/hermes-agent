@@ -22,7 +22,7 @@ incorporate newer changes from it before merging.
 With `display.platforms.discord.progress_compositor: single_message`, keep the same temporary
 Discord message across background delegation and completion.
 The existing delegation watcher checks IDs in the profile's Discord recovery database.
-The original IDs stay recoverable until delivery succeeds, including during a grouped return.
+The original IDs stay recoverable until delivery succeeds or Hermes posts the interruption notice.
 After ten minutes without verified activity, it edits the same message into an interruption
 notice. Restarting preserves the deadline. Only a matching queued return defers the notice.
 Discord plugin injections and scheduled heartbeats default to final-only delivery, including

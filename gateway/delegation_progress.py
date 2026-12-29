@@ -128,7 +128,7 @@ def reclaim(adapter, key, generation, message_ids):
 def finish_return(message, confirmed=False):
     """Commit the surviving siblings and retired messages together, only after delivery."""
     if message is None:
-        return None
+        return None, []
     matches = [w for w in getattr(message.adapter, "_delegation_waits", {}).values() if w.claim is message]
     held = None
     for wait in matches:
@@ -142,7 +142,7 @@ def finish_return(message, confirmed=False):
                 wait.state = "delete"
     if confirmed and matches:
         _save(message.adapter, matches)
-    return held
+    return held, [w for w in matches if w.state == "delete"]
 
 
 def _queued_returns(adapter, keys):
