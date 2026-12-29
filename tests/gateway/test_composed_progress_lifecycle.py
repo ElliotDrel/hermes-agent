@@ -688,3 +688,27 @@ async def test_discord_cleanup_retries_after_restart_and_never_repeats_notice(mo
     assert len(restored.sent) == (0 if terminal else 1)
     assert not connect()._delegation_waits
     restored._wait_monitor.cancel()
+
+
+@pytest.mark.asyncio
+async def test_queued_grouped_return_claims_sibling_working_message(monkeypatch, tmp_path):
+    from gateway.platforms.event import MessageEvent
+    from gateway import delegation_progress as progress
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    monkeypatch.setattr(progress.async_delegation, "delegation_activity", lambda: [])
+    ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
+    ctx.session_key = runner._session_key_for_source(ctx.source)
+    held = await start_compositor(turn)
+    held.pending_delegations = {"sibling"}
+    register_bubble_cleanup({"completed": True}, ctx)
+    await adapter.pop_post_delivery_callback(ctx.session_key)()
+    ids = ['["async_delegation","first",""]', '["async_delegation","sibling",""]']
+    adapter._pending_messages[ctx.session_key] = MessageEvent(
+        text="results", source=ctx.source, internal=True, message_id=ids[0],
+        metadata={"automation_identities": ids})
+    await runner._run_agent(message="unrelated", context_prompt="", history=[], source=ctx.source,
+                            session_id="parent", session_key=ctx.session_key)
+    adapter._wait_monitor.cancel()
+    assert not adapter._delegation_waits
+    assert len(adapter.sent) == 3  # parked status, unrelated status and first answer
+    assert any(edit["message_id"] == held.message_id and "terminal:" in edit["content"] for edit in adapter.edits)
