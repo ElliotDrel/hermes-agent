@@ -171,11 +171,17 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
         keep_receipt = getattr(adapter, "keep_receipt_progress", None)
         # A native waiter may deliver after the authority already starts the next turn.
         # Stage ownership now; only the delivery callback may authorize deletion.
-        staged = keep_receipt(compositor) if callable(keep_receipt) else None
+        from gateway.delegation_progress import park
+        staged = park(turn_ctx, compositor)
+        if staged is None and callable(keep_receipt):
+            staged = keep_receipt(compositor)
 
         async def _cleanup_composed() -> None:
             confirmed = delivery_confirmed.get() is not False
             delivery_check.set_result(confirmed)
+            if staged is not None and staged.pending_delegations and staged.generation is None:
+                await staged.flush(force=True)
+                return
             if not confirmed:
                 logger.debug("Retaining temp progress for session %s: final delivery unconfirmed", session_key)
                 return
@@ -185,7 +191,7 @@ def register_bubble_cleanup(response: Any, turn_ctx: TurnContext) -> None:
                 return
             if callable(keep_receipt):
                 await compositor.settle()
-                held = keep_receipt(compositor)
+                held = park(turn_ctx, compositor) or keep_receipt(compositor)
                 if held:
                     await held.flush(force=True)
                     return

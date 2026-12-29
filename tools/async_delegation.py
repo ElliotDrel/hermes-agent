@@ -1448,6 +1448,18 @@ def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
     return out
 
 
+def delegation_activity() -> list[dict[str, Any]]:
+    """Read the monitor clock without sampling live agents on the gateway event loop."""
+    now = time.time()
+    with _records_lock:
+        return [
+            {**{key: r.get(key) for key in ("session_key", "parent_session_id", "delegation_id",
+                                             "status", "dispatched_at")},
+             "seconds_since_progress": now - (r.get("completed_at") or r["_progress_ts"])}
+            for r in _records.values() if r.get("_progress_ts")
+        ]
+
+
 def list_async_delegations() -> list[dict[str, Any]]:
     """Snapshot of async delegations (running + recently completed) without callables or private
     monitor bookkeeping; adds computed live fields for UIs (``seconds_since_progress``,

@@ -17,6 +17,13 @@ incorporate newer changes from it before merging.
 
 ## Changes without patch numbers
 
+### Discord delegation progress and automatic closeout reminders
+
+Keep the same temporary Discord message across background delegation and completion.
+Reconcile waiting IDs after restart and retire them after ten minutes without verified activity.
+Only automatic WHOOP closeout injections skip progress, including pre-turn compaction.
+Remove when upstream supports both a durable delegation handoff and per-producer quiet delivery.
+
 ### Vision tool description
 
 Reserve image loads for unseen images and detail crops. Remove this wording when upstream stops requesting a tool call for images already in context.

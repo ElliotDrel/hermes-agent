@@ -221,7 +221,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
                 session_id=_run_start_session_id, session_key=session_key,
                 run_generation=run_generation, event_message_id=self._reply_anchor_for_event(event),
                 inbound_message_id=str(event.message_id) if event.message_id else None,
-                inbound_message_ids=event.message_ids(),
+                inbound_message_ids=(getattr(event, "metadata", None) or {}).get("automation_identities") or event.message_ids(),
                 channel_prompt=_turn_channel_prompt, moa_config=getattr(event, "_moa_config", None),
                 title_user_message=prepared.title_user_message,
                 persist_user_message=prepared.persist_user_message,
@@ -2157,7 +2157,9 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         heartbeat_quiet = scheduled_heartbeat and not disp.resolve_display_setting(
             disp.user_config, disp.platform_key, "heartbeat_progress", True,
         )
-        if heartbeat_quiet:
+        from gateway.run_plugin_injection import quiet_reminder
+        final_only = quiet_reminder(source, session_key, inbound_message_id)
+        if heartbeat_quiet or final_only:
             # A heartbeat is proactive work: tool chrome, drafts, thinking and periodic
             # liveness notices would create a user-visible ping before its final result is known.
             # Keep status callbacks intact for approvals and actionable failures. Interim messages keep the chat's
@@ -2181,6 +2183,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             persist_user_display_metadata=persist_user_display_metadata, scheduled_heartbeat=scheduled_heartbeat,
             voice_turn=str(getattr(message_type, "value", message_type) or "").lower() == "voice",
         )
+        turn_ctx.final_only = final_only
         # Expose only the current turn's queue to busy steering. A displaced turn must not publish
         # into a successor; ``TurnState.clear`` drops the reference.
         if (session_key and turn_ctx.progress_compositor_mode == "single_message"
@@ -2190,7 +2193,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
             turn_ctx, turn_runner, source, event_message_id, disp._native_slack_task_cards,
         )
         # Two independent quiet reasons: a muted diagnostic wake (ours) and a scheduled heartbeat.
-        if not (scheduled_heartbeat or turn_ctx.mute_notification_reply):
+        if not (scheduled_heartbeat or final_only or turn_ctx.mute_notification_reply):
             self._run_agent_start_streaming_tts(
                 source, message_type, _status_thread_metadata, turn_ctx.streaming_tts_consumer_holder,
             )
@@ -2212,7 +2215,7 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         # Periodic "still working" notifications so the user knows the agent hasn't died.
         _executor_task_holder: list = [None]  # bound once the executor future exists (see below)
         _notify_task = (
-            None if (heartbeat_quiet or turn_ctx.progress_compositor_mode == "single_message"
+            None if (heartbeat_quiet or final_only or turn_ctx.progress_compositor_mode == "single_message"
                      or turn_ctx.mute_notification_reply or not automatic_notices_allowed(source))
             else spawn(self._run_agent_notify_long_running(disp, turn_ctx, _executor_task_holder))
         )

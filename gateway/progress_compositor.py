@@ -71,6 +71,8 @@ class ProgressCompositor:
         self.next_edit_after = 0.0
         self._clock = clock
         self.started_at = clock()
+        self.dispatch_floor = time.time()
+        self.pending_delegations: set[str] = set()
         self._dirty = False
         self._last_rendered = "⏳ Working…"
         self._backoff_seconds = 1.0

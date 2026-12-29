@@ -1055,6 +1055,8 @@ class GatewayTurnProgressMixin:
             return None
         take_receipt = getattr(adapter, "take_receipt_progress", None)
         compositor = take_receipt(ctx.session_key, ctx.run_generation, ctx.inbound_message_ids) if callable(take_receipt) else None
+        from gateway.delegation_progress import reclaim
+        compositor = compositor or reclaim(adapter, ctx.session_key, ctx.run_generation, ctx.inbound_message_ids)
         compositor = compositor or ProgressCompositor(
             adapter, ctx.source.chat_id, reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
             session_key=ctx.session_key, generation=ctx.run_generation,
@@ -1363,6 +1365,8 @@ class GatewayTurnProgressMixin:
             logger.debug("status_callback suppressed for bot-authored message: %s", event_type)
             return
         composed = getattr(ctx, "progress_compositor_mode", "off") == "single_message" and ctx.progress_queue is not None
+        if getattr(ctx, "final_only", False) and _COMPRESSION_PROGRESS_STATUS_RE.search(str(message or "")):
+            return
         if composed and _COMPRESSION_PROGRESS_STATUS_RE.search(str(message or "")):
             # Routine context milestones belong in the temporary log, not separate chat bubbles.
             from agent.conversation_compression import COMPACTION_STATUS

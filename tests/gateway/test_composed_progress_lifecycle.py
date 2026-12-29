@@ -505,3 +505,116 @@ def test_previews_keep_file_url_targets_and_do_not_mutate_arguments(tool, args, 
     ctx.user_config = composed_config(tool_preview_length=12)
     clipped = turn._progress_build_message(tool, "short", args)
     assert clipped.endswith("…") and args == original
+
+
+REMINDER = '["plugin","whoop-closeout-reminder","key","nonce"]'
+
+
+@pytest.mark.asyncio
+async def test_closeout_only_delivers_the_finished_reminder(monkeypatch, tmp_path):
+    class Reminder(LifecycleAgent):
+        final_text = "Reminder ready"
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config(), Reminder)
+    result = await runner._run_agent(message="check", context_prompt="", history=[],
+                                    source=SessionSource(platform=Platform.DISCORD, chat_id="thread"),
+                                    session_id="session", session_key="key", inbound_message_id=REMINDER)
+    assert result["final_response"] == "Reminder ready"
+    assert adapter.operations == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expire", [True, False])
+async def test_delegation_retains_one_message_until_return_or_silence(monkeypatch, tmp_path, expire):
+    from tools import async_delegation
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    records = []
+    monkeypatch.setattr(async_delegation, "delegation_activity", lambda: records)
+    args = dict(_cleanup_progress=True, _cleanup_adapter=adapter, session_id="parent")
+    ctx, turn = make_context(runner, adapter, **args)
+    first = await start_compositor(turn)
+    records.append(dict(session_key="key", parent_session_id="parent", delegation_id="child",
+                        status="running", dispatched_at=time.time(), seconds_since_progress=0))
+    register_bubble_cleanup({"completed": True}, ctx)
+    await adapter.pop_post_delivery_callback("key")()
+    assert not adapter.deleted
+    assert "Waiting" in adapter.edits[-1]["content"]
+    if expire:
+        from gateway import delegation_progress
+        records[0]["seconds_since_progress"] = 601
+        await delegation_progress.check_waits(adapter)
+        await delegation_progress.check_waits(adapter)
+        assert len(adapter.deleted) == 1
+        assert len(adapter.sent) == 2 and "interrupted" in adapter.sent[-1]["content"]
+    else:
+        records[0]["status"] = "completed"
+        follow, resume = make_context(runner, adapter, **args,
+                                      inbound_message_ids=['["async_delegation","child",""]'])
+        inherited = resume.start_progress_compositor()
+        assert inherited.message_id == first.message_id
+        register_bubble_cleanup({"completed": True}, follow)
+        await adapter.pop_post_delivery_callback("key")()
+        assert len(adapter.sent) == len(adapter.deleted) == 1
+    adapter._wait_monitor.cancel()
+
+
+@pytest.mark.asyncio
+async def test_closeout_skips_preagent_compaction_progress():
+    from tests.gateway.test_compression_progress import hygiene_display_runner
+    adapter = LifecycleAdapter()
+    runner, args = hygiene_display_runner(adapter)
+    hs = runner._hmwa_hygiene_settings.return_value
+    hs.data = composed_config()
+    args[0].message_id = REMINDER
+    attempt = SimpleNamespace(progress_compositor=None)
+    runner._hmwa_hygiene_start_progress(attempt, hs, args[0], args[1], "key", 1)
+    assert attempt.progress_suppressed and attempt.progress_compositor is None
+
+
+@pytest.mark.asyncio
+async def test_grouped_return_after_restart_reuses_only_its_own_message(monkeypatch, tmp_path):
+    from gateway import delegation_progress as progress
+    from tools import async_delegation
+    monkeypatch.setattr(progress, "get_hermes_home", lambda: tmp_path)
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    adapter._client = SimpleNamespace(user=SimpleNamespace(id=42))
+    ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
+    first = await start_compositor(turn)
+    records = [dict(session_key="key", parent_session_id="parent", delegation_id=name,
+                    status="running", dispatched_at=time.time()) for name in ("a", "b")]
+    monkeypatch.setattr(async_delegation, "delegation_activity", lambda: records)
+    register_bubble_cleanup({"completed": True}, ctx)
+    await adapter.pop_post_delivery_callback("key")()
+    adapter._wait_monitor.cancel()
+    restored = LifecycleAdapter()
+    restored._client = adapter._client
+    progress.restore(restored)
+    ids = ['["async_delegation","a",""]', '["async_delegation","b",""]']
+    assert progress.reclaim(restored, "other", 2, ids) is None
+    assert progress.reclaim(restored, "key", 2, ["123"]) is None
+    resumed = progress.reclaim(restored, "key", 2, ids)
+    assert resumed.message_id == first.message_id and not resumed.pending_delegations
+    assert progress.reclaim(restored, "key", 3, ids) is None
+    restored._wait_monitor.cancel()
+
+
+@pytest.mark.asyncio
+async def test_missing_child_retires_in_place_if_delete_refused(monkeypatch, tmp_path):
+    from gateway import delegation_progress as progress
+    from tools import async_delegation
+    runner, adapter = install_configured_runner(monkeypatch, tmp_path, composed_config())
+    ctx, turn = make_context(runner, adapter, session_id="parent", _cleanup_progress=True, _cleanup_adapter=adapter)
+    first = await start_compositor(turn)
+    first.pending_delegations.add("lost")
+    monkeypatch.setattr(async_delegation, "delegation_activity", lambda: [])
+    adapter.delete_message = AsyncMock(return_value=False)
+    register_bubble_cleanup({"completed": True}, ctx)
+    await adapter.pop_post_delivery_callback("key")()
+    await progress.check_waits(adapter)
+    adapter.delete_message.assert_not_called()
+    adapter._delegation_waits[first.message_id].last_activity -= 601
+    await progress.check_waits(adapter)
+    await progress.check_waits(adapter)
+    adapter.delete_message.assert_awaited_once()
+    assert len(adapter.sent) == 1
+    assert "interrupted" in adapter.edits[-1]["content"]
+    adapter._wait_monitor.cancel()

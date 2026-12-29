@@ -328,6 +328,8 @@ def restore_native(payload, runner=None):
         event.metadata = {'gateway_session_key': envelope['route'],
                           'gateway_session_id': envelope['automation']['owner']}
         from gateway.session_automation import automation_display_metadata, automation_notification_metadata
+        if identities := envelope["automation"].get("identities"):
+            event.metadata["automation_identities"] = identities
         event.metadata.update(automation_notification_metadata(envelope['automation']))
         event.metadata.update(automation_display_metadata(envelope['automation']))
     return event
