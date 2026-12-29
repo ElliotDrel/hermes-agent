@@ -24,7 +24,7 @@ Discord message across background delegation and completion.
 The existing delegation watcher checks IDs in the profile's Discord recovery database.
 The original IDs stay recoverable until delivery succeeds, including during a grouped return.
 After ten minutes without verified activity, it edits the same message into an interruption
-notice. Restarting preserves the deadline. Known completions get quiet cleanup once the route is idle.
+notice. Restarting preserves the deadline. Only a matching queued return defers the notice.
 Discord plugin injections and scheduled heartbeats default to final-only delivery, including
 pre-turn compaction. Explicit heartbeat overrides still apply. Direct cron sends are unchanged.
 Remove when upstream supports durable delegation handoff and quiet proactive delivery.

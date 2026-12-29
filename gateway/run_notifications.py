@@ -1681,7 +1681,7 @@ class GatewayNotificationsMixin(GatewayUpdateNotificationsMixin, GatewayNotifica
                     from gateway.delegation_progress import check_waits
                     for adapters in (self.adapters, *getattr(self, "_profile_adapters", {}).values()):
                         if adapter := adapters.get(Platform.DISCORD):
-                            check_waits(adapter)
+                            await check_waits(adapter)
             await asyncio.sleep(interval)
 
     async def _deliver_async_delegation_groups(self, groups: dict, _pr) -> None:

@@ -520,7 +520,7 @@ def connect_discord(adapter, home, bot=42):
 
 async def sweep(adapter):
     from gateway import delegation_progress
-    delegation_progress.check_waits(adapter)
+    await delegation_progress.check_waits(adapter)
     await settle_detached_deletes()
 
 
@@ -677,8 +677,66 @@ async def test_completed_child_waits_for_the_turn_ahead_of_it(monkeypatch, child
     monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 602))
     monkeypatch.setattr(async_delegation, "_records", {"child": {"completed_at": now}})
     adapter._active_sessions["key"] = asyncio.Event()
+    ids = ['["async_delegation","other",""]', '["async_delegation","child",""]']
+    adapter._pending_messages["key"] = SimpleNamespace(message_id=ids[0], metadata={"automation_identities": ids})
     await sweep(adapter)
     assert not adapter.operations
+    assert progress.reclaim(adapter, "key", 2, ids).message_id == "123"
+
+
+@pytest.mark.asyncio
+async def test_only_matching_durable_return_delays_expiry(monkeypatch, tmp_path):
+    from gateway import delegation_progress as progress
+    adapter = connect_discord(LifecycleAdapter(), tmp_path)
+    adapter.gateway_runner = SimpleNamespace(
+        session_authority=SimpleNamespace(db=SimpleNamespace(db_path=tmp_path / "state.db")),
+        _overflow_queue=lambda key: [],
+    )
+    msg = ProgressCompositor(adapter, "thread", session_key="key")
+    msg.message_id = "123"
+    msg.pending_delegations = {"child"}
+    progress.park(msg)
+    now = time.time()
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 602))
+    ids = ['["async_delegation","other",""]', '["async_delegation","child",""]']
+    envelope = {"route": "key", "automation": {"identity": ids[0], "identities": ids}}
+    row = {"status": "queued", "payload": {"native_text_v1": envelope}}
+    monkeypatch.setattr("hermes_state_runtime.pending_native_admissions", lambda db: [row])
+    await sweep(adapter)
+    assert not adapter.operations
+    ids.pop()
+    await sweep(adapter)
+    assert "interrupted" in adapter.edits[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_unrelated_work_cannot_mask_a_lost_child(monkeypatch):
+    from gateway import delegation_progress as progress
+    adapter = LifecycleAdapter()
+    msg = ProgressCompositor(adapter, "thread", session_key="key")
+    msg.message_id = "123"
+    msg.pending_delegations = {"missing"}
+    progress.park(msg)
+    now = time.time()
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 602))
+    adapter._active_sessions["key"] = asyncio.Event()
+    adapter._pending_messages["key"] = SimpleNamespace(message_id="789", metadata={})
+    await sweep(adapter)
+    assert "interrupted" in adapter.edits[0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_late_send_belongs_to_the_pending_delegation():
+    from gateway import delegation_progress as progress
+    adapter = LifecycleAdapter()
+    msg = ProgressCompositor(adapter, "thread", session_key="key")
+    progress.track_launch(msg, "child")
+    send = asyncio.get_running_loop().create_future()
+    msg._hand_off_late_send(send, "Working")
+    msg.closed = True
+    asyncio.get_running_loop().call_soon(send.set_result, SendResult(success=True, message_id="123"))
+    await msg._delete_when_landed(send)
+    assert not adapter.deleted
     assert progress.reclaim(adapter, "key", 2, ['["async_delegation","child",""]']).message_id == "123"
 
 
@@ -752,8 +810,8 @@ async def test_grouped_wake_retires_extra_message_and_preserves_unfinished_child
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("terminal", [True, False])
-async def test_discord_cleanup_retries_after_restart_and_never_repeats_notice(monkeypatch, tmp_path, terminal):
+@pytest.mark.parametrize("delivered", [True, False])
+async def test_discord_cleanup_retries_after_restart_and_never_repeats_notice(monkeypatch, tmp_path, delivered):
     from gateway import delegation_progress as progress
     adapter = connect_discord(LifecycleAdapter(), tmp_path)
     msg = ProgressCompositor(adapter, "thread", session_key="key")
@@ -763,7 +821,10 @@ async def test_discord_cleanup_retries_after_restart_and_never_repeats_notice(mo
     now = time.time()
     monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 602))
     from tools import async_delegation
-    monkeypatch.setattr(async_delegation, "_records", {"x": {"completed_at": now}} if terminal else {})
+    monkeypatch.setattr(async_delegation, "_records", {"x": {"completed_at": now}})
+    resumed = progress.reclaim(adapter, "key", 2, ['["async_delegation","x",""]'])
+    progress.finish_return(resumed, delivered)
+    monkeypatch.setattr(progress, "time", SimpleNamespace(time=lambda: now + 1204))
     adapter.delete_message = AsyncMock(side_effect=TimeoutError)
     adapter.edit_message = AsyncMock(return_value=SendResult(success=False, error_kind="transient"))
     await sweep(adapter)
@@ -771,7 +832,7 @@ async def test_discord_cleanup_retries_after_restart_and_never_repeats_notice(mo
     restored = connect_discord(LifecycleAdapter(), tmp_path)
     await sweep(restored)
     assert not restored.sent
-    if terminal:
+    if delivered:
         assert len(restored.deleted) == 1 and not restored.edits
     else:
         assert not restored.deleted and "interrupted" in restored.edits[0]["content"]

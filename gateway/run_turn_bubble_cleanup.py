@@ -64,6 +64,8 @@ async def _delete_composed(turn_ctx: Any, compositor: Any) -> None:
         return
     # Freeze the message (and learn its ID if the initial send was still in flight) before deleting.
     await compositor.settle()
+    if compositor.pending_delegations:
+        return  # The late-send callback hands the ID to delegation recovery.
     if compositor.message_id and compositor.message_id not in tracked:
         tracked.append(compositor.message_id)
     ids = list(dict.fromkeys(str(mid) for mid in tracked if mid))

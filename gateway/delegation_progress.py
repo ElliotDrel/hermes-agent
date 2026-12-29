@@ -1,6 +1,7 @@
 """Transfer a Discord progress message between a launch and its matching wakes."""
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import json
 import time
@@ -47,7 +48,7 @@ def restore(adapter):
         return
     adapter._wait_bot = bot
     for mid, chat, key, children, activity, state in rows:
-        if not isinstance(activity, (float, int)) or state not in ("waiting", "done", "notice", "delete"):
+        if not isinstance(activity, (float, int)) or state not in ("waiting", "notice", "delete"):
             continue
         try:
             ids = json.loads(children)
@@ -97,23 +98,19 @@ def park(message):
     return held
 
 
+def _return_ids(identities):
+    from gateway.session_automation import _identities
+    return {item[1] for item in _identities(identities) if len(item) == 3 and item[0] == "async_delegation"
+            and isinstance(item[1], str) and item[2] == ""}
+
+
 def reclaim(adapter, key, generation, message_ids):
     restore(adapter)
     waits = adapter._delegation_waits
     if not waits:
         return None
-    completed = set()
-    for mid in message_ids:
-        if not isinstance(mid, str) or not mid.startswith("["):
-            continue
-        try:
-            identity = json.loads(mid)
-        except ValueError:
-            continue
-        if (isinstance(identity, list) and len(identity) == 3 and identity[0] == "async_delegation"
-                and isinstance(identity[1], str) and identity[2] == ""):
-            completed.add(identity[1])
-    matches = [w for w in waits.values() if w.available() and w.state in ("waiting", "done")
+    completed = _return_ids(message_ids)
+    matches = [w for w in waits.values() if w.available() and w.state == "waiting"
                and w.message.session_key == key and not completed.isdisjoint(w.message.pending_delegations)]
     if not matches:
         return None
@@ -124,8 +121,6 @@ def reclaim(adapter, key, generation, message_ids):
         resumed.pending_delegations.update(wait.message.pending_delegations - completed)
         wait.claim = resumed
         wait.activity = time.time()
-        if wait.message.pending_delegations <= completed:
-            wait.state = "done"
     _save(adapter, matches)
     return resumed
 
@@ -150,28 +145,52 @@ def finish_return(message, confirmed=False):
     return held
 
 
-def check_waits(adapter):
-    """Called by the existing orphan sweep. Keep Discord I/O off the watcher."""
+def _queued_returns(adapter, keys):
+    """Only actual completion IDs defer expiry, never unrelated work on a busy route."""
+    runner = getattr(adapter, "gateway_runner", None)
+    for key in keys:
+        events = [getattr(adapter, "_pending_messages", {}).get(key)]
+        if runner:
+            events.extend(runner._overflow_queue(key) or ())
+        for event in events:
+            if event is not None:
+                yield from _return_ids((event.metadata or {}).get("automation_identities") or [event.message_id])
+
+
+def _durable_returns(adapter, keys):
+    from gateway.session_authorities import authority_for_home
+    from hermes_state_runtime import pending_native_admissions
+    authority = authority_for_home(adapter.gateway_runner, adapter._discord_recovery_store._hermes_home)
+    if authority:
+        for row in pending_native_admissions(authority.db):
+            envelope = row["payload"]["native_text_v1"]
+            if row["status"] in ("queued", "started") and envelope.get("route") in keys:
+                auto = envelope.get("automation", {})
+                yield from _return_ids(auto.get("identities") or [auto.get("identity")])
+
+
+async def check_waits(adapter):
+    """Use the existing orphan sweep and only consult the queue when a notice is due."""
     from gateway.run_turn_bubble_cleanup import _spawn_detached_delete
     from tools.async_delegation import delegation_activity
+    waits = getattr(adapter, "_delegation_waits", {})
+    cutoff = time.time() - 600
+    keys = {w.message.session_key for w in waits.values() if w.state == "waiting" and w.activity <= cutoff}
+    queued = set()
+    if keys and getattr(adapter, "gateway_runner", None) and getattr(adapter, "_wait_bot", None):
+        queued = await asyncio.to_thread(set, _durable_returns(adapter, keys))
+    queued.update(_queued_returns(adapter, keys))
     changed = []
-    for wait in getattr(adapter, "_delegation_waits", {}).values():
+    for wait in waits.values():
         if not wait.available():
             continue
-        if wait.state in ("waiting", "done"):
-            activity, done = delegation_activity(wait.message.pending_delegations)
-            before = wait.activity, wait.state
-            wait.activity = max(activity, wait.activity)
-            if done:
-                wait.state = "done"  # A fast completion can still be queued for a wake.
-            # A completion may still be waiting behind an active turn on this route.
-            key = wait.message.session_key
-            queued = (
-                key in getattr(adapter, "_active_sessions", {}) or key in getattr(adapter, "_pending_messages", {})
-                or key in getattr(getattr(adapter, "gateway_runner", None), "_running_agents", {}))
-            if not queued and time.time() - wait.activity >= 600:
-                wait.state = "delete" if wait.state == "done" else "notice"
-            if before != (wait.activity, wait.state):
+        if wait.state == "waiting":
+            ids = wait.message.pending_delegations
+            before = wait.activity
+            wait.activity = max(before, delegation_activity(ids))
+            if wait.activity <= cutoff and queued.isdisjoint(ids):
+                wait.state = "notice"
+            if wait.activity != before or wait.state == "notice":
                 changed.append(wait)
         if wait.state in ("notice", "delete"):
             wait.claim = wait.message

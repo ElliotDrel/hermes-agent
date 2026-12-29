@@ -1448,12 +1448,11 @@ def _children_activity_from_token(token: Any, now: float) -> Optional[list]:
     return out
 
 
-def delegation_activity(ids: set[str]) -> tuple[float, bool]:
-    """Latest verified activity and whether all units finished, from the existing monitor."""
+def delegation_activity(ids: set[str]) -> float:
+    """Latest verified activity from the existing monitor. Completion is not reply delivery."""
     with _records_lock:
-        rows = [_records.get(uid, {}) for uid in ids]
-        return (max((r.get("completed_at") or r.get("_progress_ts", 0) for r in rows), default=0),
-                all(r.get("completed_at") for r in rows))
+        rows = (_records.get(uid, {}) for uid in ids)
+        return max((r.get("completed_at") or r.get("_progress_ts", 0) for r in rows), default=0)
 
 
 def list_async_delegations() -> list[dict[str, Any]]:

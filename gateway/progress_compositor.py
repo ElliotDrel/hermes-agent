@@ -181,7 +181,7 @@ class ProgressCompositor:
         try:
             result = await asyncio.wait_for(send, self.LATE_SEND_GRACE_SECONDS)  # cancels it on timeout
             message_id = getattr(result, "message_id", None)
-            if getattr(result, "success", False) and message_id:
+            if getattr(result, "success", False) and message_id and not self.pending_delegations:
                 await asyncio.wait_for(self.adapter.delete_message(self.chat_id, str(message_id)), 10.0)
         except Exception as exc:  # health: allow BLE001 -- best-effort cleanup of a late temporary message
             logger.warning("Late progress message cleanup failed chat=%s category=%s",
