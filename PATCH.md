@@ -618,6 +618,11 @@ v0.23.2 verification: 26 passed across the three account_usage suites.
 
 [`2e4a2010f1`](https://github.com/ElliotDrel/hermes-agent/commit/2e4a2010f15d12b6ec0a529e2123293e4abf8855) · [`4d6268a38a`](https://github.com/ElliotDrel/hermes-agent/commit/4d6268a38a690137ff60c31c16ec24e767879ad4) · [`3b94c361f4`](https://github.com/ElliotDrel/hermes-agent/commit/3b94c361f467cfa2cf6bfb2d3d3955be3221191f) · [Regression check](tests/gateway/test_composed_progress_lifecycle.py)
 
+For Discord Working posts and edits, wrap HTTP(S) links in angle brackets
+and tool names in backticks after redaction. Omit partial links and names
+when clipping. Retire this formatting when native progress handles both
+within the platform budget.
+
 Queue consecutive turns during startup and normal operation. Retire when native progress
 preserves queue headers, heartbeat visibility, handoff and delivery-aware
 cleanup.

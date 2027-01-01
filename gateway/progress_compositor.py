@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import logging
+import re
 import time
 from collections import deque
 from contextlib import suppress
@@ -22,6 +23,53 @@ from gateway.platforms.base import SendResult
 
 logger = logging.getLogger(__name__)
 _late_deletes: set = set()  # strong refs for deletes of initial sends that landed after cleanup
+
+
+_URL = re.compile(r"""<?https?://[^\s<>"'`]+>?""", re.I)
+_MARKUP = re.compile(r"<https?://[^>\n]+>|`[\w.-]+`", re.I)
+
+
+def discord_tool(name: str) -> str:
+    return "`" + name.strip("`") + "`"
+
+
+def discord_bridge_detail(tool: str, args: dict, detail: str) -> str:
+    """Quote visible bridge targets without rewriting URLs or revealing hidden arguments."""
+    names = args.get("names", [])
+    if tool == "tool_call":
+        calls = args.get("calls") or [args]
+        names = [call.get("name") for call in calls if isinstance(call, dict)] if isinstance(calls, list) else []
+    if isinstance(names, str):
+        names = [names]
+    if not isinstance(names, list):
+        return detail
+    targets = {name for name in names if isinstance(name, str) and re.fullmatch(r"[\w.-]+", name)}
+    return re.sub(r"<https?://[^>]+>|`[^`]*`|[\w.-]+",
+                  lambda m: discord_tool(m[0]) if m[0] in targets else m[0], detail, flags=re.I)
+
+
+def discord_links(text: str) -> str:
+    def wrap(match):
+        raw = match.group().strip("<>")
+        url = raw.rstrip(".,;:!?")
+        for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
+            excess = url.count(right) - url.count(left)
+            if excess > 0 and url.endswith(right):
+                url = url[:-min(excess, len(url) - len(url.rstrip(right)))]
+        return "<" + url + ">" + raw[len(url):]
+
+    return _URL.sub(wrap, text)
+
+
+def discord_clip(text: str, head: int, tail: int = 0) -> str:
+    """Omit partial links and identifiers instead of leaking a URL fragment or breaking markup."""
+    end = len(text) - tail
+    for match in _MARKUP.finditer(text):
+        if match.start() < head < match.end():
+            head = match.start()
+        if match.start() < end < match.end():
+            end = match.end()
+    return text[:head] + (" … " + text[end:] if tail else "…")
 
 
 class ProgressCompositor:
@@ -49,6 +97,7 @@ class ProgressCompositor:
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.adapter = adapter
+        self._discord = getattr(getattr(adapter, "platform", None), "value", None) == "discord"
         self.chat_id = chat_id
         self.reply_to = reply_to
         self.metadata = metadata
@@ -206,12 +255,16 @@ class ProgressCompositor:
     def set_header(self, text: str, *, compact: tuple[str, ...] = ()) -> None:
         """Publish atomic header variants, ordered from full to smallest."""
         variants = (text, *compact) if text else ()
+        if self._discord:
+            variants = tuple(discord_links(value) for value in variants)
         if variants != self.header_variants:
             self.header_variants = variants
             self._dirty = True
 
     def publish_activity(self, text: Any, kind: str = "message") -> None:
         value = str(text or "").strip()
+        if self._discord:
+            value = discord_links(value)
         if value:
             self.activity_items.append(value)
             self.activity_kinds.append("tool" if kind == "tool" else "message")
@@ -219,6 +272,8 @@ class ProgressCompositor:
 
     def publish_status(self, text: Any) -> None:
         value = str(text or "").strip()
+        if self._discord:
+            value = discord_links(value)
         if value:
             self.status_line = value
             self._dirty = True
@@ -264,7 +319,8 @@ class ProgressCompositor:
         lo, hi, best = 0, len(text), ""
         while lo <= hi:
             mid = (lo + hi) // 2
-            candidate = text[:mid] + suffix
+            prefix = discord_clip(text, mid) if self._discord and mid < len(text) else text[:mid]
+            candidate = prefix + suffix
             if self._formatted_len(candidate) <= budget:
                 best = candidate
                 lo = mid + 1
@@ -342,6 +398,8 @@ class ProgressCompositor:
                 # Keep the tool/target at the beginning as well as useful trailing flags/details.
                 head_len, tail_len = (mid + 1) // 2, mid // 2
                 clipped = (original[:head_len] + " … " + (original[-tail_len:] if tail_len else "")) if mid < len(original) else original
+                if self._discord and mid < len(original):
+                    clipped = discord_clip(original, head_len, tail_len)
                 candidate = self._compose(header, [clipped])
                 if header and self._formatted_len(candidate) <= self._text_limit:
                     best = candidate
