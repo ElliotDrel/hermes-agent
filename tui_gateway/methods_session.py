@@ -921,7 +921,7 @@ def _resume_lazy(ctx: _Resume) -> dict:
         history = ctx.child_history(repair=True)
     except Exception as e:
         return _err(ctx.rid, 5000, resume_failed_message(e))
-    record = ctx.record(source, cwd, history, lazy=True, todo_state=_todo_state_from_history(history))
+    record = ctx.record(source, cwd, history, lazy=True, todo_state=_todo_state_from_db(ctx.db, ctx.target, history))
     if (reused := ctx.claim(sid, record)) is not None:
         return reused
     # A child mid-run emits no session events — liveness comes from the relay registry.
@@ -970,7 +970,7 @@ def _resume_cold(ctx: _Resume) -> dict:
     with _profile_build_scope(ctx.profile_home):
         overrides = _stored_session_runtime_overrides(ctx.found)
     record = ctx.record(source, cwd, history, overrides, display_history_prefix=ctx.display_prefix(),
-                        todo_state=_todo_state_from_history(history))
+                        todo_state=_todo_state_from_db(ctx.db, ctx.target, history))
     if (reused := ctx.claim(sid, record)) is not None:
         return reused
     _schedule_agent_build(sid)

@@ -1179,7 +1179,10 @@ reads the bounded original by session, message UID, tool name and call ID.
 Rank copies by the first occurrence of their message UID in the resume lineage,
 so a reinserted first turn cannot outrank a later clear or completion.
 An unavailable original blocks older plans. No separate snapshot is written.
-Undo and compression lineage follow resume rules.
+Undo and compression lineage follow resume rules. Resolve direct, legacy and single-call
+bridge results with the same call ID and pairing checks in storage and replay.
+Recover duplicate and bridge summaries by original identity. The desktop, TUI
+and dashboard use the durable lookup even when full history is loaded.
 
 Remove when upstream restores both shortened and summarized results after
 agent eviction and passes `tests/agent/test_todo_compaction.py`, including

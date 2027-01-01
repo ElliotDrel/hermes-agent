@@ -7,7 +7,51 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-_TODO_TOOLS = "tool_name IN ('todo_list', 'todo')"
+_TODO_TOOLS = "tool_name IN ('todo_list', 'todo', 'tool_call')"
+
+
+def _paired(calls, call_id):
+    from agent.message_sanitization import coalesce_tool_call_id
+    from tools.todo_tool import is_todo_tool_call
+
+    if not call_id or not isinstance(calls, list):
+        return False
+    matches = [call for call in calls if coalesce_tool_call_id(call) == call_id]
+    return len(matches) == 1 and is_todo_tool_call(matches[0])
+
+
+def _shortened(content: str) -> bool:
+    # The compressor summarizes the outer call even when the result records the inner name.
+    return content.startswith((
+        "[tool_call]", "[todo]", "[Duplicate tool output", "[Old tool output cleared to save context space]",
+    ))
+
+
+def latest_todo_response(history, *, unsaved_only=False):
+    """Replay paired results within their own assistant turn, including authoritative clears."""
+    from agent.context_compressor import _DB_PERSISTED_MARKER
+    from tools.todo_tool import MAX_TODO_RESULT_CHARS
+
+    calls, found = [], None
+    for msg in history:
+        if not isinstance(msg, dict) or msg.get("role") != "tool":
+            calls = msg.get("tool_calls") if isinstance(msg, dict) and msg.get("role") == "assistant" else []
+            continue
+        content = msg.get("content")
+        if (not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS
+                or msg.get("tool_name") not in (None, "", "todo", "todo_list", "tool_call")
+                or not _paired(calls, msg.get("tool_call_id"))):
+            continue
+        if _shortened(content) or (unsaved_only and msg.get(_DB_PERSISTED_MARKER)):
+            found = None
+            continue
+        try:
+            data = json.loads(content)
+            if isinstance(data, dict) and isinstance(data.get("todos"), list):
+                found = data["todos"], int(data.get("revision", 1) or 0)
+        except (ValueError, TypeError, OverflowError):
+            continue
+    return found
 
 
 class SessionTodoResultMixin:
@@ -56,7 +100,7 @@ class SessionTodoResultMixin:
                             continue
                         prior = conn.execute(
                             "SELECT role, tool_calls FROM messages INDEXED BY idx_messages_session_id "
-                            "WHERE session_id = ? AND id < ? AND role IN ('assistant', 'user', 'system') "
+                            "WHERE session_id = ? AND id < ? AND role IN ('assistant', 'user', 'system', 'developer') "
                             "AND (active = 1 OR compacted = 1) ORDER BY id DESC LIMIT 1",
                             (sid, row["id"]),
                         ).fetchone()
@@ -64,31 +108,10 @@ class SessionTodoResultMixin:
                             continue
                         try:
                             calls = json.loads(prior["tool_calls"]) if prior["tool_calls"] else []
-                            def is_todo_call(call):
-                                if not isinstance(call, dict) or call.get("id") != call_id:
-                                    return False
-                                function = call.get("function")
-                                if not isinstance(function, dict):
-                                    return False
-                                if function.get("name") in ("todo_list", "todo"):
-                                    return True
-                                if function.get("name") != "tool_call":
-                                    return False
-                                arguments = function.get("arguments")
-                                if isinstance(arguments, str):
-                                    arguments = json.loads(arguments)
-                                if not isinstance(arguments, dict):
-                                    return False
-                                inner_calls = arguments.get("calls")
-                                return isinstance(inner_calls, list) and any(
-                                    isinstance(inner, dict) and inner.get("name") in ("todo_list", "todo")
-                                    for inner in inner_calls)
-
-                            paired = isinstance(calls, list) and any(is_todo_call(call) for call in calls)
-                            if not paired:
+                            if not _paired(calls, call_id):
                                 continue
                             content = row["content"]
-                            if content == "[todo] updated task list":
+                            if _shortened(content):
                                 # A missing body blocks older plans, but another copy
                                 # of this same write may still exist in a parent session.
                                 if not row["message_uid"]:
@@ -109,7 +132,7 @@ class SessionTodoResultMixin:
                             if not isinstance(data, dict) or not isinstance(data.get("todos"), list):
                                 continue
                             int(data.get("revision") or 0)
-                        except (ValueError, TypeError):
+                        except (ValueError, TypeError, OverflowError):
                             continue
                         best_id, best_content = write_id, content
                     before_id = rows[-1]["id"]

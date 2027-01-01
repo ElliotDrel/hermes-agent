@@ -600,10 +600,10 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 session.update(history=history, display_history_prefix=prefix, resume_hydrating=False)
                 if not model_history_only:
                     session["resume_message_count"] = len(display_history)
-            # Deferred resumes answered before the transcript existed; cache the derived todo snapshot now.
-            todo_state = _todo_state_from_history(history)
-            if todo_state is not None and session.get("todo_state") is None:
-                session["todo_state"] = todo_state
+            # A durable lookup can deliberately return no plan after undo or pruning.
+            if session.get("todo_state") is None and not callable(getattr(db, "get_latest_todo_result", None)):
+                if (todo_state := _todo_state_from_history(history)) is not None:
+                    session["todo_state"] = todo_state
             session["resume_history_ready"].set()
             _emit("session.resume_progress", sid,
                   {"message_count": session["resume_message_count"], "phase": "history", "status": "complete"})
