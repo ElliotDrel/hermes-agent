@@ -55,10 +55,10 @@ def discord_links(text: str) -> str:
             return token
         raw = token.strip("<>")
         url = raw
-        if match.string.endswith("**", 0, match.start()) and url.endswith("**"):
-            url = url[:-2]
         if "?" not in url and "#" not in url:
             url = url.rstrip(".,;:")
+        if url.endswith("**") and match.string.rfind("**", 0, match.start()) >= 0:
+            url = url[:-2]
         for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
             excess = url.count(right) - url.count(left)
             if excess > 0 and url.endswith(right):

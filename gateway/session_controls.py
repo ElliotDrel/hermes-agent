@@ -129,8 +129,8 @@ async def _resume_transcript(authority, ref, snapshot, history, omit):
     from gateway.session_local_recovery import omitted_history_state, transcript_target
     if not omit:
         # Display rows can contain demoted bodies or omit older writes entirely.
-        todo_state = await asyncio.to_thread(authority.unless_deleted, ref, lambda: _todo_state_from_db(
-            authority.db, transcript_target(authority, ref), history))
+        target = authority.unless_deleted(ref, lambda: transcript_target(authority, ref))
+        todo_state = await asyncio.to_thread(_todo_state_from_db, authority.db, target, history)
         return {'messages': history, 'message_count': len(history), 'todo_state': todo_state}
     # A delete committed since the attach is ``not_found``, as one during the attach is.
     todo_state, count = await asyncio.to_thread(authority.unless_deleted, ref, partial(
