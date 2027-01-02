@@ -51,7 +51,7 @@ def discord_bridge_detail(tool: str, args: dict, detail: str) -> str:
 def discord_links(text: str) -> str:
     def wrap(match):
         raw = match.group().strip("<>")
-        url = raw.rstrip(".,;:!?")
+        url = raw
         for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
             excess = url.count(right) - url.count(left)
             if excess > 0 and url.endswith(right):
@@ -95,9 +95,11 @@ class ProgressCompositor:
         session_key: Optional[str] = None,
         generation: Optional[int] = None,
         clock: Callable[[], float] = time.monotonic,
+        platform: Any = None,
     ) -> None:
         self.adapter = adapter
-        self._discord = getattr(getattr(adapter, "platform", None), "value", None) == "discord"
+        self._platform = platform or getattr(adapter, "platform", None)
+        self._discord = getattr(self._platform, "value", self._platform) == "discord"
         self.chat_id = chat_id
         self.reply_to = reply_to
         self.metadata = metadata
@@ -242,7 +244,7 @@ class ProgressCompositor:
         self.handed_off = True
         successor = ProgressCompositor(
             self.adapter, self.chat_id, reply_to=self.reply_to, metadata=self.metadata,
-            session_key=self.session_key, clock=self._clock,
+            session_key=self.session_key, clock=self._clock, platform=self._platform,
         )
         successor.delivery_checks = self.delivery_checks
         successor.next_edit_after = self.next_edit_after

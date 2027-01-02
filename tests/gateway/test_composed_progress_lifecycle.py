@@ -312,9 +312,12 @@ async def test_discord_working_formats_initial_edit_and_fallback():
     })
     assert "`web_extract`" in bridge and "<https://one.test/web_extract>" in bridge
     ctx.progress_mode = "all"
-    comp = ProgressCompositor(adapter, "thread")
+    adapter.platform = Platform.RELAY
+    comp = ProgressCompositor(adapter, "thread", platform=Platform.DISCORD)
+    comp.publish_activity("https://example.test/?q=!")
     comp.publish_activity(turn._composed_tool_line("🔧", "web_extract", "https://one.test <https://two.test>", {}))
     await comp.start()
+    assert "<https://example.test/?q=!>" in adapter.operations[-1][2]
     assert "`web_extract`: <https://one.test> <https://two.test>" in adapter.operations[-1][2]
     ctx.agent_holder[0] = SimpleNamespace(get_activity_summary=lambda: {"last_activity_desc": "tool completed: tool_describe (0.2s)"})
     comp.publish_status(turn._composed_status())
