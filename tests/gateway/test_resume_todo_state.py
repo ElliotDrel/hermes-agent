@@ -39,6 +39,17 @@ async def test_resume_carries_the_newest_todo_snapshot(tmp_path, monkeypatch):
     assert (await _resume(authority, actor, ref))['todo_state'] == {'todos': TODOS, 'revision': 2}
 
 
+@pytest.mark.asyncio
+async def test_resume_target_retired_after_attach(tmp_path, monkeypatch):
+    from gateway.session_local_recovery import transcript_target
+    from hermes_state_runtime import RuntimeStoreError
+
+    authority, _, ref, _ = await _local_session(tmp_path, monkeypatch)
+    authority.sessions.pop(ref.session_id, None)
+    with pytest.raises(RuntimeStoreError, match="not_found"):
+        transcript_target(authority, ref)
+
+
 def test_the_home_module_reads_the_snapshot_when_imported_directly():
     """``tool_progress`` bodies are also rebound onto ``tui_gateway.server``; the module's own copy (what the
     gateway imports) must not lean on the server's globals for ``json``/``logger``."""

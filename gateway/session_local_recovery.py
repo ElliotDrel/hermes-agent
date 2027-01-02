@@ -257,7 +257,9 @@ def _route_already_restored(store, route, target, lineage):
 
 def transcript_target(authority, ref):
     """The current physical transcript of logical *ref* (a local receipt's entry, else the tip)."""
-    live = authority.sessions[ref.session_id]
+    live = authority.sessions.get(ref.session_id)
+    if live is None:
+        raise RuntimeStoreError('not_found')
     if live.source is not None and live.source.platform == Platform.LOCAL:
         restore_local_session(authority, ref.session_id)
         return local_receipt(authority.db, ref.session_id)['entry']['session_id']

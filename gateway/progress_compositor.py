@@ -57,7 +57,7 @@ def discord_links(text: str) -> str:
         url = raw
         if "?" not in url and "#" not in url:
             url = url.rstrip(".,;:")
-        if url.endswith("**") and match.string.rfind("**", 0, match.start()) >= 0:
+        if url.endswith("**") and match.string.count("**", 0, match.start()) % 2:
             url = url[:-2]
         for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
             excess = url.count(right) - url.count(left)
