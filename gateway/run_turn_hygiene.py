@@ -865,7 +865,7 @@ class GatewayTurnHygieneMixin:
             adapter, session_key, run_generation, (automation or {}).get("automation_identities") or [event.message_id],
         )
         compositor = compositor or ProgressCompositor(
-            adapter, source.chat_id, reply_to=event.message_id,
+            adapter, source.chat_id, platform=source.platform, reply_to=event.message_id,
             # Presentation must not partition Discord backfill or enter reply context.
             metadata=_non_conversational_metadata(attempt.meta, platform=source.platform),
             session_key=session_key, generation=run_generation,

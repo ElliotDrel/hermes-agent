@@ -128,7 +128,7 @@ async def test_heartbeat_normal_progress_is_deleted_on_completion(monkeypatch, t
     assert adapter.operations[-1][0] == "delete"
     assert adapter.sent[0]["metadata"]["non_conversational"] is True
     rendered = "\n".join(edit["content"] for edit in adapter.edits)
-    assert "terminal:" in rendered and "--verbose" in rendered
+    assert "`terminal`:" in rendered and "--verbose" in rendered
     assert "Compacting context" in rendered and "compaction complete" in rendered
     # Interim assistant text stays off for a heartbeat: that wiring is agent-facing, not display-only.
     assert "Checking the final result." not in rendered
@@ -300,6 +300,41 @@ async def test_delete_slowed_by_rate_limit_sleep_is_confirmed_not_retried(monkey
     assert ctx._cleanup_msg_ids == []
 
 
+@pytest.mark.asyncio
+async def test_discord_working_formats_initial_edit_and_fallback():
+    adapter = LifecycleAdapter()
+    ctx, turn = make_context(_make_runner(adapter), adapter)
+    ctx.progress_mode = "verbose"
+    preview = turn._composed_tool_line("x", "tool_describe", "", {"names": ["web_extract"], "api_key": "sk-" + "A" * 48})
+    assert "`tool_describe`" in preview and "`web_extract`" in preview and "A" * 48 not in preview
+    bridge = turn._composed_tool_line("x", "tool_call", "", {
+        "calls": [{"name": "web_extract", "arguments": {"url": "https://one.test/web_extract"}}],
+    })
+    assert "`web_extract`" in bridge and "<https://one.test/web_extract>" in bridge
+    ctx.progress_mode = "all"
+    adapter.platform = Platform.RELAY
+    comp = ProgressCompositor(adapter, "thread", platform=Platform.DISCORD)
+    comp.publish_activity("https://example.test/?q=!")
+    comp.publish_activity("**see https://one.test**, and https://two.test/a, then <https://three.test/a.>")
+    comp.publish_activity("**done** https://four.test/a**")
+    comp.publish_activity(turn._composed_tool_line("🔧", "web_extract", "https://one.test <https://two.test>", {}))
+    await comp.start()
+    assert "<https://example.test/?q=!>" in adapter.operations[-1][2]
+    assert "**see <https://one.test>**, and <https://two.test/a>," in adapter.operations[-1][2]
+    assert "<https://three.test/a.>" in adapter.operations[-1][2]
+    assert "**done** <https://four.test/a**>" in adapter.operations[-1][2]
+    assert "`web_extract`: <https://one.test> <https://two.test>" in adapter.operations[-1][2]
+    ctx.agent_holder[0] = SimpleNamespace(get_activity_summary=lambda: {"last_activity_desc": "tool completed: tool_describe (0.2s)"})
+    comp.publish_status(turn._composed_status())
+    ctx.agent_holder[0] = SimpleNamespace(get_activity_summary=lambda: {"current_tool": "web_extract, tool_describe"})
+    assert "`web_extract`, `tool_describe`" in turn._composed_status()
+    comp.publish_activity(turn._composed_tool_line("🔧", "tool_describe", "https://three.test/" + "z" * 3000, {}))
+    await comp.flush(force=True)
+    kind, _, content = adapter.operations[-1]
+    assert kind == "edit" and "tool completed: `tool_describe`" in content
+    assert "`tool_describe`:" in content and "three.test" not in content and len(content) <= 2000
+
+
 def test_tool_events_keep_useful_preview_and_repeated_calls():
     adapter = LifecycleAdapter()
     runner = _make_runner(adapter)
@@ -320,7 +355,7 @@ def test_status_uses_same_usage_and_trigger_as_footer(monkeypatch):
     ctx.agent_holder[0] = LifecycleAgent()
     ctx.progress_started_at = 0
     monkeypatch.setattr("gateway.run_turn_runner.time.monotonic", lambda: 600)
-    assert turn._composed_status() == "⏳ Working 10m · iteration 5 · read_file · context 33.0k/64.0k (52%)"
+    assert turn._composed_status() == "⏳ Working 10m · iteration 5 · `read_file` · context 33.0k/64.0k (52%)"
     ctx.agent_holder[0].context_compressor.last_prompt_tokens = 16000
     assert "context 33.0k/64.0k (52%)" in turn._composed_status()
     comp = ctx.agent_holder[0].context_compressor
@@ -446,7 +481,7 @@ def test_previews_preserve_commands_code_and_unknown_tool_arguments(tool, args):
     runner = _make_runner(adapter)
     ctx, turn = make_context(runner, adapter)
     text = turn._progress_build_message(tool, "shortened upstream preview", args)
-    assert tool + ":" in text
+    assert f"`{tool}`:" in text
     assert "shortened upstream preview" not in text
     expected = next(iter(args.values())) if tool != "web" else "Hermes progress lifecycle"
     expected = " ".join(expected.splitlines())
@@ -864,4 +899,4 @@ async def test_queued_grouped_return_claims_sibling_working_message(monkeypatch,
     assert adapter.deleted[-1]["message_id"] == held.message_id
     assert not adapter._delegation_waits
     assert len(adapter.sent) == 3  # parked status, unrelated status and first answer
-    assert any(edit["message_id"] == held.message_id and "terminal:" in edit["content"] for edit in adapter.edits)
+    assert any(edit["message_id"] == held.message_id and "`terminal`:" in edit["content"] for edit in adapter.edits)

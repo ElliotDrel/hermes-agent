@@ -21,6 +21,7 @@ from gateway.config import Platform
 from gateway.media_repair import repair_explicit_computer_use_media_paths
 from gateway.platforms.base import BasePlatformAdapter
 from gateway.platforms.helpers import typing_metadata_for_turn
+from gateway.progress_compositor import discord_bridge_detail, discord_clip, discord_links, discord_tool
 from gateway.turn_context import TurnContext
 from hermes_cli.config import cfg_get
 from utils import is_truthy_value
@@ -406,6 +407,13 @@ class GatewayTurnProgressMixin:
         if ctx.progress_mode == "verbose" and args:
             detail = json.dumps(safe_args, ensure_ascii=False, default=str)
         detail = " ".join(detail.splitlines())  # one logical line per tool event
+        if platform_key == "discord":
+            detail = discord_links(_redact_gateway_user_facing_secrets(detail))
+            if tool_name in {"tool_call", "tool_describe"}:
+                detail = discord_bridge_detail(tool_name, safe_args, detail)
+            if limit and len(detail) > limit:
+                detail = discord_clip(detail, limit)
+            return f"{emoji} {discord_tool(_redact_gateway_user_facing_secrets(tool_name))}: {detail}".rstrip()
         if limit and len(detail) > limit:
             detail = detail[:limit] + "…"
         return _redact_gateway_user_facing_secrets(f"{emoji} {tool_name}: {detail}".rstrip())
@@ -1058,7 +1066,8 @@ class GatewayTurnProgressMixin:
         from gateway.delegation_progress import reclaim
         compositor = compositor or reclaim(adapter, ctx.session_key, ctx.run_generation, getattr(ctx, "automation_ids", None) or ctx.inbound_message_ids)
         compositor = compositor or ProgressCompositor(
-            adapter, ctx.source.chat_id, reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
+            adapter, ctx.source.chat_id, platform=ctx.source.platform,
+            reply_to=ctx._progress_reply_to, metadata=ctx._progress_metadata,
             session_key=ctx.session_key, generation=ctx.run_generation,
         )
         configure_header = getattr(adapter, "configure_progress_header", None)
@@ -1094,7 +1103,18 @@ class GatewayTurnProgressMixin:
         activity = self._runner._agent_activity_summary(agent)
         iteration = activity.get("api_call_count", 0)
         action = activity.get("current_tool") or activity.get("last_activity_desc") or "starting"
-        action = " ".join(_redact_gateway_user_facing_secrets(str(action)).split())[:64]
+        action = " ".join(_redact_gateway_user_facing_secrets(str(action)).split())
+        if getattr(ctx.source.platform, "value", ctx.source.platform) == "discord":
+            if activity.get("current_tool") or re.fullmatch(r"[a-z]+_[\w.-]+", action):
+                action = ", ".join(discord_tool(name) for name in action.split(", "))
+            elif re.match(r"(?:executing tool|tool completed|sequential tool running .*|executing \d+ tools concurrently): ", action):
+                prefix, _, names = action.partition(": ")
+                action = prefix + ": " + re.sub(r"(^|, )([\w.-]+)", r"\1`\2`", names)
+            action = discord_links(action)
+            if len(action) > 64:
+                action = discord_clip(action, 64)
+        else:
+            action = action[:64]
         parts = [f"⏳ Working {elapsed}m", f"iteration {iteration}", action]
         compressor = getattr(agent, "context_compressor", None)
         # Match the delivery footer (HERMES-FORK-005): latest request total / effective compaction

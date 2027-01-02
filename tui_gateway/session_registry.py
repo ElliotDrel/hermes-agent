@@ -589,6 +589,7 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
             retire = getattr(db, "retire_undrained_queue_rows", None)
             if callable(retire):
                 retire(stored_id)
+            initial_todo = session.get("todo_state")
             raw_history, display_history, prefix = _load_resume_transcript(
                 db, stored_id, model_history_only=model_history_only)
             # Display keeps the full transcript; the model-fed history uses the
@@ -600,9 +601,9 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 session.update(history=history, display_history_prefix=prefix, resume_hydrating=False)
                 if not model_history_only:
                     session["resume_message_count"] = len(display_history)
-            # Deferred resumes answered before the transcript existed; cache the derived todo snapshot now.
-            todo_state = _todo_state_from_history(history)
-            if todo_state is not None and session.get("todo_state") is None:
+            # Refresh the early acknowledgement without overwriting a concurrent live update.
+            todo_state = _todo_state_from_db(db, stored_id, history, on_error=initial_todo)
+            if session.get("todo_state") is initial_todo:
                 session["todo_state"] = todo_state
             session["resume_history_ready"].set()
             _emit("session.resume_progress", sid,

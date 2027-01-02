@@ -161,21 +161,22 @@ def _attach_todo_state(payload: dict, session: dict) -> dict:
     return payload
 
 
-def _todo_state_from_db(db, session_id: str) -> dict | None:
+def _todo_state_from_db(db, session_id: str, history=None, *, on_error=None) -> dict | None:
     """Cold-resume Todo snapshot without the REST page or model-history limits."""
     from tools.todo_tool import MAX_TODO_RESULT_CHARS
     getter = getattr(db, "get_latest_todo_result", None)
     if not callable(getter):
-        return None
+        return _todo_state_from_history(history)
     try:
         content = getter(session_id)
+    except Exception:
+        logger.debug("failed to read persisted todo state", exc_info=True)
+        return on_error if on_error is not None else _todo_state_from_history(history)
+    try:
         if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
             return None
         return _normalize_todo_state(json.loads(content))
     except (TypeError, ValueError):
-        return None
-    except Exception:
-        logger.debug("failed to read persisted todo state", exc_info=True)
         return None
 
 
@@ -183,32 +184,12 @@ def _todo_state_from_history(history) -> dict | None:
     """Latest todo snapshot from a loaded transcript, for resume paths that answer before an AIAgent (and
     its live TodoStore) exists: the newest tool result paired with an assistant Todo-tool call (aliases and
     the ``tool_call`` bridge included) IS it."""
-    if not isinstance(history, list) or not history:
+    from hermes_state_todo import latest_todo_response
+
+    result = latest_todo_response(history) if isinstance(history, list) else None
+    if result is None:
         return None
-    try:
-        from tools.todo_tool import MAX_TODO_RESULT_CHARS, is_todo_tool_call
-        todo_call_ids = {
-            call.get("id")
-            for msg in history if isinstance(msg, dict)
-            for call in msg.get("tool_calls") or []
-            if isinstance(call, dict) and call.get("id") and is_todo_tool_call(call)
-        }
-        if not todo_call_ids:
-            return None
-        for msg in reversed(history):
-            if not isinstance(msg, dict) or msg.get("role") != "tool" or msg.get("tool_call_id") not in todo_call_ids:
-                continue
-            content = msg.get("content", "")
-            if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS or '"todos"' not in content:
-                continue
-            try:
-                return _normalize_todo_state(json.loads(content))
-            except Exception:
-                continue
-        return None
-    except Exception:
-        logger.debug("failed to derive todo state from history", exc_info=True)
-        return None
+    return _normalize_todo_state({"todos": result[0], "revision": result[1]})
 
 
 def _tool_result_needs_user(result: object) -> bool:

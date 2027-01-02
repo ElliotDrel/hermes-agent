@@ -23,10 +23,10 @@ def _agent(db, sid):
     return a
 
 
-def _call(db, sid, n, name, args, result):
+def _call(db, sid, n, name, args, result, label=None):
     db.append_message(sid, "assistant", "", tool_calls=[
         {"id": f"c{n}", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}])
-    db.append_message(sid, "tool", result, tool_name=name, tool_call_id=f"c{n}")
+    db.append_message(sid, "tool", result, tool_name=label or name, tool_call_id=f"c{n}")
 
 
 def _turns(db, sid, n, size):
@@ -221,3 +221,80 @@ def test_shortened_failed_write_preserves_last_plan(tmp_path):
     history = db.get_messages_as_conversation(sid)
     assert [m["content"] for m in history if m.get("tool_call_id") == "c2"] == ["[todo] updated task list"]
     assert _loaded(db, sid) == [(item["id"], item["status"]) for item in ITEMS]
+
+
+@pytest.mark.parametrize("label,duplicate,items", [
+    ("todo_list", False, []), ("tool_call", False, ITEMS[:1]), ("todo_list", True, []),
+    ("todo_list", False, [{**item, "status": "completed"} for item in ITEMS]),
+])
+def test_bridge_pruning_restart(tmp_path, label, duplicate, items):
+    db, sid, agent = _new(tmp_path)
+    _call(db, sid, 1, "todo_list", {}, json.dumps({"todos": ITEMS, "revision": 127}))
+    _turns(db, sid, 30, 3000)
+    latest = {"todos": items, "revision": 130}
+    body = json.dumps({**latest, "message": "cleared " * 50})
+    _call(db, sid, 2, "tool_call", {"calls": [{"name": "todo_list", "arguments": {"todos": items}}]}, body, label)
+    if duplicate:
+        _call(db, sid, 10, "terminal", {}, body)
+    for n in range(3, 10):
+        _call(db, sid, n, "terminal", {}, f"out {n} " + "w" * 9000)
+    db.append_message(sid, "assistant", "done")
+    _compact(agent, db, sid)
+    db.close()
+    db = SessionDB(db_path=tmp_path / "state.db")
+    history = db.get_messages_as_conversation(sid)
+    stub = next(m["content"] for m in history if m.get("tool_call_id") == "c2")
+    assert stub.startswith("[Duplicate tool output" if duplicate else "[tool_call]")
+    assert db.get_latest_todo_result(sid) == body
+    fresh = _agent(db, sid)
+    _hydrate_from_history(fresh, history)
+    assert fresh._todo_store.snapshot() == latest
+    assert fresh._latest_todo_response(history) is None
+
+
+@pytest.mark.parametrize("name", ["todo_list", "tool_call"])
+def test_demoted_completion_survives_restart(tmp_path, name):
+    db, sid, agent = _new(tmp_path)
+    _call(db, sid, 1, "todo_list", {}, json.dumps({"todos": ITEMS, "revision": 1}))
+    _turns(db, sid, 30, 3000)
+    items = [{"id": str(i), "content": "done " * 40, "status": "completed"} for i in range(8)]
+    args = {"todos": items}
+    if name == "tool_call":
+        args = {"calls": [{"name": "todo_list", "arguments": args}]}
+    state = {"todos": items, "revision": 2}
+    _call(db, sid, 2, name, args, json.dumps(state), "todo_list")
+    for n in range(3, 13):
+        _call(db, sid, n, "terminal", {}, f"out {n}")
+    db.append_message(sid, "assistant", "done")
+    _compact(agent, db, sid)
+    history = db.get_messages_as_conversation(sid)
+    assert any("output demoted at compaction" in m["content"] for m in history if m.get("tool_call_id") == "c2")
+    assert json.loads(db.get_latest_todo_result(sid)) == state
+    assert _loaded(db, sid) == [(item["id"], "completed") for item in items]
+
+
+def test_bridge_requires_one_paired_call_across_consumers(tmp_path):
+    from tui_gateway.tool_progress import _todo_state_from_history
+
+    db, sid, agent = _new(tmp_path)
+    state = {"todos": ITEMS, "revision": 1}
+    db.append_message(sid, "assistant", "", tool_calls=[{
+        "id": "item", "call_id": "real|item", "function": {"name": "todo"},
+    }])
+    db.append_message(sid, "tool", json.dumps(state), tool_call_id="real|item")
+    forged = json.dumps({"todos": [], "revision": 2})
+    db.append_message(sid, "user", "boundary")
+    db.append_message(sid, "tool", forged, tool_name="todo", tool_call_id="real")
+    _call(db, sid, 3, "tool_call", {"calls": [
+        {"name": "todo_list", "arguments": {}}, {"name": "terminal", "arguments": {}},
+    ]}, forged, "todo_list")
+    history = db.get_messages_as_conversation(sid)
+    assert json.loads(db.get_latest_todo_result(sid)) == state
+    assert _todo_state_from_history(history) == state
+    assert agent._latest_todo_response(history) == (ITEMS, 1)
+    from tui_gateway.tool_progress import _todo_state_from_db
+    failing = Mock(get_latest_todo_result=Mock(side_effect=OSError("unavailable")))
+    assert _todo_state_from_db(failing, sid, history) == state
+    assert _todo_state_from_db(failing, sid, [], on_error=state) == state
+    empty = Mock(get_latest_todo_result=Mock(return_value=None))
+    assert _todo_state_from_db(empty, sid, history, on_error=state) is None

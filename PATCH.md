@@ -17,6 +17,13 @@ incorporate newer changes from it before merging.
 
 ## Changes without patch numbers
 
+### Discord channel tool exclusions
+
+Discord turns apply the matching channel override's `disabled_toolsets` in addition
+to global exclusions. Keep other channels and the scheduler unchanged. Remove when
+upstream supports per-channel exclusions and passes the isolation test in
+`tests/gateway/test_channel_overrides.py`.
+
 ### Discord delegation progress and proactive reminders
 
 With `display.platforms.discord.progress_compositor: single_message`, keep the same temporary
@@ -618,6 +625,11 @@ v0.23.2 verification: 26 passed across the three account_usage suites.
 
 [`2e4a2010f1`](https://github.com/ElliotDrel/hermes-agent/commit/2e4a2010f15d12b6ec0a529e2123293e4abf8855) · [`4d6268a38a`](https://github.com/ElliotDrel/hermes-agent/commit/4d6268a38a690137ff60c31c16ec24e767879ad4) · [`3b94c361f4`](https://github.com/ElliotDrel/hermes-agent/commit/3b94c361f467cfa2cf6bfb2d3d3955be3221191f) · [Regression check](tests/gateway/test_composed_progress_lifecycle.py)
 
+For Discord Working posts and edits, wrap HTTP(S) links in angle brackets
+and tool names in backticks after redaction. Omit partial links and names
+when clipping. Retire this formatting when native progress handles both
+within the platform budget.
+
 Queue consecutive turns during startup and normal operation. Retire when native progress
 preserves queue headers, heartbeat visibility, handoff and delivery-aware
 cleanup.
@@ -1179,7 +1191,10 @@ reads the bounded original by session, message UID, tool name and call ID.
 Rank copies by the first occurrence of their message UID in the resume lineage,
 so a reinserted first turn cannot outrank a later clear or completion.
 An unavailable original blocks older plans. No separate snapshot is written.
-Undo and compression lineage follow resume rules.
+Undo and compression lineage follow resume rules. Resolve direct, legacy and single-call
+bridge results with the same call ID and pairing checks in storage and replay.
+Recover duplicate and bridge summaries by original identity. The desktop, TUI
+and dashboard use the durable lookup even when full history is loaded.
 
 Remove when upstream restores both shortened and summarized results after
 agent eviction and passes `tests/agent/test_todo_compaction.py`, including
