@@ -50,8 +50,15 @@ def discord_bridge_detail(tool: str, args: dict, detail: str) -> str:
 
 def discord_links(text: str) -> str:
     def wrap(match):
-        raw = match.group().strip("<>")
+        token = match.group()
+        if token.startswith("<") and token.endswith(">"):
+            return token
+        raw = token.strip("<>")
         url = raw
+        if match.string.endswith("**", 0, match.start()) and url.endswith("**"):
+            url = url[:-2]
+        if "?" not in url and "#" not in url:
+            url = url.rstrip(".,;:")
         for left, right in (("(", ")"), ("[", "]"), ("{", "}")):
             excess = url.count(right) - url.count(left)
             if excess > 0 and url.endswith(right):
