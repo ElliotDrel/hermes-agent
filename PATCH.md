@@ -17,6 +17,13 @@ incorporate newer changes from it before merging.
 
 ## Changes without patch numbers
 
+### Discord channel tool exclusions
+
+Discord turns apply the matching channel override's `disabled_toolsets` in addition
+to global exclusions. Keep other channels and the scheduler unchanged. Remove when
+upstream supports per-channel exclusions and passes the isolation test in
+`tests/gateway/test_channel_overrides.py`.
+
 ### Discord delegation progress and proactive reminders
 
 With `display.platforms.discord.progress_compositor: single_message`, keep the same temporary

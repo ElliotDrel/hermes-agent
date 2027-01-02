@@ -14,6 +14,30 @@ from gateway.run import _get_channel_override, GatewayRunner
 from gateway.session import SessionSource
 
 
+def test_discord_channel_excludes_only_selected_tools_and_inherits_in_threads():
+    from model_tools import _select_tool_names
+
+    runner = GatewayRunner.__new__(GatewayRunner)
+    runner.adapters = {}
+    runner.config = GatewayConfig.from_dict({"platforms": {"discord": {"channel_overrides": {
+        "room": {"model": "test", "disabled_toolsets": ["discord_admin", "tts"]},
+    }}}})
+    config = {"platform_toolsets": {"discord": [
+        "discord", "discord_admin", "tts", "cronjob", "web", "todo", "terminal", "vision", "memory",
+    ]}, "agent": {"disabled_toolsets": ["memory"]}}
+
+    def tools(chat, parent=None):
+        source = SessionSource(platform=Platform.DISCORD, chat_id=chat, parent_chat_id=parent)
+        enabled, disabled = runner._resolve_turn_toolsets(config, source, "discord")
+        return _select_tool_names(enabled, disabled, quiet_mode=True)
+
+    other = tools("other")
+    assert {"discord_admin", "text_to_speech", "cronjob_manage", "web_extract", "todo_list"} <= other
+    assert "memory" not in other
+    assert tools("room") == tools("thread", "room") == other - {"discord_admin", "text_to_speech"}
+    assert tools("other") == other
+
+
 class TestGetChannelOverride:
 
 

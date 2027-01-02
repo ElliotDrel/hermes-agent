@@ -434,6 +434,14 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         from agent.skill_utils import parse_config_string_list
         enabled = self._resolve_enabled_toolsets_for_source(user_config, source, platform_key)
         disabled = parse_config_string_list((user_config.get("agent") or {}).get("disabled_toolsets")) or None
+        if source.platform == Platform.DISCORD:
+            override = self._channel_override(
+                source.platform, source.chat_id, source.thread_id, source.parent_chat_id, source=source)
+            excluded = parse_config_string_list(override.disabled_toolsets if override else None)
+            if excluded:
+                # Keep the cache signature in sync and subtract again after bundle expansion.
+                enabled = [name for name in enabled if name not in excluded]
+                disabled = sorted(set(disabled or ()).union(excluded))
         # HERMES-FORK-021: session messaging is a session-scoped capability granted only by an owned
         # Discord turn (``_with_session_messaging``), never by config, process env or a check_fn.
         return [name for name in enabled if name != "session_messaging"], disabled

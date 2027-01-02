@@ -342,11 +342,14 @@ platforms:
         model: anthropic/claude-sonnet-4.6
         provider: anthropic
         system_prompt: "You are the #dev channel code-review specialist."
+        disabled_toolsets: [discord_admin, tts]
       "987654321098765432":
         model: openai/gpt-5-mini
 ```
 
 Details:
+
+- On Discord, `disabled_toolsets` adds channel exclusions to the global disabled toolsets for interactive and background turns. Threads inherit the parent override unless they have their own. Other channels keep their normal tools.
 
 - `model`, `provider`, and `system_prompt` are optional. Unset fields fall back to the global defaults. A room can also set intentional silence with `allow_silence`, which overrides the platform's own `allow_silence` (below).
 - Lookup order is exact channel/thread id first, then the **parent** channel/forum id — so Discord threads inherit their parent channel's override automatically.
