@@ -260,7 +260,7 @@ def test_bridge_requires_one_paired_call_across_consumers(tmp_path):
     db.append_message(sid, "assistant", "", tool_calls=[{
         "id": "item", "call_id": "real|item", "function": {"name": "todo"},
     }])
-    db.append_message(sid, "tool", json.dumps(state), tool_name="todo", tool_call_id="real")
+    db.append_message(sid, "tool", json.dumps(state), tool_call_id="real|item")
     forged = json.dumps({"todos": [], "revision": 2})
     db.append_message(sid, "user", "boundary")
     db.append_message(sid, "tool", forged, tool_name="todo", tool_call_id="real")
@@ -271,3 +271,7 @@ def test_bridge_requires_one_paired_call_across_consumers(tmp_path):
     assert json.loads(db.get_latest_todo_result(sid)) == state
     assert _todo_state_from_history(history) == state
     assert agent._latest_todo_response(history) == (ITEMS, 1)
+    from tui_gateway.tool_progress import _todo_state_from_db
+    failing = Mock(get_latest_todo_result=Mock(side_effect=OSError("unavailable")))
+    assert _todo_state_from_db(failing, sid, history) == state
+    assert _todo_state_from_db(Mock(get_latest_todo_result=Mock(return_value=None)), sid, history) is None

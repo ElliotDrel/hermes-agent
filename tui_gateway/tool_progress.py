@@ -169,13 +169,14 @@ def _todo_state_from_db(db, session_id: str, history=None) -> dict | None:
         return _todo_state_from_history(history)
     try:
         content = getter(session_id)
+    except Exception:
+        logger.debug("failed to read persisted todo state", exc_info=True)
+        return _todo_state_from_history(history)
+    try:
         if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
             return None
         return _normalize_todo_state(json.loads(content))
     except (TypeError, ValueError):
-        return None
-    except Exception:
-        logger.debug("failed to read persisted todo state", exc_info=True)
         return None
 
 

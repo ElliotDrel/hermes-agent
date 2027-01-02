@@ -7,23 +7,25 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
-_TODO_TOOLS = "tool_name IN ('todo_list', 'todo', 'tool_call')"
+from agent.message_sanitization import tool_call_id_variants, tool_result_id_variants
+
+_TODO_TOOLS = "(tool_name IS NULL OR tool_name IN ('todo_list', 'todo', 'tool_call', ''))"
 
 
 def _paired(calls, call_id):
-    from agent.message_sanitization import coalesce_tool_call_id
     from tools.todo_tool import is_todo_tool_call
 
     if not call_id or not isinstance(calls, list):
         return False
-    matches = [call for call in calls if coalesce_tool_call_id(call) == call_id]
+    ids = tool_result_id_variants(call_id)
+    matches = [call for call in calls if tool_call_id_variants(call) & ids]
     return len(matches) == 1 and is_todo_tool_call(matches[0])
 
 
 def _shortened(content: str) -> bool:
     # The compressor summarizes the outer call even when the result records the inner name.
     return content.startswith((
-        "[tool_call]", "[todo]", "[Duplicate tool output", "[Old tool output cleared to save context space]",
+        "[tool_call]", "[todo_list]", "[todo]", "[Duplicate tool output", "[Old tool output cleared to save context space]",
     ))
 
 
@@ -120,7 +122,7 @@ class SessionTodoResultMixin:
                                 # Only the paired, visible placeholder authorizes reading its superseded body.
                                 original = conn.execute(
                                     "SELECT content FROM messages WHERE session_id = ? AND id < ? AND message_uid = ? "
-                                    "AND role = 'tool' AND tool_name = ? AND tool_call_id = ? "
+                                    "AND role = 'tool' AND tool_name IS ? AND tool_call_id = ? "
                                     "AND substr(content, 1, 1) = '{' AND length(content) <= ? ORDER BY id DESC LIMIT 1",
                                     (sid, row["id"], row["message_uid"], row["tool_name"], call_id, max_chars),
                                 ).fetchone()
