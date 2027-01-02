@@ -33,6 +33,10 @@ async def test_resume_carries_the_newest_todo_snapshot(tmp_path, monkeypatch):
     _todo_turn(db, physical, 'call-2', TODOS, 2)
     db.append_message(physical, 'assistant', 'planned')
     assert (await _resume(authority, actor, ref))['todo_state'] == {'todos': TODOS, 'revision': 2}
+    history = db.get_messages_as_conversation(physical)
+    history[-2]['content'] = '[todo] updated task list'
+    db.archive_and_compact(physical, history)
+    assert (await _resume(authority, actor, ref))['todo_state'] == {'todos': TODOS, 'revision': 2}
 
 
 def test_the_home_module_reads_the_snapshot_when_imported_directly():

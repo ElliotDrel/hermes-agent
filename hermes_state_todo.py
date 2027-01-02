@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 from typing import Any, Optional
 
+from agent.context_compressor_tail import is_demoted_stub
 from agent.message_sanitization import tool_call_id_variants, tool_result_id_variants
 
 _TODO_TOOLS = "(tool_name IS NULL OR tool_name IN ('todo_list', 'todo', 'tool_call', ''))"
@@ -24,7 +25,7 @@ def _paired(calls, call_id):
 
 def _shortened(content: str) -> bool:
     # The compressor summarizes the outer call even when the result records the inner name.
-    return content.startswith((
+    return is_demoted_stub(content) or content.startswith((
         "[tool_call]", "[todo_list]", "[todo]", "[Duplicate tool output", "[Old tool output cleared to save context space]",
     ))
 

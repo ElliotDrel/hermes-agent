@@ -252,6 +252,27 @@ def test_bridge_pruning_restart(tmp_path, label, duplicate, items):
     assert fresh._latest_todo_response(history) is None
 
 
+@pytest.mark.parametrize("name", ["todo_list", "tool_call"])
+def test_demoted_completion_survives_restart(tmp_path, name):
+    db, sid, agent = _new(tmp_path)
+    _call(db, sid, 1, "todo_list", {}, json.dumps({"todos": ITEMS, "revision": 1}))
+    _turns(db, sid, 30, 3000)
+    items = [{"id": str(i), "content": "done " * 40, "status": "completed"} for i in range(8)]
+    args = {"todos": items}
+    if name == "tool_call":
+        args = {"calls": [{"name": "todo_list", "arguments": args}]}
+    state = {"todos": items, "revision": 2}
+    _call(db, sid, 2, name, args, json.dumps(state), "todo_list")
+    for n in range(3, 13):
+        _call(db, sid, n, "terminal", {}, f"out {n}")
+    db.append_message(sid, "assistant", "done")
+    _compact(agent, db, sid)
+    history = db.get_messages_as_conversation(sid)
+    assert any("output demoted at compaction" in m["content"] for m in history if m.get("tool_call_id") == "c2")
+    assert json.loads(db.get_latest_todo_result(sid)) == state
+    assert _loaded(db, sid) == [(item["id"], "completed") for item in items]
+
+
 def test_bridge_requires_one_paired_call_across_consumers(tmp_path):
     from tui_gateway.tool_progress import _todo_state_from_history
 
