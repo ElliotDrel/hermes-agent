@@ -437,7 +437,8 @@ class GatewayTurnMixin(GatewayBackgroundMixin, GatewayTurnPrepareMixin, GatewayT
         if source.platform == Platform.DISCORD:
             override = self._channel_override(
                 source.platform, source.chat_id, source.thread_id, source.parent_chat_id, source=source)
-            excluded = parse_config_string_list(override.disabled_toolsets if override else None)
+            names = parse_config_string_list(override.disabled_toolsets if override else None)
+            excluded = {name.strip() for name in names if name.strip()}
             if excluded:
                 # Keep the cache signature in sync and subtract again after bundle expansion.
                 enabled = [name for name in enabled if name not in excluded]

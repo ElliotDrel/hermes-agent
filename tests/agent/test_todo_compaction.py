@@ -274,4 +274,6 @@ def test_bridge_requires_one_paired_call_across_consumers(tmp_path):
     from tui_gateway.tool_progress import _todo_state_from_db
     failing = Mock(get_latest_todo_result=Mock(side_effect=OSError("unavailable")))
     assert _todo_state_from_db(failing, sid, history) == state
-    assert _todo_state_from_db(Mock(get_latest_todo_result=Mock(return_value=None)), sid, history) is None
+    assert _todo_state_from_db(failing, sid, [], on_error=state) == state
+    empty = Mock(get_latest_todo_result=Mock(return_value=None))
+    assert _todo_state_from_db(empty, sid, history, on_error=state) is None

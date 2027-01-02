@@ -20,7 +20,7 @@ def test_discord_channel_excludes_only_selected_tools_and_inherits_in_threads():
     runner = GatewayRunner.__new__(GatewayRunner)
     runner.adapters = {}
     runner.config = GatewayConfig.from_dict({"platforms": {"discord": {"channel_overrides": {
-        "room": {"model": "test", "disabled_toolsets": ["discord_admin", "tts"]},
+        "room": {"model": "test", "disabled_toolsets": [" discord_admin ", "tts", " "]},
     }}}})
     config = {"platform_toolsets": {"discord": [
         "discord", "discord_admin", "tts", "cronjob", "web", "todo", "terminal", "vision", "memory",

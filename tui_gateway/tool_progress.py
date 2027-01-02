@@ -161,7 +161,7 @@ def _attach_todo_state(payload: dict, session: dict) -> dict:
     return payload
 
 
-def _todo_state_from_db(db, session_id: str, history=None) -> dict | None:
+def _todo_state_from_db(db, session_id: str, history=None, *, on_error=None) -> dict | None:
     """Cold-resume Todo snapshot without the REST page or model-history limits."""
     from tools.todo_tool import MAX_TODO_RESULT_CHARS
     getter = getattr(db, "get_latest_todo_result", None)
@@ -171,7 +171,7 @@ def _todo_state_from_db(db, session_id: str, history=None) -> dict | None:
         content = getter(session_id)
     except Exception:
         logger.debug("failed to read persisted todo state", exc_info=True)
-        return _todo_state_from_history(history)
+        return on_error if on_error is not None else _todo_state_from_history(history)
     try:
         if not isinstance(content, str) or len(content) > MAX_TODO_RESULT_CHARS:
             return None

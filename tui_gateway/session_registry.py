@@ -602,7 +602,7 @@ def _schedule_resume_hydration(sid: str, stored_id: str, db, *, close_db: bool =
                 if not model_history_only:
                     session["resume_message_count"] = len(display_history)
             # Refresh the early acknowledgement without overwriting a concurrent live update.
-            todo_state = _todo_state_from_db(db, stored_id, history)
+            todo_state = _todo_state_from_db(db, stored_id, history, on_error=initial_todo)
             if session.get("todo_state") is initial_todo:
                 session["todo_state"] = todo_state
             session["resume_history_ready"].set()
